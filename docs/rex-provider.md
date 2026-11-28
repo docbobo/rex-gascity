@@ -91,6 +91,51 @@ removed overlay already staged keeps its `GC_PI_HOOK_VERSION = 100`
 `.pi/extensions/gc-hooks.js` and its old claim guard. Remove that file by hand
 from each such work directory to fall back to gc's managed hook.
 
+### Composer-draft gate on an attached pane
+
+An ordinary `nudge` (`Nudge`/`NudgeReport`) refuses to type when a human is
+attached to the pane and the live composer already holds text. The gate is
+attached-only: a non-attached pane keeps today's behavior byte for byte — no
+draft sampling, no clear key, paste and submit — so unattended agent panes are
+never newly blocked (REQ-003). Startup delivery (`Start`'s seed) does not run
+the gate.
+
+The gate reads the rendered screen twice. It samples the composer once; a
+non-empty draft refuses immediately. An empty live composer waits the settle
+window (`defaultDraftSettleWindow`, 500 ms; `WithDraftSettleWindow`) and
+samples again, so a human who starts typing just as delivery begins is still
+caught (REQ-004). A refused nudge types nothing and answers the existing RPP
+`busy` outcome (exit 80) with the fixed detail
+`refusing to type: attached pane holds a composer draft`, distinct from the
+Wait-mode "pane is working" detail (REQ-005). No new outcome word or sentinel
+is introduced.
+
+A failed attachment read fails open toward "not attached", and a failed screen
+capture or a screen with no recognized live prompt is *unknown*, not empty:
+delivery proceeds and the reason is recorded in
+`<stateDir>/diagnostics/<name>-nudge-draft-gate.json`. Neither condition refuses
+or aborts the nudge (REQ-002, REQ-012). The secret-input guard is re-run after
+the settle window and before the write, so a password prompt that appeared
+during the pause still withholds the text (REQ-011).
+
+**Expiry and visibility.** There is no provider-side refusal timer. The bound
+on a repeated refusal is gc's own queued-nudge retry budget. On the target gc
+Edge build (`gc version --long` reports `edge-20261124`, pinned at
+`gastownhall/gascity` `42f005d`) a `busy` refusal is released without spending
+a delivery attempt; a `not_sent` outcome is not a terminal expiry and stays
+transient in the lane. At gc `v1.5.1` exit 80 is a plain error, so a refusal is
+charged against the attempt budget there. The two gc revisions cited during
+planning disagree (`42f005d` versus `544beb8d6`/`#9137`); where the live
+runtime behavior cannot be exercised in this environment those claims are
+marked **unverified** rather than rounded up.
+
+**Composer coverage.** Draft protection requires a recognized live prompt in
+the Rex capture (for example, `> `). It does not cover Pi's default composer.
+
+The check-to-write race is narrowed by the two samples and a short write path;
+it is not closed, and no provider-wide lock is held across a human's
+keystrokes. ADR-0025 records the decision and the rejected alternatives.
+
 Include the pack in your city's `city.toml` (paths in `includes` resolve relative to `city.toml`):
 
 ```toml
