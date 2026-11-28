@@ -1,0 +1,15 @@
+language: en-US
+reviews:
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Flag any code that exists only to support a legacy format, schema,
+        protocol version or persisted data shape from an earlier build:
+        fallback parsers for old fields, version shims, migrations that only
+        read state written by a previous release, defaults that tolerate
+        missing fields for backward compatibility, dual-read/dual-write,
+        downgrade paths. This project is restartable - state can be recreated -
+        so compatibility debt is not required. Treat it as justified only when
+        a bead, ADR or documented external consumer names who still speaks
+        the old shape. Report each instance as a finding titled `compat-debt:`
+        with file:line, the old shape, and what breaks without it.

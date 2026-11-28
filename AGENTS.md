@@ -16,6 +16,23 @@ read the file before you touch that area:
 - `ui/AGENTS.md` — the Gas City UI Rex extension: its tests, its version
   rule, and the single installer.
 
+## Compatibility debt is a finding
+
+This project can restart: caches, session state and on-disk data are recreated,
+not carried forward. Code whose only reason to exist is supporting an older
+format, schema, protocol version or persisted data shape is therefore a review
+finding, not neutral scaffolding.
+
+Look for: fallback parsers for old fields, version shims, migrations that only
+read state written by a previous build, "tolerate missing field" defaults that
+exist for old files, dual-read/dual-write, and downgrade paths.
+
+A compatibility path is justified only when a bead, ADR or documented external
+consumer names who still speaks the old shape. Otherwise flag it with evidence —
+the old shape, the file:line, and what actually breaks without it (nothing,
+because we restart). Title the finding `compat-debt:`. Implementers must not add
+such paths "just in case".
+
 ## Autonomous runs
 
 Agents may work this repo with no person at the keyboard. These rules define
