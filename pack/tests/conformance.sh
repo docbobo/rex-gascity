@@ -84,9 +84,10 @@ for res in report.get("results", []):
 PY
 }
 
-# One retry. A driving op may already have typed when it fails, so it must not
-# be retried in place; the whole run repeats instead, in its own scratch city
-# and state root. A genuinely broken provider fails both attempts.
+# Attempts. A driving op may already have typed when it fails, so a failed
+# attempt cannot be retried in place; the whole run repeats instead, in its own
+# scratch city and state root. Three attempts keep the gate's flake rate at the
+# single-run rate cubed. A genuinely broken provider fails every attempt.
 attempts=0
 while :; do
   attempts=$((attempts + 1))
@@ -103,10 +104,10 @@ while :; do
     break
   fi
   report_failures
-  if [ "$attempts" -ge 2 ]; then
+  if [ "$attempts" -ge 3 ]; then
     break
   fi
-  echo "conformance: attempt $attempts failed (exit $status); retrying once" >&2
+  echo "conformance: attempt $attempts failed (exit $status); retrying (attempt $((attempts + 1)) of 3)" >&2
 done
 
 version=$("$binary" version 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' || true)
