@@ -369,6 +369,42 @@ func TestDestroySessionUnknownNotFound(t *testing.T) {
 	}
 }
 
+// TestDestroySessionRemovesDuplicateRecords pins that destroy removes the whole
+// session, not one record: CreateSession called twice with one label stores two
+// records under the same id, and the session is gone only when none remain.
+func TestDestroySessionRemovesDuplicateRecords(t *testing.T) {
+	ctx := context.Background()
+	f := faketest.New()
+	sid, err := f.CreateSession(ctx, "dup")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	if _, err := f.CreateSession(ctx, "dup"); err != nil {
+		t.Fatalf("second CreateSession: %v", err)
+	}
+	sessions, err := f.ListSessions(ctx)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(sessions) != 2 {
+		t.Fatalf("sessions before destroy = %+v, want two records under %s", sessions, sid)
+	}
+
+	if err := f.DestroySession(ctx, sid); err != nil {
+		t.Fatalf("DestroySession: %v", err)
+	}
+	sessions, err = f.ListSessions(ctx)
+	if err != nil {
+		t.Fatalf("ListSessions after destroy: %v", err)
+	}
+	if len(sessions) != 0 {
+		t.Errorf("sessions after destroy = %+v, want none", sessions)
+	}
+	if err := f.DestroySession(ctx, sid); !errors.Is(err, rex.ErrNotFound) {
+		t.Errorf("second DestroySession = %v, want rex.ErrNotFound", err)
+	}
+}
+
 // TestListSessionsClones pins the list as a snapshot: mutating a returned
 // session must not write through to the fake's state.
 func TestListSessionsClones(t *testing.T) {
