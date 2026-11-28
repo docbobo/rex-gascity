@@ -617,6 +617,18 @@ grep -qF -- "-X main.buildVersion=$version" "$work/go-args.log" ||
 printf '%s' "$out" | grep -q 'not on PATH\|add it' &&
   fail "--from-source with GC_RUNTIME_INSTALL_DIR still printed a PATH warning"
 
+# --from-source from a pack copy with no source checkout beside it must stop at
+# the "needs a source checkout" die, not at a shell error from cd under set -e.
+nock=$work/nocheckout/pack; rm -rf "$work/nocheckout"; mkdir -p "$nock" "$work/cache/nock"
+cp "$installer" "$nock/install.sh"; cp "$pack_toml" "$nock/pack.toml"
+if out=$(env -i HOME="$work/home-nock" PATH="$fakego:$nogh_path" \
+    GC_RUNTIME_INSTALL_DIR="$work/cache/nock" \
+    sh "$nock/install.sh" --from-source 2>&1); then
+  fail "--from-source succeeded without a source checkout: $out"
+fi
+printf '%s' "$out" | grep -q 'needs a source checkout' ||
+  fail "--from-source without a checkout did not reach the source-checkout die: $out"
+
 # Transport failure, no gh: reports the transport cause, not a private hint.
 rm -rf "$work/cache"; reset_logs
 if FAKE_CURL_MODE=transport run_install Darwin arm64 "$work/home-transport" "$nogh_path"; then
