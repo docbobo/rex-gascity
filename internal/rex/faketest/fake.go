@@ -103,6 +103,9 @@ type Fake struct {
 	WriteErr    error
 	ProcessErr  error
 	SendKeysErr error
+	// SendKeysErrSeq, when non-empty, is consumed one entry per SendKeys call
+	// before SendKeysErr applies. A nil entry is a delivered send.
+	SendKeysErrSeq []error
 
 	// CloseBlockErr and DestroySessionErr, when set, are returned by those
 	// methods before they change anything.
@@ -417,6 +420,11 @@ func (f *Fake) SendKeys(_ context.Context, sid rex.SessionID, block rex.BlockID,
 	defer f.mu.Unlock()
 	f.record(sid, block, "send-key")
 	f.SentKeys = append(f.SentKeys, SentKeys{SessionID: sid, BlockID: block, Keys: keys})
+	if len(f.SendKeysErrSeq) > 0 {
+		err := f.SendKeysErrSeq[0]
+		f.SendKeysErrSeq = f.SendKeysErrSeq[1:]
+		return err
+	}
 	return f.SendKeysErr
 }
 

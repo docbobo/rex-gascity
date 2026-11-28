@@ -484,6 +484,42 @@ func TestInterruptSendFailureStaysUnknown(t *testing.T) {
 	}
 }
 
+// TestInterruptRetriesAfterStaleBlock pins the fix for gcrex-zhlwxns: Rex
+// answers not_found to a send aimed at a block that was live a moment before.
+// The pane is still live, so interrupt re-resolves it and sends once more
+// instead of exiting 1.
+func TestInterruptRetriesAfterStaleBlock(t *testing.T) {
+	fake, p := started(t)
+	fake.SendKeysErrSeq = []error{rex.ErrNotFound, nil}
+
+	if err := p.Interrupt(context.Background(), "Indigo--dog-1"); err != nil {
+		t.Fatalf("Interrupt = %v, want nil after the retry", err)
+	}
+	if len(fake.SentKeys) != 2 {
+		t.Fatalf("send-keys calls = %d, want 2 (stale send, then retry)", len(fake.SentKeys))
+	}
+}
+
+// TestInterruptStaleBlockRetryFailureStaysUnknown: a second not_found is not
+// papered over. The retry is one attempt, and its failure keeps the unknown
+// (exit 1) outcome because the key may have been pressed.
+func TestInterruptStaleBlockRetryFailureStaysUnknown(t *testing.T) {
+	fake, p := started(t)
+	fake.SendKeysErrSeq = []error{rex.ErrNotFound, rex.ErrNotFound}
+
+	err := p.Interrupt(context.Background(), "Indigo--dog-1")
+	if err == nil || !errors.Is(err, rex.ErrNotFound) {
+		t.Fatalf("Interrupt = %v, want the not_found error", err)
+	}
+	var outcome *provider.InputOutcomeError
+	if errors.As(err, &outcome) {
+		t.Errorf("err = %v, want no InputOutcomeError", err)
+	}
+	if len(fake.SentKeys) != 2 {
+		t.Errorf("send-keys calls = %d, want exactly 2", len(fake.SentKeys))
+	}
+}
+
 // outcomeOf fails unless err carries a typed input outcome.
 func outcomeOf(t *testing.T, err error) *provider.InputOutcomeError {
 	t.Helper()
