@@ -310,14 +310,18 @@ func (f *Fake) DestroySession(_ context.Context, sid rex.SessionID) error {
 	if f.DestroySessionErr != nil {
 		return f.DestroySessionErr
 	}
-	// Session records are the whole list, not one facet view: the removal must
-	// leave a duplicate label's session alone, so build the state from every
-	// recorded session before taking the target out.
+	// Session records are the whole list, not one facet view: a label created
+	// twice leaves two records under one id, so destroy every match before
+	// projecting the state.
 	st := fakestate.NewState()
 	for _, s := range f.Sessions {
 		st.AddSession(&fakestate.Session{ID: string(s.ID), Label: s.Label})
 	}
-	if !st.RemoveSession(string(sid)) {
+	found := false
+	for st.RemoveSession(string(sid)) {
+		found = true
+	}
+	if !found {
 		return rex.ErrNotFound
 	}
 	f.projectSessionsLocked(st)
