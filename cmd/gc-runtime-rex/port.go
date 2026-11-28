@@ -31,8 +31,10 @@ type rppProvider interface {
 	Observe(ctx context.Context, name string, names []string) (provider.ObserveAnswer, error)
 	Inventory(ctx context.Context) (provider.InventoryAnswer, error)
 	KillObject(ctx context.Context, name string, req provider.KillObjectRequest) (string, error)
+	ServerStop(ctx context.Context) error
 }
 
 // The production provider must satisfy the port; a signature change in
-// internal/provider fails the build here, not at a call site.
+// either place fails the build. ServerStop lives in
+// internal/provider/serverrecord.go with the ownership-record check.
 var _ rppProvider = (*provider.Provider)(nil)
