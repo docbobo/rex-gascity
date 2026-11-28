@@ -641,6 +641,32 @@ func TestServerFlagWhenConfigured(t *testing.T) {
 	}
 }
 
+// is-attached reads both of these, so prove each carries -S for a city-owned
+// server instead of consulting the user's ambient one.
+func TestServerFlagOnAttachmentReads(t *testing.T) {
+	const server = "unix:///run/gc/acme/rex.sock"
+	fake := newFakeRex(t)
+	fake.respond(t, "session.view", `{"session_id":"session:a","windows":[]}`)
+	fake.respond(t, "session.list_clients", `{"clients":[]}`)
+	c := &cli.Client{Bin: fake.bin, Server: server}
+
+	if _, err := c.SessionView(context.Background(), "session:a"); err != nil {
+		t.Fatalf("SessionView: %v", err)
+	}
+	if _, err := c.ListClients(context.Background(), "session:a"); err != nil {
+		t.Fatalf("ListClients: %v", err)
+	}
+	calls := fake.calls(t)
+	if len(calls) != 2 {
+		t.Fatalf("rex invocations = %d, want 2", len(calls))
+	}
+	for _, argv := range calls {
+		if len(argv) < 2 || argv[0] != "-S" || argv[1] != server {
+			t.Errorf("argv = %v, want -S %s first", argv, server)
+		}
+	}
+}
+
 // The default is the ambient server: no -S, so the CLI resolves it as before.
 func TestNoServerFlagByDefault(t *testing.T) {
 	fake := newFakeRex(t)

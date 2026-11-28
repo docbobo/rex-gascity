@@ -131,15 +131,35 @@ func main() {
 type deps struct {
 	newClient       func() rex.Client
 	providerOptions []provider.Option
+	// server is GC_REX_SERVER: the city-owned server the client addresses
+	// with -S. Empty keeps the user's shared server.
+	server string
 }
 
 // liveDeps drives the real rex CLI. GC_REX_BIN overrides the binary. Empty
 // means the `rex` on PATH. GC_REX_SERVER, when set, addresses a city-owned
-// server with -S. Empty keeps the user's shared server.
+// server with -S and supplies the address the attach hint names.
 func liveDeps() deps {
-	return deps{newClient: func() rex.Client {
-		return &cli.Client{Bin: os.Getenv("GC_REX_BIN"), Server: os.Getenv("GC_REX_SERVER")}
-	}}
+	bin, server := os.Getenv("GC_REX_BIN"), os.Getenv("GC_REX_SERVER")
+	return deps{
+		server: server,
+		newClient: func() rex.Client {
+			return &cli.Client{Bin: bin, Server: server}
+		},
+	}
+}
+
+// serverKey carries the city-owned server address from the dispatcher to the
+// local attach hint. It never reaches a provider call.
+type serverKey struct{}
+
+func withServer(ctx context.Context, server string) context.Context {
+	return context.WithValue(ctx, serverKey{}, server)
+}
+
+func serverFrom(ctx context.Context) string {
+	server, _ := ctx.Value(serverKey{}).(string)
+	return server
 }
 
 // startConfig is the start op's stdin JSON. Unknown fields are ignored. The
@@ -296,6 +316,7 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 
 	var out bytes.Buffer
 	start := time.Now()
+	ctx = withServer(ctx, d.server)
 	err = spec.handle(ctx, prov, rest, stdin, &out)
 	line.DurationUS = time.Since(start).Microseconds()
 	if err != nil {
@@ -526,14 +547,19 @@ func opServerStop(ctx context.Context, p rppProvider, _ []string, _ io.Reader, _
 // attach and the provider declares no tty.attach, so the op always exits 0 and
 // points the user at the Rex app. It never contacts Rex, so an unknown session
 // or an unreachable server cannot turn into a failed `gc session attach`.
-func opAttach(_ context.Context, _ rppProvider, args []string, _ io.Reader, out io.Writer) error {
-	_, err := io.WriteString(out, attachHint(args[0]))
+func opAttach(ctx context.Context, _ rppProvider, args []string, _ io.Reader, out io.Writer) error {
+	_, err := io.WriteString(out, attachHint(args[0], serverFrom(ctx)))
 	return err
 }
 
-// attachHint is the one-line guidance attach prints for session name.
-func attachHint(name string) string {
-	return fmt.Sprintf("Rex has no in-terminal attach; open the Rex app and select the session %q to attach\n", name)
+// attachHint is the one-line guidance attach prints for session name. A
+// city-owned server is not the app's ambient host, so the hint names the
+// server the session was started on instead of the app alone.
+func attachHint(name, server string) string {
+	if server == "" {
+		return fmt.Sprintf("Rex has no in-terminal attach; open the Rex app and select the session %q to attach\n", name)
+	}
+	return fmt.Sprintf("Rex has no in-terminal attach; select session %q on the city server %q (add it as a Remote Host in the app if needed)\n", name, server)
 }
 
 func opIsRunning(ctx context.Context, p rppProvider, args []string, _ io.Reader, out io.Writer) error {

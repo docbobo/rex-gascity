@@ -33,6 +33,7 @@ type harness struct {
 	t       *testing.T
 	client  rex.Client
 	options []provider.Option
+	server  string
 }
 
 func newHarness(t *testing.T) (*harness, *faketest.Fake) {
@@ -46,7 +47,7 @@ func newHarness(t *testing.T) (*harness, *faketest.Fake) {
 func (h *harness) run(stdin string, args ...string) result {
 	h.t.Helper()
 	var stdout, stderr bytes.Buffer
-	d := deps{newClient: func() rex.Client { return h.client }, providerOptions: h.options}
+	d := deps{newClient: func() rex.Client { return h.client }, providerOptions: h.options, server: h.server}
 	code := run(args, strings.NewReader(stdin), &stdout, &stderr, d)
 	return result{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
@@ -593,6 +594,23 @@ func TestAttachSucceedsWithHint(t *testing.T) {
 				t.Errorf("attach stderr = %q, want empty", r.stderr)
 			}
 		})
+	}
+}
+
+// A city-owned server is not the app's ambient host. The attach hint must
+// name the server so the user can add that host and find the session there,
+// instead of being told to open the app on its default server.
+func TestAttachHintNamesCityServer(t *testing.T) {
+	const server = "unix:///run/gc/acme/rex.sock"
+	h, _ := newHarness(t)
+	h.server = server
+
+	r := h.must("", "attach", dog)
+	if !strings.Contains(r.stdout, server) {
+		t.Errorf("attach stdout = %q, want the city server %q", r.stdout, server)
+	}
+	if !strings.Contains(r.stdout, dog) {
+		t.Errorf("attach stdout = %q, want the session %q", r.stdout, dog)
 	}
 }
 
