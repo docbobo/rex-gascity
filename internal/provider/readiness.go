@@ -279,6 +279,27 @@ func screenHasPromptPrefix(screen, prefix string) bool {
 	return false
 }
 
+// composerDraftRest reports what the pane's live composer holds. It counts only
+// a recognized ready prompt (readyPromptPrefixes: the same glyphs the idle
+// snapshot accepts), so an unprefixed composer (Pi's default rendering) is
+// unknown rather than empty. A numbered-menu cursor row is a dialog option, not
+// a composer. ok=false means "unknown": the screen shows no recognized live
+// prompt, or it could not be read.
+func composerDraftRest(screen string) (rest string, ok bool) {
+	if screen == "" {
+		return "", false
+	}
+	lines := strings.Split(screen, "\n")
+	for index := len(lines) - 1; index >= 0; index-- {
+		for _, prefix := range readyPromptPrefixes {
+			if rest, ok := promptRest(lines[index], prefix); ok && !menuCursorRow(lines, index, prefix) {
+				return rest, true
+			}
+		}
+	}
+	return "", false
+}
+
 // promptRest is gc's promptLineRest: what follows prefix on line, and whether
 // the line shows it at all. "" means the bare glyph. One leading box border is
 // skipped, and an empty prefix matches nothing.
