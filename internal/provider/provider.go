@@ -821,7 +821,21 @@ func (p *Provider) Interrupt(ctx context.Context, name string) error {
 		op:   inputInterrupt,
 		name: name,
 		send: func(ctx context.Context, b Binding) error {
-			if err := p.client.SendKeys(ctx, b.SessionID, b.BlockID, interruptKey); err != nil {
+			err := p.client.SendKeys(ctx, b.SessionID, b.BlockID, interruptKey)
+			if errors.Is(err, rex.ErrNotFound) {
+				// Rex answers not_found for a block it listed live a moment
+				// ago (gcrex-zhlwxns, ~2-5% of interrupts). Re-resolve the
+				// pane and send once more. ctrl+c is idempotent for a pane
+				// that never saw the first; a pane that is gone yields the
+				// lookup's "gone" outcome. A second failure keeps the
+				// unknown outcome: the key may have been pressed.
+				nb, lerr := p.resolveInputPane(ctx, inputInterrupt, name)
+				if lerr != nil {
+					return lerr
+				}
+				err = p.client.SendKeys(ctx, nb.SessionID, nb.BlockID, interruptKey)
+			}
+			if err != nil {
 				return fmt.Errorf("interrupt %s: %w", name, err)
 			}
 			return nil
