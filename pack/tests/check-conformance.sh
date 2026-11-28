@@ -4,8 +4,9 @@
 #   pack/tests/check-conformance.sh [--binary <path>]
 #
 # Asserts the unmodified tree exits 0 with failed: 0, that the summary records
-# v2_ready: true and no failed v2 requirement, and that a provider which fails
-# a requirement makes conformance.sh exit non-zero.
+# v2_ready: true and no failed v2 requirement, that a provider which fails a
+# requirement makes conformance.sh exit non-zero, and that one transient
+# provider failure per attempt is absorbed while a broken provider is not.
 set -eu
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -101,11 +102,42 @@ GITHUB_STEP_SUMMARY=$tmp/flake-summary.md "$here/conformance.sh" --binary "$flak
 }
 grep -qx 'ok: true' "$tmp/flake-summary.md" ||
   fail "a retried run did not report ok: true"
-grep -q 'retrying once' "$tmp/flake-out" ||
+grep -q 'retrying' "$tmp/flake-out" ||
   fail "a transient failure was not reported as retried"
 # The retry must run in its own state root, not the failed attempt's.
 [ "$(grep -v '^$' "$states" | sort -u | wc -l | tr -d ' ')" -ge 2 ] ||
   fail "the retry reused the first attempt's state root"
+
+# Consecutive attempts fail independently. This two-flake provider fails the
+# first driving op of its first two attempts and passes the third, so one
+# retry leaves the gate red at roughly the single-run flake rate squared.
+# A broken provider still fails every attempt, so the check above holds.
+twoflake=$tmp/two-flake-provider
+twostates=$tmp/two-flake-states
+cat > "$twoflake" <<EOF
+#!/bin/sh
+case \${1:-} in
+  send-keys|clear-scrollback|interrupt)
+    printf '%s\n' "\${GC_EXEC_STATE_DIR:-}" >> "$twostates"
+    seen=\$(sort -u "$twostates" | grep -c .)
+    if [ "\$seen" -le 2 ]; then
+      echo 'two-flake provider: transient failure' >&2
+      exit 1
+    fi
+    ;;
+esac
+exec "$binary" "\$@"
+EOF
+chmod +x "$twoflake"
+GITHUB_STEP_SUMMARY=$tmp/two-flake-summary.md "$here/conformance.sh" --binary "$twoflake" \
+  > "$tmp/two-flake-out" 2>&1 || {
+  cat "$tmp/two-flake-out" >&2
+  fail "two independent transient failures, one per attempt, failed the gate"
+}
+grep -qx 'ok: true' "$tmp/two-flake-summary.md" ||
+  fail "a run that needed two retries did not report ok: true"
+grep -qx -- '- attempts: 3' "$tmp/two-flake-summary.md" ||
+  fail "a run that needed two retries did not report attempts: 3"
 
 # A relative TMPDIR must not leak into GC_EXEC_STATE_DIR.
 ( cd "$tmp" && TMPDIR=. GITHUB_STEP_SUMMARY=$tmp/rel-summary.md \
