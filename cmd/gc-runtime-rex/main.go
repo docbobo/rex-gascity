@@ -235,6 +235,7 @@ var ops = map[string]opSpec{
 	"observe":           {1, "observe <name>", "Observe", opObserve},
 	"inventory":         {0, "inventory", "Inventory", opInventory},
 	"kill-object":       {1, "kill-object <name>", "KillObject", opKillObject},
+	"server-stop":       {0, "server-stop", "ServerStop", opServerStop},
 }
 
 // runWithContext dispatches one RPP op and returns the process exit code.
@@ -525,6 +526,19 @@ func opKillObject(ctx context.Context, p rppProvider, args []string, stdin io.Re
 	}
 	_, err = fmt.Fprintln(out, res)
 	return err
+}
+
+// opServerStop stops only a server the city owns. Without an ownership record
+// the dispatcher answers exit 2, the unknown-op refusal the provider gave
+// before this op was registered, so a shared user server is never signalled.
+func opServerStop(ctx context.Context, p rppProvider, _ []string, _ io.Reader, _ io.Writer) error {
+	if err := p.ServerStop(ctx); err != nil {
+		if errors.Is(err, provider.ErrNoServerRecord) {
+			return &exitError{code: exitUnknown, err: err}
+		}
+		return err
+	}
+	return nil
 }
 
 // opAttach answers gc's attach call with a hint instead of a pty passthrough.

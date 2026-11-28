@@ -267,7 +267,7 @@ outcome gone` and `capability input-outcome: nudge to an absent name: exit 80
 gone`, and `gc runtime conformance` passes the input group (RPP-INPUT-001/002/
 003/004/008/010/012).
 
-Operations — the spec's 17 rows:
+Operations — 18 rows:
 
 | Operation | Invocation | Stdin | Stdout |
 |---|---|---|---|
@@ -288,6 +288,15 @@ Operations — the spec's 17 rows:
 | `is-attached` | `script is-attached <name>` | — | `true` or `false` |
 | `exec` | `script exec <name>` | command | combined output (op exit == command exit) |
 | `provision` | `script provision <name>` | JSON config | — |
+| `server-stop` | `script server-stop` | — | — |
+
+`server-stop` stops only a server the city owns. The ownership record
+`<state-dir>/rex-server.json` names the server's `state_dir`, `instance_id`
+and `pid`; the op requires the record's state dir to be the city's, requires
+the pid to be live on the host, and sends it `SIGTERM` (Rex's clean session-save
+stop). No record is exit 2, the unknown-op refusal; a malformed or foreign
+record and a pid that is gone are exit 1. The provider never writes the record,
+and `server-lifecycle` stays undeclared until supervision writes it (ADR-0026).
 
 Beyond that table, gc also calls `clear-scrollback`, `send-keys`, and
 `watch-startup`. Our provider also answers `idle <name>` (GCREX-63), a
@@ -606,7 +615,7 @@ and ADR-0014 (D3, D4).
 | D0 delivery form | Out-of-tree RPP v0 executable via pack `[runtimes.rex]`. §9 records the op set and handshake; `gc runtime check` is the verifier. |
 | D1 mapping | session = city, tab = rig, pane = agent. §1; supported by `session.create` + `session.new_window` + `session.new_split`. |
 | D2 transport | Shell out to the CLI behind `rex.Client`; the socket protocol is undocumented and revision-numbered (§7). |
-| D3 server ownership | Never destroy what we did not create: the shared server (`server.stop` exists and must not be called), other sessions, legacy-labelled sessions, human panes. Do destroy what we did: our panes. The canonical `[city] <city>` session (created in the `FindSession`-miss branch of `internal/provider/provider.go`; the legacy `gc:<city>` label is accepted on read) is ours and **is** destroyed once its last pane is gone, behind the fail-closed empty check (§12, GCREX-31). A server-wide Rex app client is listed on every session, so the client list cannot gate that removal. Never touch the server itself. The version skew in §0 is another reason: it only moves on restart. An opt-in city-owned server is addressable with `GC_REX_SERVER` (`-S`, `gcrex-d3m0i`). The default stays the shared server. Stage 3 (`server-stop` behind an ownership record) is #197. |
+| D3 server ownership | Never destroy what we did not create: the shared server (`server.stop` exists and must not be called), other sessions, legacy-labelled sessions, human panes. Do destroy what we did: our panes. The canonical `[city] <city>` session (created in the `FindSession`-miss branch of `internal/provider/provider.go`; the legacy `gc:<city>` label is accepted on read) is ours and **is** destroyed once its last pane is gone, behind the fail-closed empty check (§12, GCREX-31). A server-wide Rex app client is listed on every session, so the client list cannot gate that removal. Never touch the server itself: the one exception is a server the city owns, named by its record (ADR-0026). The version skew in §0 is another reason: it only moves on restart. An opt-in city-owned server is addressable with `GC_REX_SERVER` (`-S`, `gcrex-d3m0i`). The default stays the shared server. Stage 3 (`gcrex-ijj2z`) registers `server-stop` behind the ownership record: it stops only the recorded server (ADR-0026). |
 | D4 scope | Local server via the default socket or `-S <host>`; agents run on gc's host. RPP has no declaration for this. |
 | D5 sleep tier | Aim for `full` via `report-activity` plus `program_status` (OSC 7501 — emitted by the pane program; Pi does, and gc-managed Pi panes report under Rex). Fall back to `timed_only` if classification proves unreliable. |
 | D6 v1 breadth | Core `Provider` + idle/wait + relaunch + metadata sidecar + activity + attachment; skip `ExecProvider` and `DialogProvider`. |

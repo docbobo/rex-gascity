@@ -151,3 +151,8 @@ func (r *recordingProvider) KillObject(_ context.Context, name string, req provi
 	r.record("KillObject", name, req)
 	return "", nil
 }
+
+func (r *recordingProvider) ServerStop(_ context.Context) error {
+	r.record("ServerStop")
+	return nil
+}
