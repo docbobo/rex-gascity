@@ -142,6 +142,19 @@ a spec into `docs/superpowers/specs/`, keep it under the artifact root. When the
 work lands, its decisions go to ADRs and the reference docs absorb the
 behavior. `pack/tests/check-doc-links.sh` enforces the layout and the index.
 
+## Breaking changes over legacy support
+
+Support only the current format of labels, state files and records. The pack
+has essentially one user, and a city restart rewrites everything in the current
+format, so an old-format path is dead weight after the first restart.
+
+- When a change makes an older label, state dir or record unreadable, drop the
+  old format. Put a `Breaking:` line in the PR body that names what breaks and
+  says "restart the city", so it reaches the release notes.
+- Treat an existing legacy path (legacy rungs, fallback dirs, old-format
+  readers) as a deletion candidate. Delete it with the same `Breaking:` line.
+- When an ADR records a compatibility decision, propose a superseding ADR.
+
 ## Test-driven development
 
 Work test-first. For a bug, write the test that reproduces the bug before the
