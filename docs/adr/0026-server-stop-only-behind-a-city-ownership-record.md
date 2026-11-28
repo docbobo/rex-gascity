@@ -43,9 +43,13 @@ teardown failure (and the conformance server group would fail on it).
 
 ## Consequences
 
-A city with a record stops its own server at teardown; a city without one keeps
-today's behavior exactly. The provider trusts the record's pid as the ownership
-fact: `instance_id` is recorded for diagnosis and is not verified against the
+A city with a record can stop its own server; a city without one keeps today's
+behavior exactly. The record alone does not make gc stop anything at teardown:
+`server-lifecycle` stays undeclared, so `server-stop` requires an explicit
+invocation until then. Automatic supervision of an owned server — gc stopping it
+as part of `gc stop` — depends on enabling that supervision and declaring the
+capability. The provider trusts the record's pid as the ownership fact:
+`instance_id` is recorded for diagnosis and is not verified against the
 process, so a stale record must be removed by its writer. The record is read on
 every `server-stop`; no cached ownership state exists. A second stop after the
 server exited fails as gone rather than exiting 0, matching the bead's
