@@ -193,7 +193,7 @@ reset_state() {
   # draft both start from this body unless a case overrides it.
   printf '%s\n' "Rex runtime pack v0.2.0. Import it by tag." "" "- #121 — a tested bullet." > "$state/body"
   # The bullet's PR is user-facing unless a case says otherwise.
-  printf '%s\n' 'internal/provider/provider.go' > "$state/pr-121.files"
+  printf '%s\n' 'provider/internal/provider/provider.go' > "$state/pr-121.files"
   sha=$(shasum -a 256 "$work/asset" 2>/dev/null | awk '{print $1}')
   [ -n "$sha" ] || sha=$(sha256sum "$work/asset" | awk '{print $1}')
   for name in gc-runtime-rex_linux_amd64 gc-runtime-rex_linux_arm64 \
@@ -384,7 +384,7 @@ grep -q 'body of v0.2.0 has a docs/ADR-only bullet: #121 (remove it)' "$work/out
 [ ! -f "$state/published" ] || fail "an ADR-only bullet published the release"
 
 reset_state
-printf '%s\n' 'docs/rex-runtime-pack.md' 'internal/provider/provider.go' > "$state/pr-121.files"
+printf '%s\n' 'docs/rex-runtime-pack.md' 'provider/internal/provider/provider.go' > "$state/pr-121.files"
 run sh pack/release.sh v0.2.0 --yes > "$work/out" 2>&1 ||
   fail "a mixed docs and code bullet failed the gate: $(cat "$work/out")"
 [ -f "$state/published" ] || fail "a mixed docs and code bullet did not publish"

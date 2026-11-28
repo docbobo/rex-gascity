@@ -1,8 +1,8 @@
 ## Scope
 
-`internal/provider/` is the runtime provider. It implements RPP v0 for gc —
+`provider/internal/provider/` is the runtime provider. It implements RPP v0 for gc —
 sessions, panes, state, meta, identity, overlays — and drives the `rex` CLI
-through `internal/rex`. The repo-wide rules in the root `AGENTS.md` apply here;
+through `provider/internal/rex`. The repo-wide rules in the root `AGENTS.md` apply here;
 this file adds only local invariants.
 
 ## Claims need two sources
@@ -24,10 +24,10 @@ parity docs were retired.
 
 ## Invariants
 
-- `internal/provider/namespace.go` is the one place that states the
+- `provider/internal/provider/namespace.go` is the one place that states the
   canonical-first dir/label rule for city state and Rex session labels. New
   namespace behavior starts there.
-- `internal/provider/overlay.go` stages pack overlays (`runtimeMirrorDir =
+- `provider/internal/provider/overlay.go` stages pack overlays (`runtimeMirrorDir =
   ".gc"`, `perProviderDir = "per-provider"`). Overlay files are managed
   exceptions — see the root "Overlay changes need approval" rule. Do not add or
   edit one without Boris's written approval.
@@ -37,7 +37,7 @@ parity docs were retired.
 ## Tests
 
 - The provider e2e suites run against the in-repo fake `rex`
-  (`internal/rex/fakerex`). Run them with `make test-e2e`; `make test` includes
+  (`provider/internal/rex/fakerex`). Run them with `make test-e2e`; `make test` includes
   them because the fake is the default when `REX_E2E` is unset.
 - `REX_E2E=1` (or `REX_E2E=live`) selects the live server and is the escape
   hatch, not the normal path.

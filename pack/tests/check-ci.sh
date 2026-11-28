@@ -19,10 +19,10 @@ expect() { # expect <exit status> <description>; paths arrive on stdin
 }
 
 printf 'README.md\ndocs/ci.md\nplans/next.md\nAGENTS.md\n' | expect 0 "documentation paths"
-printf 'docs/ci.md\ninternal/provider/session.go\n' | expect 1 "docs plus Go"
+printf 'docs/ci.md\nprovider/internal/provider/session.go\n' | expect 1 "docs plus Go"
 printf 'pack/pack.toml\n' | expect 1 "pack file"
 printf '.github/workflows/ci.yml\n' | expect 1 "workflow file"
-printf 'internal/provider/session.go\npack/pack.toml\n' | expect 1 "renamed-out code file"
+printf 'provider/internal/provider/session.go\npack/pack.toml\n' | expect 1 "renamed-out code file"
 : | expect 1 "empty file list"
 
 # A step that pipes must set `shell: bash`. The default bash -e drops a failed

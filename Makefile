@@ -15,10 +15,10 @@ help: ## List available targets
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' Makefile
 
 build: ## Build bin/gc-runtime-rex
-	go build -ldflags "$(LDFLAGS)" -o "$(BIN)" ./cmd/gc-runtime-rex
+	go -C provider build -ldflags "$(LDFLAGS)" -o "$(abspath $(BIN))" ./cmd/gc-runtime-rex
 
 install: ## Install gc-runtime-rex with go install
-	go install -ldflags "$(LDFLAGS)" ./cmd/gc-runtime-rex
+	go -C provider install -ldflags "$(LDFLAGS)" ./cmd/gc-runtime-rex
 
 hooks: ## Enable the versioned git hooks in .githooks
 	git config core.hooksPath .githooks
@@ -27,16 +27,16 @@ adr: ## Write the next docs/adr/NNNN-<slug>.md from the template (TITLE="...")
 	@sh scripts/new-adr.sh "$(TITLE)"
 
 vet: ## Run go vet across all packages
-	go vet ./...
+	go -C provider vet ./...
 
 test: ## Run unit tests across all packages
-	go test ./...
+	go -C provider test ./...
 
 bench: ## Run Go micro benchmarks (no tests); compare runs with benchstat
-	go test -run '^$$' -bench . -benchmem ./internal/...
+	go -C provider test -run '^$$' -bench . -benchmem ./internal/...
 
 test-e2e: ## Run the fake-backed e2e suites (no rex on PATH needed)
-	REX_E2E=fake go test ./internal/provider ./cmd/gc-runtime-rex -run TestE2E -v
+	REX_E2E=fake go -C provider test ./internal/provider ./cmd/gc-runtime-rex -run TestE2E -v
 	sh pack/tests/check-import.sh
 
 verify: ## Run the pack check scripts (pack/tests/verify.sh)

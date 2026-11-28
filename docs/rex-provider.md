@@ -10,13 +10,19 @@
 
 ## Install
 
-Install `gc-runtime-rex` onto `PATH` with `go install`:
+Install `gc-runtime-rex` with the pack installer. It fetches the release asset
+that matches the version in `pack/pack.toml`:
 
 ```sh
-go install github.com/docbobo/rex-gascity/cmd/gc-runtime-rex@latest
+sh pack/install.sh
 ```
 
-Make sure `$(go env GOBIN)` (or `$(go env GOPATH)/bin` when `GOBIN` is unset) is on `PATH`.
+From a source checkout, build and install it with the version this checkout's
+pack declares:
+
+```sh
+sh pack/install.sh --from-source
+```
 
 From a local checkout, you can also build into `./bin`:
 
@@ -51,7 +57,7 @@ into the version-keyed cache.
 The pack carries no Pi hook override. The core pack's managed
 `.pi/extensions/gc-hooks.js` is the only hook, and the runtime pack stages only
 the per-provider overlays a city configures through `pack_overlay_dirs`
-(`internal/provider/overlay.go` `stagePackOverlays`, pinned by
+(`provider/internal/provider/overlay.go` `stagePackOverlays`, pinned by
 `TestStagePackOverlaysStagesConfiguredSubtree`). The claim guard against
 GCREX-33 now lives only in the provider's `Nudge`.
 
@@ -59,7 +65,7 @@ GCREX-33 now lives only in the provider's `Nudge`.
 hook --claim --drain-ack --json now; …`) for a pool slot whose routed trigger
 bead still reads open (gc v1.5.1 `cmd/gc/idle_nudge.go` `defaultPoolClaimNudge`;
 90 s grace, `docs/reference/config.md`). `Nudge` refuses to type that prompt
-while the session still holds a live claim (`internal/provider/nudge.go`
+while the session still holds a live claim (`provider/internal/provider/nudge.go`
 `ErrNudgeClaimHeld`, via the `probeLiveClaim` liveness predicate, which mirrors
 gc v1.5.1 `cmd/gc/session_ownership.go` `claimedWorkStillHeldBy`: a closed,
 released, or foreign-owned claim is not held). Nothing is typed, so a working
@@ -744,7 +750,7 @@ live pane as a dead/zombie seat and closes the session bead without issuing
 - **`list-running` only sees known panes**: It is derived from the sidecar bindings plus a liveness check, not from a scan of Rex. A live pane with no cached binding (for example after the state dir was removed) is not listed. It emits each live primary binding whose name matches the prefix, plus each matching rig-qualified alias when the prefix is non-empty; the empty prefix lists primary names only. If the binding store cannot be enumerated (a corrupt record, an unreadable directory), `list-running` returns an error instead of a truncated list; gc reads that as "could not enumerate" and keeps the city.
 - **Unimplemented operations exit 2**: `exec`, `provision`, and `watch-startup` are not implemented and exit with code `2` per RPP v0. `copy-to` is not registered, so it also exits 2. `server-stop` is registered but exits 2 when the city carries no ownership record (ADR-0026), so a city on the shared server never signals it. At `v1.5.1`, gc's exec `CopyTo` runs `copy-to` best-effort (`internal/runtime/exec/exec.go:793-797`). The retired parity doc said gc never sends it. Whether a 1.5.1 city reaches that call for an exec provider is `unverified`. When `watch-startup` is unsupported, gc falls back to `runtime.AcceptStartupDialogs` over `peek` and `send-keys` (`internal/runtime/exec/exec.go:376-380` at `v1.5.1`). ADR-0009 records why `start` stays welded.
 - **`attach` is a hint, not a pty passthrough (GCREX-20)**: gc 1.5.1 calls `attach` from `gc session attach` and `gc session new` through `runWithTTY`, which does not apply the exit-2-is-success rule, so a Rex-backed session cannot answer exit 2 without failing the command. The provider registers `attach` and always exits 0, printing a one-line hint. Without `GC_REX_SERVER` the hint opens the Rex app and names the session. With `GC_REX_SERVER` set the session lives on a city-owned server, not the app's ambient one, so the hint names that server and points at Add Remote Host; it never suggests an in-terminal attach command, which Rex does not have. The app can reach a non-default server: Add Remote Host takes a Unix socket path when the app runs on that host, and a remote machine reaches it through a network listener or SSH (Rex's Remote Access reference). It reads no Rex state, so an unknown session and an unreachable server succeed too. No `tty.attach` capability is declared: this is a hint path, not an interactive connection.
-- **`nudge` is busy-gated on the agent's OSC 7501 status (GCREX-16, GCREX-21)**: the pane program emits OSC 7501 status frames (Pi does; gc-managed Pi panes report `idle`/`working`/…), and Rex stores them as `program_status`. `nudge` reads the newest record before it types. A `working` pane answers the `busy` input outcome. A `blocked` pane answers `pending_interaction` and names the blocked kind. Both exit 80 and type nothing (`internal/provider/pane_delivery.go`, `input.go`; `TestNudgeBusyIsBusyOutcome`, `TestNudgeBlockedIsPendingInteraction`). A program that reports no status is not gated.
+- **`nudge` is busy-gated on the agent's OSC 7501 status (GCREX-16, GCREX-21)**: the pane program emits OSC 7501 status frames (Pi does; gc-managed Pi panes report `idle`/`working`/…), and Rex stores them as `program_status`. `nudge` reads the newest record before it types. A `working` pane answers the `busy` input outcome. A `blocked` pane answers `pending_interaction` and names the blocked kind. Both exit 80 and type nothing (`provider/internal/provider/pane_delivery.go`, `input.go`; `TestNudgeBusyIsBusyOutcome`, `TestNudgeBlockedIsPendingInteraction`). A program that reports no status is not gated.
 - **Teardown leaves a shared server and the session intact**: Stopping agents closes only city-owned blocks (`rex block close`) and never stops the shared Rex server. After the last pane closes, the empty canonical `[city] <city>` session is left in place — the live probe lists the server-wide Rex app client on every session, which is the approved skip branch — and the next `Start` reuses it (`docs/REX-CONTRACT.md` §12). A city-owned server is the one exception: when the city's ownership record names its pid, `server-stop` sends that pid `SIGTERM` and Rex saves its sessions before exiting (ADR-0026).
 
 ## Operational risks
@@ -757,7 +763,7 @@ These are risks in how gc reads the provider, not provider defects.
   server is unreachable, every session therefore looks dead, and the reconciler
   starts replacements. The provider's own liveness reads answer `unknown`, never
   `dead` (ADR-0002), but `is-running` has no third answer on the wire.
-- **`rex` exit 3 is broad.** `internal/rex/cli/cli.go:59-60` maps every exit 3
+- **`rex` exit 3 is broad.** `provider/internal/rex/cli/cli.go:59-60` maps every exit 3
   to `rex.ErrNotFound`, and the driving ops treat not-found as success. Exit 3
   is a 404 `not_found` answer and never a transport failure (`REX-CONTRACT.md`
   §10.1, GCREX-31). A down server exits 4, which the client reads as

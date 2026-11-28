@@ -18,11 +18,14 @@ CI runs `gc runtime check` and `gc runtime conformance` with no failed requireme
 
 ```text
 rex-gascity/
-  cmd/gc-runtime-rex/               main: argv dispatch, handshake, version, trace
-  internal/provider/                runtime semantics: sessions, panes, state, meta
-  internal/rex/                     the rex CLI client (argv, wire, paging, faults)
-  internal/rex/fakerex/             the fake `rex` executable the e2e suites drive
-  internal/launch/                  first-turn launch handling
+  provider/                         the Go module (github.com/docbobo/rex-gascity)
+    go.mod
+    .golangci.yml                   pinned linters; run golangci-lint from here
+    cmd/gc-runtime-rex/             main: argv dispatch, handshake, version, trace
+    internal/provider/              runtime semantics: sessions, panes, state, meta
+    internal/rex/                   the rex CLI client (argv, wire, paging, faults)
+    internal/rex/fakerex/           the fake `rex` executable the e2e suites drive
+    internal/launch/                first-turn launch handling
   pack/
     pack.toml                       [runtimes.rex] -> bin/gc-runtime-rex and [pack] version
     bin/gc-runtime-rex              the self-installing entry point (POSIX sh)
@@ -37,7 +40,7 @@ rex-gascity/
   ui/                               the Gas City UI, a Rex Lua extension, and its installer
   docs/                             operator and reference docs
   testdata/city/                    a scratch city for gc runtime check and conformance
-  Makefile                          build, test, verify, check, conformance
+  Makefile                          build, test, verify, check, conformance (Go targets run go -C provider)
 ```
 
 ## Install and commands
@@ -269,15 +272,15 @@ make vet             # go vet ./...
 make test-e2e        # fake-rex e2e suites plus pack/tests/check-import.sh
 ```
 
-The e2e suites select the in-repo fake `rex` (`internal/rex/fakerex`) when `REX_E2E` is unset or `fake`. They need no Rex install. The real `cli.Client` runs unmodified against the fake. Argv, wire shapes, paging and child processes are exercised.
+The e2e suites select the in-repo fake `rex` (`provider/internal/rex/fakerex`) when `REX_E2E` is unset or `fake`. They need no Rex install. The real `cli.Client` runs unmodified against the fake. Argv, wire shapes, paging and child processes are exercised.
 
 The fake emulates the CLI surface the provider uses. It also emulates the API methods those calls reach and runs real child processes for panes. It applies Rex's 983040-byte format page cap with `blob_read` paging. It returns exit codes 2, 3, 4 and 1. The fake's contract test reads `docs/REX-CONTRACT.md` and fails when the fake and the pinned contract drift.
 
 `REX_E2E=1` or `REX_E2E=live` selects a real Rex server. That mode skips when no rex is on `PATH`. It mutates the configured server.
 
 ```sh
-REX_E2E=1 go test ./internal/provider -run TestE2E -v
-REX_E2E=1 go test ./cmd/gc-runtime-rex -run TestE2E -v
+REX_E2E=1 go -C provider test ./internal/provider -run TestE2E -v
+REX_E2E=1 go -C provider test ./cmd/gc-runtime-rex -run TestE2E -v
 ```
 
 Any other `REX_E2E` value fails the test, so a typo never silently means the fake. See `docs/fake-rex.md` for what the fake covers and what it does not.
@@ -350,7 +353,7 @@ make hooks           # enable the versioned git hooks in .githooks
 
 Go 1.27 or newer builds the provider. `make hooks` sets `core.hooksPath=.githooks`. The pre-commit hook runs `golangci-lint` on the staged Go files and blocks the commit on findings.
 
-The linter set is pinned in `.golangci.yml` (`errcheck`, `govet`, `ineffassign`, `staticcheck`, `unused`). Run the whole repository by hand with `golangci-lint run ./...`.
+The linter set is pinned in `provider/.golangci.yml` (`errcheck`, `govet`, `ineffassign`, `staticcheck`, `unused`). Run the whole module by hand from `provider/` with `golangci-lint run ./...`.
 
 ## Documentation
 

@@ -27,7 +27,7 @@ import (
 // this repo.
 func contractDoc(t *testing.T) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "REX-CONTRACT.md"))
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docs", "REX-CONTRACT.md"))
 	if err != nil {
 		t.Fatalf("read contract doc: %v", err)
 	}

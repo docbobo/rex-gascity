@@ -118,9 +118,10 @@ warn_path() {
 # holds only when the checkout IS the commit that version names; a checkout of
 # another commit claims the same version, and the doctor compares versions only.
 if [ -n "$from_source" ]; then
-  module_dir=$(CDPATH= cd -- "$pack_dir/.." && pwd)
+  module_dir=$pack_dir/../provider
   [ -f "$module_dir/go.mod" ] ||
     die "--from-source needs a source checkout, but $module_dir/go.mod does not exist"
+  module_dir=$(CDPATH= cd -- "$module_dir" && pwd)
   command -v go >/dev/null 2>&1 ||
     die "--from-source needs a Go toolchain on PATH"
   ( cd "$module_dir" &&

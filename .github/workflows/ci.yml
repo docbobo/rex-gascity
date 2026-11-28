@@ -34,15 +34,15 @@ jobs:
       - uses: actions/checkout@v4
 
       # cache: true keeps GOMODCACHE and GOCACHE between runs. setup-go keys
-      # on go.sum and skips caching when that file is absent, so point it at
-      # go.mod: this repository has no dependencies, and a Go toolchain bump is
-      # the only change that may invalidate the cache.
+      # go.sum and skips caching when that file is absent, so point it at
+      # provider/go.mod: this repository has no dependencies, and a Go toolchain
+      # bump is the only change that may invalidate the cache.
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: provider/go.mod
           cache: true
-          cache-dependency-path: go.mod
+          cache-dependency-path: provider/go.mod
 
       - name: Install pinned gc
         run: go install "github.com/gastownhall/gascity/cmd/gc@${GASCITY_PIN}"
@@ -108,16 +108,18 @@ jobs:
         if: steps.docs.outputs.docs_only != 'true'
         uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: provider/go.mod
           cache: true
-          cache-dependency-path: go.mod
+          cache-dependency-path: provider/go.mod
 
       - name: go vet
         if: steps.docs.outputs.docs_only != 'true'
+        working-directory: provider
         run: go vet ./...
 
       - name: go test
         if: steps.docs.outputs.docs_only != 'true'
+        working-directory: provider
         run: go test ./...
 
       - name: Lint
@@ -125,6 +127,7 @@ jobs:
         uses: golangci/golangci-lint-action@v8
         with:
           version: v2.15.0
+          working-directory: provider
 
       - name: Build the provider
         if: steps.docs.outputs.docs_only != 'true'

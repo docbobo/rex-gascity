@@ -84,10 +84,10 @@ version=$(
 command -v go >/dev/null 2>&1 ||
   fail "go is required to build the provider the release assets delegate to"
 real_provider=$work/gc-runtime-rex
-(cd "$repo" && go build -o "$real_provider" ./cmd/gc-runtime-rex) ||
+go -C "$repo/provider" build -o "$real_provider" ./cmd/gc-runtime-rex ||
   fail "cannot build ./cmd/gc-runtime-rex"
 fake_rex=$work/rex
-(cd "$repo" && go build -o "$fake_rex" ./internal/rex/fakerex/fakebinary) ||
+go -C "$repo/provider" build -o "$fake_rex" ./internal/rex/fakerex/fakebinary ||
   fail "cannot build the fake rex"
 
 # --- fake toolchain ---------------------------------------------------------
