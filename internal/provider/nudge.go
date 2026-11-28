@@ -73,6 +73,12 @@ type nudgeConfig struct {
 	// resends after a delivered-but-unconfirmed submit. An empty ladder
 	// disables resending.
 	startupNudgeBackoffs []time.Duration
+
+	// draftSettleWindow is how long an ordinary nudge to an attached pane
+	// waits after an empty composer sample before sampling again, so a human
+	// who starts typing just as delivery begins is still caught. <= 0 makes
+	// the second sample immediate.
+	draftSettleWindow time.Duration
 }
 
 // defaultNudgeConfig returns the production nudge and startup-delivery config.
@@ -85,6 +91,7 @@ func defaultNudgeConfig() nudgeConfig {
 		startupSettleDelay:   defaultStartupSettleDelay,
 		startupDialogClear:   defaultStartupDialogClearWindow,
 		startupNudgeBackoffs: defaultStartupNudgeBackoffs,
+		draftSettleWindow:    defaultDraftSettleWindow,
 	}
 }
 
@@ -93,6 +100,21 @@ const (
 	defaultNudgeConfirmWindow = 3 * time.Second
 	defaultNudgePollInterval  = 100 * time.Millisecond
 )
+
+// defaultDraftSettleWindow is the pause between the two composer samples of the
+// attached-only draft gate. It is long enough for a keystroke to render and
+// short enough not to delay an ordinary nudge noticeably.
+const defaultDraftSettleWindow = 500 * time.Millisecond
+
+// WithDraftSettleWindow sets the pause between the draft gate's two composer
+// samples. A value <= 0 keeps the default.
+func WithDraftSettleWindow(d time.Duration) Option {
+	return func(p *Provider) {
+		if d > 0 {
+			p.nudge.draftSettleWindow = d
+		}
+	}
+}
 
 // WithNudgeConfirmation sets how long Nudge waits for a turn start and how
 // often it observes the pane while waiting. A window <= 0 takes one
@@ -224,7 +246,12 @@ func (p *Provider) NudgeReport(ctx context.Context, name, text string, mode Nudg
 	if err != nil {
 		return NudgeReport{}, err
 	}
-	res := p.deliverPaneText(ctx, paneTextRequest{Binding: binding, Text: text, Mode: mode})
+	// An ordinary nudge guards an attached pane's live composer draft; startup
+	// delivery leaves the field zero-valued so its ladder behavior does not
+	// change (REQ-003, REQ-006).
+	res := p.deliverPaneText(ctx, paneTextRequest{
+		Binding: binding, Text: text, Mode: mode, GuardComposerDraft: true,
+	})
 	return res.Report, res.Err
 }
 

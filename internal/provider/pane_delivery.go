@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 )
 
@@ -35,6 +36,9 @@ type paneTextRequest struct {
 	// Startup delivery passes its dialog gate; ordinary nudges pass none, so
 	// their behavior does not change (#205, REQ-001).
 	Gate inputGate
+	// GuardComposerDraft, when true, refuses to type onto an attached pane
+	// whose live composer holds a draft. Startup delivery leaves it false.
+	GuardComposerDraft bool
 }
 
 // paneTextAttempt is one attempt in the shared ladder: the backoff that
@@ -125,7 +129,7 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 				}
 			}
 		}
-		report, err := p.deliverPaneTextOnce(ctx, req.Binding, req.Text, req.Mode, req.Gate, attempt)
+		report, err := p.deliverPaneTextOnce(ctx, req.Binding, req.Text, req.Mode, req.Gate, req.GuardComposerDraft, attempt)
 		res.Report, res.Err = report, err
 		res.Attempts = append(res.Attempts, paneTextAttempt{Attempt: attempt, Backoff: backoff, Report: report, Err: err})
 		// A startup dialog gate stopped the attempt before an input call: no
@@ -165,7 +169,7 @@ var errBeforeTyping = errors.New("before typing")
 // deadline, and the confirmation poll. It takes a binding, not a name, so
 // startup delivery types into the pane it launched, not whatever a name
 // lookup resolves to after a concurrent stop and start of the same name.
-func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, text string, mode NudgeMode, gate inputGate, attempt int) (NudgeReport, error) {
+func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, text string, mode NudgeMode, gate inputGate, guardComposerDraft bool, attempt int) (NudgeReport, error) {
 	name := string(binding.Name)
 	// Startup delivery enters here without NudgeReport, so the UTF-8 check
 	// runs again: no caller can type corrupted text.
@@ -227,6 +231,30 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 		err := fmt.Errorf("%w: %s (input_mode canonical, echo off)", ErrSecretRead, name)
 		return NudgeReport{State: baseline.State, Kind: baseline.Kind},
 			classifyInput(inputNudge, stageGate, err)
+	}
+
+	// The attached-only composer-draft gate samples the rendered screen even
+	// when a program_status record exists (REQ-002). An unknown reading (no
+	// recognized prompt, a failed capture, or an attachment-read error) never
+	// refuses; the reason is recorded and the nudge proceeds as today
+	// (REQ-012). A non-attached pane skips the gate entirely (REQ-003).
+	if guardComposerDraft {
+		gate := p.guardComposerDraft(readCtx, binding)
+		if gate.Reason != "" {
+			p.recordDraftGate(binding, gate.Reason)
+		}
+		if gate.Refused {
+			return NudgeReport{State: baseline.State, Kind: baseline.Kind},
+				classifyInput(inputNudge, stageGate, draftRefusalError{})
+		}
+		// The gate may have waited a settle window; re-run the secret guard so
+		// a password prompt that appeared during the pause still withholds the
+		// text (REQ-011). The ungated path keeps its single check.
+		if gate.Waited && p.readingSecret(readCtx, binding) {
+			err := fmt.Errorf("%w: %s (input_mode canonical, echo off)", ErrSecretRead, name)
+			return NudgeReport{State: baseline.State, Kind: baseline.Kind},
+				classifyInput(inputNudge, stageGate, err)
+		}
 	}
 
 	// Without a program_status record, the pane's rendered output is the only
@@ -387,4 +415,138 @@ func (p *Provider) sleepStartupBackoff(ctx context.Context, d time.Duration) boo
 	case <-timer.C:
 		return true
 	}
+}
+
+// Attached-only composer-draft gate for an ordinary nudge. When a human is
+// attached to the pane and the live composer holds text, the nudge is refused
+// with the existing busy outcome and nothing is typed. A second sample after a
+// short settle window catches a human who starts typing just as delivery
+// begins. Non-attached panes keep today's behavior byte for byte: no draft
+// sampling, no clear key, paste and submit (REQ-003, REQ-006).
+//
+// The gate reads the rendered screen directly rather than through idleVerdict,
+// so a program_status record cannot hide a draft (REQ-002). Unknown is not
+// empty: a failed capture, a screen with no recognized live prompt, or a failed
+// attachment read proceeds with today's delivery and records the reason; none
+// of them refuses (REQ-002, REQ-012).
+
+// draftRefusalError is the refusal on an attached pane whose live composer
+// holds a draft. It answers the existing busy word (ErrNudgeBusy), and its
+// Detail is the fixed sentence from the plan, distinct from the Wait-mode
+// "pane is working" detail (REQ-005).
+type draftRefusalError struct{}
+
+func (draftRefusalError) Error() string {
+	return "refusing to type: attached pane holds a composer draft"
+}
+
+func (draftRefusalError) Unwrap() error { return ErrNudgeBusy }
+
+// draftGateOutcome is one gate run's result. Refused means the nudge must not
+// be typed; Reason is an unknown/read-error explanation to record (empty when
+// there is nothing to record); Waited reports that the settle window elapsed,
+// so the write must re-run the secret guard (REQ-011).
+type draftGateOutcome struct {
+	Waited  bool
+	Refused bool
+	Reason  string
+}
+
+// guardComposerDraft samples the composer of an attached pane and reports
+// whether the nudge must be refused. It reads attachment twice (before the
+// first sample and after the settle window) so a detach ends the gate for this
+// attempt (REQ-004).
+func (p *Provider) guardComposerDraft(ctx context.Context, b Binding) draftGateOutcome {
+	attached, err := p.attached(ctx, b)
+	if err != nil {
+		return draftGateOutcome{Reason: "attachment read failed: " + err.Error()}
+	}
+	if !attached {
+		return draftGateOutcome{}
+	}
+	rest, ok, err := p.sampleComposer(ctx, b)
+	switch {
+	case err != nil:
+		return draftGateOutcome{Reason: "composer capture failed: " + err.Error()}
+	case !ok:
+		return draftGateOutcome{Reason: "no recognized live prompt on screen"}
+	case rest != "":
+		return draftGateOutcome{Refused: true}
+	}
+	if !p.sleepDraftSettle(ctx, p.nudge.draftSettleWindow) {
+		// The parent ended during the pause; the write path reports the cancel.
+		return draftGateOutcome{Waited: true}
+	}
+	attached, err = p.attached(ctx, b)
+	if err != nil {
+		return draftGateOutcome{Waited: true, Reason: "attachment read failed: " + err.Error()}
+	}
+	if !attached {
+		return draftGateOutcome{Waited: true}
+	}
+	rest, ok, err = p.sampleComposer(ctx, b)
+	switch {
+	case err != nil:
+		return draftGateOutcome{Waited: true, Reason: "composer capture failed: " + err.Error()}
+	case !ok:
+		return draftGateOutcome{Waited: true, Reason: "no recognized live prompt on screen"}
+	case rest != "":
+		return draftGateOutcome{Waited: true, Refused: true}
+	}
+	return draftGateOutcome{Waited: true}
+}
+
+// sampleComposer reads the pane's rendered screen and reports the live
+// composer's draft text. ok=false means there is no recognized live prompt, so
+// the draft is unknown rather than empty.
+func (p *Provider) sampleComposer(ctx context.Context, b Binding) (string, bool, error) {
+	screen, err := p.paneScreen(ctx, b.SessionID, b.BlockID)
+	if err != nil {
+		return "", false, err
+	}
+	rest, ok := composerDraftRest(screen)
+	return rest, ok, nil
+}
+
+// sleepDraftSettle waits out the settle window under ctx. It reports false when
+// the parent ended first, so a canceled nudge does not sleep through the gate.
+func (p *Provider) sleepDraftSettle(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// draftGateDiagnostic is the best-effort record of an unknown draft-gate
+// reading. It is written beside the unconfirmed-nudge diagnostic under
+// <stateDir>/diagnostics/, so an operator can tell why the gate let a delivery
+// through instead of refusing.
+type draftGateDiagnostic struct {
+	Session string    `json:"session"`
+	Reason  string    `json:"reason"`
+	At      time.Time `json:"at"`
+}
+
+// recordDraftGate leaves <stateDir>/diagnostics/<name>-nudge-draft-gate.json.
+// It never changes the delivery result.
+func (p *Provider) recordDraftGate(b Binding, reason string) {
+	if p.ns.CanonicalDir() == "" || reason == "" {
+		return
+	}
+	name := unsafeNameChars.ReplaceAllString(string(b.Name), "_")
+	if name == "" {
+		return
+	}
+	_ = writeJSON(filepath.Join(p.ns.CanonicalDir(), "diagnostics", name+"-nudge-draft-gate.json"), draftGateDiagnostic{
+		Session: string(b.Name),
+		Reason:  reason,
+		At:      time.Now().UTC(),
+	})
 }

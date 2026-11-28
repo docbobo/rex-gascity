@@ -1158,6 +1158,52 @@ func TestNudgeReturnsInputOutcomes(t *testing.T) {
 	}
 }
 
+// TestNudgeRefusesAttachedComposerDraft drives the draft gate through opNudge:
+// an attached pane whose live composer holds text exits 80 with the busy word
+// and the fixed draft detail, and types nothing (REQ-005).
+func TestNudgeRefusesAttachedComposerDraft(t *testing.T) {
+	h, fake := newHarness(t)
+	h.start(dog)
+	dogBlock := rex.BlockID("block:dog-1")
+	fake.Formats = map[rex.BlockID]string{dogBlock: "> half a sentence"}
+	// An app client owns the block in the active window: a human is watching.
+	fake.Clients = []rex.ClientInfo{{ID: "c1", Kind: "app", Name: "Rex"}}
+	for i := range fake.View.Windows {
+		for j := range fake.View.Windows[i].Blocks {
+			if fake.View.Windows[i].Blocks[j].ID == dogBlock {
+				fake.View.Windows[i].Blocks[j].Owner = "c1"
+			}
+		}
+	}
+	fake.View.ActiveWindowID = fake.View.Windows[0].ID
+
+	r := h.run("hello", "nudge", dog)
+	if r.code != exitInputOutcome {
+		t.Fatalf("exit = %d, want %d (stderr %q)", r.code, exitInputOutcome, r.stderr)
+	}
+	var line struct {
+		Outcome string `json:"outcome"`
+		Detail  string `json:"detail"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &line); err != nil {
+		t.Fatalf("stdout = %q, want one JSON line: %v", r.stdout, err)
+	}
+	if line.Outcome != "busy" {
+		t.Errorf("outcome = %q, want busy", line.Outcome)
+	}
+	if want := "refusing to type: attached pane holds a composer draft"; line.Detail != want {
+		t.Errorf("detail = %q, want %q", line.Detail, want)
+	}
+	if len(fake.SentKeys) != 0 {
+		t.Errorf("keys sent = %+v, want none", fake.SentKeys)
+	}
+	for _, call := range fake.BlockCalls {
+		if call.Op == "write" {
+			t.Errorf("block ops = %+v, want no write onto a live draft", fake.BlockCalls)
+		}
+	}
+}
+
 // TestNudgePoolClaimRefusalReturnsBusy drives the claim-held refusal through
 // opNudge: a live claim probe plus the fallback pool-claim prompt must exit 80
 // with the busy word and type nothing, so gc refunds rather than spending a
