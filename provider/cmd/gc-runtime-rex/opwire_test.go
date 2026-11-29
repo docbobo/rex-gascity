@@ -36,6 +36,14 @@ type matrixCase struct {
 // wire result and the op it belongs to. TestOpErrorMatrix fails when opErrors
 // disagrees with it in either direction.
 func matrixCases() []matrixCase {
+	// inputOutcome is the exit-80 wire result shared by the four driving input
+	// ops. Each op declares its own row, so a missing row on one op fails even
+	// while the shared implementation stays valid.
+	inputOutcome := wantWire{
+		code:   exitInputOutcome,
+		stdout: "{\"outcome\":\"gone\",\"detail\":\"pane gone\"}\n",
+		stderr: "gone: pane gone\n",
+	}
 	return []matrixCase{
 		{
 			op:    "start",
@@ -77,15 +85,10 @@ func matrixCases() []matrixCase {
 				stderr: fmt.Sprintf("gc-runtime-rex: server-stop: matrix: %v\n", provider.ErrNoServerRecord),
 			},
 		},
-		{
-			op:    "nudge",
-			probe: inputOutcomeProbe,
-			want: wantWire{
-				code:   exitInputOutcome,
-				stdout: "{\"outcome\":\"gone\",\"detail\":\"pane gone\"}\n",
-				stderr: "gone: pane gone\n",
-			},
-		},
+		{op: "nudge", probe: inputOutcomeProbe, want: inputOutcome},
+		{op: "send-keys", probe: inputOutcomeProbe, want: inputOutcome},
+		{op: "interrupt", probe: inputOutcomeProbe, want: inputOutcome},
+		{op: "clear-scrollback", probe: inputOutcomeProbe, want: inputOutcome},
 	}
 }
 
@@ -131,19 +134,26 @@ func TestOpErrorMatrix(t *testing.T) {
 
 	// 2. The declared matrix itself, rendered independently of the table
 	//    iteration, so a started row cannot satisfy it by accident.
-	spec := make(map[error]wantWire, len(cases))
+	type matrixKey struct {
+		op    string
+		probe error
+	}
+	spec := make(map[matrixKey]wantWire, len(cases))
 	for _, c := range cases {
-		spec[c.probe] = c.want
+		spec[matrixKey{c.op, c.probe}] = c.want
 		assertWire(t, c.op, c.probe, c.want)
 	}
 
 	// 3. Every declared row has an expectation, and every expectation has a
-	//    declared row on the op it names.
-	declared := make(map[error]struct{})
+	//    declared row on the op it names. Coverage is keyed by both op and
+	//    probe: two ops may share a row, but neither inherits the other's
+	//    expectation when its own row is missing.
+	declared := make(map[matrixKey]struct{})
 	for _, op := range sortedKeys(opErrors) {
 		for _, row := range opErrors[op] {
-			declared[row.probe] = struct{}{}
-			want, ok := spec[row.probe]
+			key := matrixKey{op, row.probe}
+			declared[key] = struct{}{}
+			want, ok := spec[key]
 			if !ok {
 				t.Fatalf("row %s/%v has no declared expectation", op, row.probe)
 			}
@@ -151,7 +161,7 @@ func TestOpErrorMatrix(t *testing.T) {
 		}
 	}
 	for _, c := range cases {
-		if _, ok := declared[c.probe]; !ok {
+		if _, ok := declared[matrixKey{c.op, c.probe}]; !ok {
 			t.Fatalf("%s/%v is in the matrix but has no row in opErrors", c.op, c.probe)
 		}
 	}
