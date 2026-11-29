@@ -635,6 +635,14 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 			}
 		}
 
+		// Nothing to convert: the session label is already canonical and every
+		// record carries the tagged spellings. A session Rex no longer has is
+		// then not manual work; reporting it here would hold the city before
+		// this marker on every run even though no old shape remains.
+		if !renameSession && !p.anyPretagRecord(recs) {
+			continue
+		}
+
 		view, err := p.client.SessionView(ctx, sid)
 		if err != nil {
 			if errors.Is(err, rex.ErrUnavailable) {
@@ -720,6 +728,17 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 		}
 	}
 	return res, nil
+}
+
+// anyPretagRecord reports whether any of recs still carries a pre-tag spelling
+// that the label step must convert.
+func (p *Provider) anyPretagRecord(recs []Binding) bool {
+	for _, rec := range recs {
+		if _, _, _, needs := p.pretagRecordNeeds(rec); needs {
+			return true
+		}
+	}
+	return false
 }
 
 // pretagRecordNeeds reports whether a binding record still carries a pre-tag

@@ -558,3 +558,76 @@ func TestMigrateMergeConflictKeepsFallbackVisible(t *testing.T) {
 		t.Errorf("marker = %d, err %v; want 0 (not advanced)", got, err)
 	}
 }
+
+// canonicalRecord is migrateRecord rewritten into the tagged grammar, so
+// pretagRecordNeeds reports nothing to convert for it.
+func canonicalRecord(t *testing.T, city string) Binding {
+	t.Helper()
+	_, tab, pane, _ := New(city, migrateFake(city)).pretagRecordNeeds(migrateRecord(city))
+	rec := migrateRecord(city)
+	rec.SessionLabel = rexSessionLabel(city)
+	rec.TabLabel = tab
+	rec.PaneLabel = pane
+	return rec
+}
+
+// TestMigrateCitiesStaleCanonicalRecordAdvances proves a record that already
+// carries the tagged labels is not manual work merely because Rex no longer has
+// its session. There is nothing to convert, so the city must reach the newest
+// version instead of being held before the label step on every run.
+func TestMigrateCitiesStaleCanonicalRecordAdvances(t *testing.T) {
+	base := migrateBase(t)
+	alphaDir := seedMigrateCity(t, base, "alpha", canonicalRecord(t, "alpha"))
+	if err := writeCityVersion(alphaDir, 1); err != nil {
+		t.Fatalf("mark alpha: %v", err)
+	}
+
+	// Rex no longer has the session the record names.
+	gone := faketest.New()
+	gone.NotFoundSessions = map[rex.SessionID]bool{rex.SessionID("session:alpha"): true}
+	clients := func(string) rex.Client { return gone }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != StateVersion {
+		t.Errorf("alpha stopped at %d (blocked %q), want %d: an already-tagged record is not manual work",
+			alpha.To, alpha.Blocked, StateVersion)
+	}
+	if alpha.Blocked != "" || len(alpha.Manual) != 0 {
+		t.Errorf("alpha = %+v, want no manual work for an already-tagged record", alpha)
+	}
+	if got, err := readCityVersion(alphaDir); err != nil || got != StateVersion {
+		t.Errorf("alpha marker on disk = %d, err %v; want %d", got, err, StateVersion)
+	}
+}
+
+// TestMigrateCitiesStalePreTagRecordBlocks proves the manual barrier still
+// holds for a stale record that does need conversion: the city stays before the
+// label step and the operator sees the stale session.
+func TestMigrateCitiesStalePreTagRecordBlocks(t *testing.T) {
+	base := migrateBase(t)
+	alphaDir := seedMigrateCity(t, base, "alpha", migrateRecord("alpha"))
+	if err := writeCityVersion(alphaDir, 1); err != nil {
+		t.Fatalf("mark alpha: %v", err)
+	}
+
+	gone := faketest.New()
+	gone.NotFoundSessions = map[rex.SessionID]bool{rex.SessionID("session:alpha"): true}
+	clients := func(string) rex.Client { return gone }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != 1 || alpha.Blocked != "tagged-labels" {
+		t.Fatalf("alpha = %+v, want it blocked before tagged-labels", alpha)
+	}
+	if len(alpha.Manual) == 0 || !strings.Contains(alpha.Manual[0], "stale") {
+		t.Errorf("alpha manual = %v, want the stale session named", alpha.Manual)
+	}
+	if got, err := readCityVersion(alphaDir); err != nil || got != 1 {
+		t.Errorf("alpha marker on disk = %d, err %v; want 1 (not advanced)", got, err)
+	}
+}
