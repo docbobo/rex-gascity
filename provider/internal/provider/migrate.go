@@ -108,6 +108,10 @@ type CityMigration struct {
 	// Deferred is the step a city stopped short of because Rex was
 	// unreachable. The marker stays before that step.
 	Deferred string `json:"deferred,omitempty"`
+	// Blocked is the step a city stopped short of because the step reported
+	// manual work. The marker stays before that step, so the step runs again,
+	// and reports the same manual work, on the next run.
+	Blocked string `json:"blocked,omitempty"`
 	// Err is a hard failure that stopped this city. Other cities keep going.
 	Err string `json:"err,omitempty"`
 }
@@ -306,6 +310,15 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			} else {
 				cm.Err = err.Error()
 			}
+			break
+		}
+		if len(res.Manual) > 0 {
+			// Manual work leaves the city before this step's marker: the
+			// record the step could not convert stays readable in its old
+			// shape and the step retries, instead of the runner recording a
+			// conversion it did not make and skipping the step for good.
+			cm.Blocked = step.Name
+			cm.Manual = append(cm.Manual, res.Manual...)
 			break
 		}
 		if err := writeCityVersion(dir, step.Version); err != nil {
@@ -515,6 +528,19 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 	if err != nil {
 		return []string{fmt.Sprintf("state dir %s: %v", from, err)}, false
 	}
+	// An entry the merge does not know is a manual step. Report it before
+	// moving anything: the binding records stay in the source, so a retry can
+	// still attribute the source to this city and report the entry again until
+	// the operator removes it.
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == stateVersionFile || name == "bindings" {
+			continue
+		}
+		if !entry.IsDir() || (name != "activity" && name != "meta") {
+			return []string{fmt.Sprintf("state dir %s holds %q; move or delete it by hand", from, name)}, false
+		}
+	}
 	done = true
 	bindings := false
 	for _, entry := range entries {
@@ -524,10 +550,6 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 		}
 		if name == "bindings" {
 			bindings = true
-			continue
-		}
-		if !entry.IsDir() || (name != "activity" && name != "meta") {
-			manual = append(manual, fmt.Sprintf("state dir %s holds %q; move or delete it by hand", from, name))
 			continue
 		}
 		left, moveManual := moveStoreDir(from, to, name)
@@ -598,8 +620,12 @@ func moveStoreDir(from, to, name string) (left bool, manual []string) {
 // all-or-nothing: its live labels are renamed first, then the record, because
 // Binding.acceptsTabLabel compares the record to the live label and rewriting
 // the record alone would stop it resolving. A record whose live window is gone
-// is reported, not invented. Rex unavailable stops the step before any record
-// is rewritten, so the city keeps the version before this step and resumes.
+// is reported, not invented. A live pane is retagged only when its label names
+// the record's session or is exactly the label the record stores; a pane that
+// names another session is reported as manual, because copying its label into
+// the record would make the Binder accept a pane it rejects. Rex unavailable
+// stops the step before any record is rewritten, so the city keeps the version
+// before this step and resumes.
 func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 	var res StepResult
 	records, err := p.bindings.List()
@@ -630,6 +656,13 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 
 	for _, sid := range order {
 		recs := bySession[sid]
+		anyRecordNeeds := false
+		for _, rec := range recs {
+			if _, _, _, needs := p.pretagRecordNeeds(rec); needs {
+				anyRecordNeeds = true
+				break
+			}
+		}
 		canonicalSession := rexSessionLabel(p.city)
 		renameSession := false
 		// The live label names the city under either grammar. Deriving it from
@@ -671,6 +704,13 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 			if errors.Is(err, rex.ErrUnavailable) {
 				return res, fmt.Errorf("migrate: read live labels for session %s: %w", sid, err)
 			}
+			if !anyRecordNeeds && errors.Is(err, rex.ErrNotFound) {
+				// Every record already carries the tag grammar and Rex confirms
+				// the session is gone, so the record needs no rewrite. Skip it
+				// instead of reporting manual work forever. Any other read
+				// failure stays visible: a failed inspection is not a migration.
+				continue
+			}
 			// A record for a session Rex no longer has is stale, not a reason to
 			// stop: the operator gets a precise step.
 			res.Manual = append(res.Manual, fmt.Sprintf(
@@ -711,20 +751,30 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 				}
 			}
 
-			block, ok := findBlock(view, rec.BlockID)
+			block, ok := findBlockIn(view, rec.WindowID, rec.BlockID)
 			switch {
 			case !ok:
 				res.Manual = append(res.Manual, fmt.Sprintf(
-					"record %q names pane %s, which live session %s does not have; the record is stale", rec.Name, rec.BlockID, sid))
+					"record %q names pane %s in tab %s, which live session %s does not have there; the record is stale", rec.Name, rec.BlockID, rec.WindowID, sid))
 				liveOK = false
 			default:
-				if canon, legacy := pretagPaneLabel(block.Label); legacy {
+				canon, legacy := pretagPaneLabel(block.Label)
+				switch {
+				case legacy && !paneNamesRecord(rec, block.Label):
+					// Untagging the live label would copy another session's
+					// identity into this record and make the Binder accept a
+					// pane it currently rejects.
+					res.Manual = append(res.Manual, fmt.Sprintf(
+						"record %q names pane %s labelled %q, which does not name %q; relabel it by hand",
+						rec.Name, rec.BlockID, block.Label, rec.Name))
+					liveOK = false
+				case legacy:
 					canonicalPane = canon
 					if err := p.client.SetBlockLabel(ctx, sid, rec.BlockID, canon); err != nil {
 						return res, fmt.Errorf("migrate: rename pane %s to %q: %w", rec.BlockID, canon, err)
 					}
 					res.Touched = append(res.Touched, "pane label: "+string(rec.BlockID))
-				} else if canonicalPane != "" && block.Label != canonicalPane {
+				case canonicalPane != "" && block.Label != canonicalPane:
 					res.Manual = append(res.Manual, fmt.Sprintf(
 						"record %q names pane %s labelled %q, not the pre-tag form of %q; relabel it by hand",
 						rec.Name, rec.BlockID, block.Label, canonicalPane))
@@ -831,6 +881,23 @@ func pretagPaneLabel(stored string) (string, bool) {
 	return tagged.String(), true
 }
 
+// paneNamesRecord reports whether the live pane label is the record's pane:
+// it names the record's session (its name or an alias) or is exactly the label
+// the record already stores. A live label that names another session is the
+// mismatch the Binder rejects, and retagging it would turn that mismatch into
+// an exact match.
+func paneNamesRecord(rec Binding, label string) bool {
+	if label == rec.PaneLabel || identityMatch(rec.Name, label) {
+		return true
+	}
+	for _, alias := range rec.Aliases {
+		if identityMatch(alias, label) {
+			return true
+		}
+	}
+	return false
+}
+
 func removeEmptyDir(dir string) {
 	if rest, err := os.ReadDir(dir); err == nil && len(rest) == 0 {
 		_ = os.Remove(dir)
@@ -856,8 +923,14 @@ func findWindow(view rex.SessionView, id rex.WindowID) (rex.Window, bool) {
 	return rex.Window{}, false
 }
 
-func findBlock(view rex.SessionView, id rex.BlockID) (rex.Block, bool) {
+// findBlockIn returns the block id inside the given window. A block with that
+// id in another window is not the record's pane: the record names its tab, so
+// a pane elsewhere must not be renamed or claimed for it.
+func findBlockIn(view rex.SessionView, wid rex.WindowID, id rex.BlockID) (rex.Block, bool) {
 	for _, w := range view.Windows {
+		if w.ID != wid {
+			continue
+		}
 		for _, b := range w.Blocks {
 			if b.ID == id {
 				return b, true

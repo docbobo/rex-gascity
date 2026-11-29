@@ -2,8 +2,10 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
@@ -531,6 +533,268 @@ func TestMigratePaneLabel(t *testing.T) {
 		if got != tc.want || ok != (tc.want != "") {
 			t.Errorf("pretagPaneLabel(%q) = %q,%v, want %q", tc.stored, got, ok, tc.want)
 		}
+	}
+}
+
+// TestMigrateTaggedLabelsReportsForeignPane proves a live pane whose label
+// names another session is reported, not retagged into the record: copying the
+// live label would turn a mismatch the Binder rejects into an exact match.
+func TestMigrateTaggedLabelsReportsForeignPane(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	dir := seedMigrateCity(t, base, "acme", rec)
+	fake := migrateFake("acme")
+	fake.Views[rec.SessionID].Windows[0].Blocks[0].Label = "helper (acme--helper)"
+
+	p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)))
+	res, err := stepTaggedLabels(context.Background(), p)
+	if err != nil {
+		t.Fatalf("tagged labels: %v", err)
+	}
+	if len(res.Manual) != 1 {
+		t.Fatalf("manual = %v, want one report for the foreign pane", res.Manual)
+	}
+	if !strings.Contains(res.Manual[0], string(rec.Name)) {
+		t.Errorf("manual report %q does not name the record", res.Manual[0])
+	}
+	for _, call := range fake.LabelCalls {
+		if call.Kind == "block" {
+			t.Errorf("relabelled pane %s to %q despite the mismatch", call.BlockID, call.Label)
+		}
+	}
+	got, ok := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name)
+	if !ok {
+		t.Fatalf("read record: not found")
+	}
+	if got.PaneLabel != rec.PaneLabel {
+		t.Errorf("record pane label = %q, want the stored %q", got.PaneLabel, rec.PaneLabel)
+	}
+}
+
+// TestMigrateTaggedLabelsReportsPaneOutsideItsWindow proves a block id that
+// lives in another window of the session is not claimed for the record: the
+// record names its tab, so a pane elsewhere is a mismatch to report.
+func TestMigrateTaggedLabelsReportsPaneOutsideItsWindow(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	dir := seedMigrateCity(t, base, "acme", rec)
+	fake := migrateFake("acme")
+	view := fake.Views[rec.SessionID]
+	blk := view.Windows[0].Blocks[0]
+	view.Windows = []rex.Window{
+		{ID: rec.WindowID, Label: "Rig: acme"},
+		{ID: "window:other", Label: "[rig] other", Blocks: []rex.Block{blk}},
+	}
+	fake.Views[rec.SessionID] = view
+
+	p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)))
+	res, err := stepTaggedLabels(context.Background(), p)
+	if err != nil {
+		t.Fatalf("tagged labels: %v", err)
+	}
+	if len(res.Manual) != 1 {
+		t.Fatalf("manual = %v, want one report for the moved pane", res.Manual)
+	}
+	if !strings.Contains(res.Manual[0], string(rec.BlockID)) {
+		t.Errorf("manual report %q does not name the pane", res.Manual[0])
+	}
+	for _, call := range fake.LabelCalls {
+		if call.Kind == "block" {
+			t.Errorf("relabelled pane %s to %q in another window", call.BlockID, call.Label)
+		}
+	}
+	got, ok := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name)
+	if !ok {
+		t.Fatalf("read record: not found")
+	}
+	if got.PaneLabel != rec.PaneLabel {
+		t.Errorf("record pane label = %q, want the stored %q", got.PaneLabel, rec.PaneLabel)
+	}
+}
+
+// TestMigrateCitiesManualStepDoesNotAdvanceMarker proves a step that reports
+// manual work holds the city before its marker. A foreign live pane leaves the
+// record unconverted and the city at the merge step; a retry reports the same
+// manual work instead of skipping the label step; once the operator repairs
+// the pane the retry converts the record and advances.
+func TestMigrateCitiesManualStepDoesNotAdvanceMarker(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("alpha")
+	dir := seedMigrateCity(t, base, "alpha", rec)
+	fake := migrateFake("alpha")
+	setPane := func(label string) {
+		view := fake.Views[rec.SessionID]
+		view.Windows[0].Blocks[0].Label = label
+		fake.Views[rec.SessionID] = view
+	}
+	setPane("helper (alpha--helper)")
+	clients := func(string) rex.Client { return fake }
+
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != 1 || alpha.Blocked != "tagged-labels" {
+		t.Fatalf("first run = %+v, want blocked before tagged-labels at version 1", alpha)
+	}
+	if len(alpha.Manual) != 1 || !strings.Contains(alpha.Manual[0], "helper (alpha--helper)") {
+		t.Errorf("manual = %v, want the foreign pane report", alpha.Manual)
+	}
+	if len(alpha.Steps) != 1 || alpha.Steps[0].Name != "merge-fallback-state" {
+		t.Errorf("steps = %+v, want only the applied merge step", alpha.Steps)
+	}
+	if got, _ := readCityVersion(dir); got != 1 {
+		t.Fatalf("marker on disk = %d, want 1 (before tagged-labels)", got)
+	}
+	if !rep.Pending() || !rep.Behind() {
+		t.Errorf("report should stay pending and behind: %+v", rep)
+	}
+	if got, _ := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name); got.PaneLabel != rec.PaneLabel {
+		t.Errorf("record pane label = %q, want the stored %q", got.PaneLabel, rec.PaneLabel)
+	}
+
+	// A second run retries the label step and reports the same manual work
+	// instead of reporting the city clean.
+	second, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	again := cityReport(t, second, "alpha")
+	if again.From != 1 || again.To != 1 || again.Blocked != "tagged-labels" || len(again.Manual) != 1 {
+		t.Errorf("second run = %+v, want it blocked at 1 again", again)
+	}
+
+	// The operator relabels the pane; the retry converts the record and
+	// advances the marker.
+	setPane("worker (alpha--worker)")
+	fixed, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("repair migrate: %v", err)
+	}
+	done := cityReport(t, fixed, "alpha")
+	if done.To != StateVersion || done.Blocked != "" || len(done.Manual) != 0 {
+		t.Errorf("after repair = %+v, want the newest version", done)
+	}
+	if got, _ := readCityVersion(dir); got != StateVersion {
+		t.Errorf("marker after repair = %d, want %d", got, StateVersion)
+	}
+	if got, _ := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name); got.PaneLabel != "[worker] (alpha--worker)" {
+		t.Errorf("record pane label after repair = %q, want canonical", got.PaneLabel)
+	}
+}
+
+// TestMigrateCitiesStaleTaggedRecordAdvances proves the manual-step hold does
+// not over-block: a record already in the tag grammar whose session Rex no
+// longer has needs no rewrite, so it is skipped and the city advances instead
+// of reporting manual work forever.
+func TestMigrateCitiesStaleTaggedRecordAdvances(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("alpha")
+	rec.SessionLabel = "[city] alpha"
+	rec.TabLabel = "[rig] alpha"
+	rec.PaneLabel = "[worker] (alpha--worker)"
+	dir := seedMigrateCity(t, base, "alpha", rec)
+	fake := migrateFake("alpha")
+	fake.Sessions = nil
+	fake.Views = nil
+	fake.NotFoundSessions = map[rex.SessionID]bool{rec.SessionID: true}
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != StateVersion || alpha.Blocked != "" || len(alpha.Manual) != 0 {
+		t.Errorf("alpha = %+v, want the newest version with no manual work", alpha)
+	}
+	if got, _ := readCityVersion(dir); got != StateVersion {
+		t.Errorf("marker = %d, want %d", got, StateVersion)
+	}
+}
+
+// TestMigrateCitiesUnexpectedViewErrorStillBlocks proves the stale-record
+// exemption covers only a session Rex reports as absent: an unexpected
+// SessionView failure stays visible instead of being skipped as if the record
+// needed no rewrite.
+func TestMigrateCitiesUnexpectedViewErrorStillBlocks(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("alpha")
+	rec.SessionLabel = "[city] alpha"
+	rec.TabLabel = "[rig] alpha"
+	rec.PaneLabel = "[worker] (alpha--worker)"
+	dir := seedMigrateCity(t, base, "alpha", rec)
+	fake := migrateFake("alpha")
+	fake.Sessions = []rex.Session{{ID: rec.SessionID, Label: rec.SessionLabel}}
+	fake.SessionViewErr = errors.New("view exploded")
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != 1 || alpha.Blocked != "tagged-labels" {
+		t.Fatalf("alpha = %+v, want blocked at 1 with the inspection error visible", alpha)
+	}
+	if len(alpha.Manual) != 1 || !strings.Contains(alpha.Manual[0], "view exploded") {
+		t.Errorf("manual = %v, want the inspection error", alpha.Manual)
+	}
+	if got, _ := readCityVersion(dir); got != 1 {
+		t.Errorf("marker = %d, want 1", got)
+	}
+}
+
+// TestMigrateCitiesUnknownEntryKeepsMergeManual proves the merge leaves the
+// source attributable while an entry it cannot move remains: nothing moves, so
+// every retry reports the entry again, and the merge completes once the
+// operator removes it.
+func TestMigrateCitiesUnknownEntryKeepsMergeManual(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	junk := filepath.Join(legacy, "junk")
+	if err := os.WriteFile(junk, []byte("x"), 0o644); err != nil {
+		t.Fatalf("seed unknown entry: %v", err)
+	}
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "acme")
+	if alpha.To != 0 || !strings.Contains(alpha.Err, "junk") {
+		t.Fatalf("first run = %+v, want the merge refused with the unknown entry", alpha)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Errorf("bindings left the source while an unknown entry remains")
+	}
+
+	// A retry reports the same entry instead of quietly advancing.
+	second, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	again := cityReport(t, second, "acme")
+	if again.To != 0 || !strings.Contains(again.Err, "junk") {
+		t.Errorf("second run = %+v, want the same refusal", again)
+	}
+
+	// Removing the entry lets the merge finish.
+	if err := os.Remove(junk); err != nil {
+		t.Fatalf("remove unknown entry: %v", err)
+	}
+	done, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("repair migrate: %v", err)
+	}
+	fixed := cityReport(t, done, "acme")
+	if fixed.To != StateVersion || fixed.Err != "" || len(fixed.Manual) != 0 {
+		t.Errorf("after repair = %+v, want the newest version", fixed)
 	}
 }
 

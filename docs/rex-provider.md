@@ -449,7 +449,11 @@ The provider advances a city one ordered step at a time:
    rewritten to the tagged spellings, and the live session, tab and pane labels
    are renamed to match. A record converts all-or-nothing: with no Rex server
    the record and its live label are left untouched and the city stays behind. A
-   record whose live window is gone is reported, not rewritten.
+   record whose live window is gone is reported, not rewritten. Before a live
+   pane is retagged it must sit in the record's window and carry a label that
+   names the record's session (or exactly the label the record stores); a pane
+   that names another session is a manual step, because copying its label into
+   the record would make the Binder accept a pane it rejects.
 
 After a city's steps succeed the runner writes its `format-version`, so the next
 run skips it. A step is idempotent: a second run finds nothing to do. The walk

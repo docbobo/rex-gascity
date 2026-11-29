@@ -34,7 +34,10 @@ city independently, one ordered step at a time:
    step and the source is left for a person.
 2. **tagged labels** — each binding record whose labels are pre-tag is rewritten
    to the tagged spellings and the live session, tab and pane labels are
-   renamed to match. A record whose live window is gone is a manual step.
+   renamed to match. A record whose live window is gone is a manual step. So is
+   a live pane that is not in the record's window or whose label names a
+   different session: retagging it would turn a mismatch the Binder rejects into
+   an exact match.
 
 A step's `CanApply` is an ordered set of blockers: Rex reachable, window
 resolvable, live label equal to the stored one. When a step cannot apply, the
