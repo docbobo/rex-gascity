@@ -19,8 +19,11 @@ import (
 // StateVersion, independently per city. Nothing writes at the base dir itself.
 //
 // A step is the unit of resumability: the marker advances only after the step
-// returns without error, one step at a time, so a run that dies resumes at the
-// next step instead of re-doing work or skipping it. A city whose Rex server is
+// returns without error and leaves no manual work, one step at a time, so a run
+// that dies resumes at the next step instead of re-doing work or skipping it. A
+// step that reports manual work has not converted the old shape; writing the
+// marker anyway would make the next run skip the step and report the city clean
+// while the old shape remains. A city whose Rex server is
 // unreachable stops at the step that needs it while its record-only steps stay
 // applied, and the other cities keep going.
 //
@@ -52,7 +55,9 @@ type MigrationStep struct {
 type StepResult struct {
 	// Touched names the artifacts the step changed.
 	Touched []string
-	// Manual names work the step will not do for the operator.
+	// Manual names work the step will not do for the operator. A step that
+	// reports manual work has not converted the old shape: the runner stops the
+	// city before this step's marker instead of advancing past it.
 	Manual []string
 }
 
@@ -86,7 +91,6 @@ type CityStep struct {
 	Version int      `json:"version"`
 	Name    string   `json:"name"`
 	Touched []string `json:"touched,omitempty"`
-	Manual  []string `json:"manual,omitempty"`
 }
 
 // CityMigration is one city's state in a migration report.
@@ -101,13 +105,21 @@ type CityMigration struct {
 	From int `json:"from"`
 	// To is the marker the run reached. In a dry run it equals From.
 	To int `json:"to"`
-	// Steps names the steps that ran, or that would run in a dry run.
+	// Steps names the steps that applied, or that would run in a dry run. A
+	// step that reported manual work is not listed: it did not apply, and the
+	// marker is still before it.
 	Steps []CityStep `json:"steps,omitempty"`
-	// Manual names work this run leaves to the operator.
+	// Manual names work this run leaves to the operator. A non-empty set stops
+	// the city before the step that reported it.
 	Manual []string `json:"manual,omitempty"`
 	// Deferred is the step a city stopped short of because Rex was
 	// unreachable. The marker stays before that step.
 	Deferred string `json:"deferred,omitempty"`
+	// Blocked is the step a city stopped before because the step reported
+	// manual work it will not do (a label collision, a stale window, two
+	// state markers). The marker stays before that step, so the next run
+	// retries it instead of reporting the city clean.
+	Blocked string `json:"blocked,omitempty"`
 	// Err is a hard failure that stopped this city. Other cities keep going.
 	Err string `json:"err,omitempty"`
 }
@@ -121,7 +133,7 @@ type MigrationReport struct {
 // Pending reports whether any city still has a step to run or a manual step.
 func (r MigrationReport) Pending() bool {
 	for _, c := range r.Cities {
-		if len(c.Steps) > 0 || len(c.Manual) > 0 || c.Deferred != "" {
+		if len(c.Steps) > 0 || len(c.Manual) > 0 || c.Deferred != "" || c.Blocked != "" {
 			return true
 		}
 	}
@@ -303,6 +315,15 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			}
 			break
 		}
+		cm.Manual = append(cm.Manual, res.Manual...)
+		// A step that leaves work to the operator has not converted the old
+		// shape. Record the manual details and stop the city before the marker,
+		// so the next run retries this step instead of skipping it and reporting
+		// a clean city whose old shape still remains. Other cities keep going.
+		if len(res.Manual) > 0 {
+			cm.Blocked = step.Name
+			break
+		}
 		if err := writeCityVersion(dir, step.Version); err != nil {
 			cm.Err = fmt.Sprintf("record version %d: %v", step.Version, err)
 			break
@@ -312,9 +333,7 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			Version: step.Version,
 			Name:    step.Name,
 			Touched: res.Touched,
-			Manual:  res.Manual,
 		})
-		cm.Manual = append(cm.Manual, res.Manual...)
 	}
 	cm.Steps = applied
 	return cm, nil

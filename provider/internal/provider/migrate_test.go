@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
@@ -406,5 +407,95 @@ func TestMigrateCitiesLeavesEmptyStrayDirsAlone(t *testing.T) {
 	}
 	if !dirExists(stray) {
 		t.Errorf("the stray dir was removed")
+	}
+}
+
+// TestMigrateCitiesManualStepDoesNotAdvanceMarker proves a step that leaves
+// work to the operator stops the city before its marker. A label-step collision
+// (another session already holds the canonical label) must keep the city at the
+// previous version, so the next doctor run retries the step instead of
+// reporting a clean city whose old label still collides. It also proves the
+// city stays pending on a second run.
+func TestMigrateCitiesManualStepDoesNotAdvanceMarker(t *testing.T) {
+	base := migrateBase(t)
+	alphaDir := seedMigrateCity(t, base, "alpha", migrateRecord("alpha"))
+	fake := migrateFake("alpha")
+	fake.Sessions = append(fake.Sessions, rex.Session{
+		ID:    rex.SessionID("session:dup"),
+		Label: "[city] alpha",
+	})
+
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != 1 {
+		t.Errorf("alpha marker advanced to %d, want it to stay at 1 (before tagged-labels)", alpha.To)
+	}
+	if alpha.Blocked != "tagged-labels" {
+		t.Errorf("alpha blocked = %q, want tagged-labels", alpha.Blocked)
+	}
+	if len(alpha.Manual) != 1 || !strings.Contains(alpha.Manual[0], "session:dup") {
+		t.Errorf("alpha manual = %v, want the collision named", alpha.Manual)
+	}
+	if len(alpha.Steps) != 1 || alpha.Steps[0].Name != "merge-fallback-state" {
+		t.Errorf("alpha steps = %+v, want only the applied merge step", alpha.Steps)
+	}
+	if got, _ := readCityVersion(alphaDir); got != 1 {
+		t.Errorf("alpha marker on disk = %d, want 1", got)
+	}
+	if got, _ := NewFileStore(filepath.Join(alphaDir, "bindings")).Load(migrateRecord("alpha").Name); got.SessionLabel != "gc:alpha" {
+		t.Errorf("alpha record was rewritten despite the collision: %q", got.SessionLabel)
+	}
+	if !rep.Pending() || !rep.Behind() {
+		t.Errorf("report should stay pending and behind: %+v", rep)
+	}
+
+	// A second run must retry the blocked step, not skip it with a clean report.
+	second, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	again := cityReport(t, second, "alpha")
+	if again.From != 1 || again.To != 1 || again.Blocked != "tagged-labels" {
+		t.Errorf("second run = %+v, want it blocked at 1 again", again)
+	}
+}
+
+// TestMigrateCityManualMergeStopsBeforeMarker proves a merge step that reports
+// manual work (both dirs carry a version) leaves the city at version 0 with no
+// marker written, so the next run retries the merge.
+func TestMigrateCityManualMergeStopsBeforeMarker(t *testing.T) {
+	base := migrateBase(t)
+	canonical := seedMigrateCity(t, base, "acme", migrateRecord("acme"))
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	if err := writeCityVersion(canonical, 0); err != nil {
+		t.Fatalf("mark canonical: %v", err)
+	}
+	if err := writeCityVersion(legacy, 1); err != nil {
+		t.Fatalf("mark legacy: %v", err)
+	}
+
+	cm, err := migrateCity(context.Background(), func(string) rex.Client { return migrateFake("acme") },
+		canonical, MigrateOptions{To: StateVersion})
+	if err != nil {
+		t.Fatalf("migrate city: %v", err)
+	}
+	if cm.To != 0 {
+		t.Errorf("city marker = %d, want 0 (before merge-fallback-state)", cm.To)
+	}
+	if cm.Blocked != "merge-fallback-state" {
+		t.Errorf("blocked = %q, want merge-fallback-state", cm.Blocked)
+	}
+	if len(cm.Manual) == 0 {
+		t.Errorf("city manual is empty, want the two-marker report")
+	}
+	if got, _ := readCityVersion(canonical); got != 0 {
+		t.Errorf("marker on disk = %d, want 0", got)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(migrateRecord("acme").Name); !ok {
+		t.Errorf("legacy record left its source dir despite the manual report")
 	}
 }

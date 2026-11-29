@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/docbobo/rex-gascity/internal/provider"
 	"github.com/docbobo/rex-gascity/internal/rex"
 	"github.com/docbobo/rex-gascity/internal/rex/faketest"
 )
@@ -89,5 +90,39 @@ func TestMigrateCLIRejectsBadRange(t *testing.T) {
 		if code != exitUnknown {
 			t.Fatalf("%v exit = %d, want %d (error); stdout=%q stderr=%q", args, code, exitUnknown, stdout, stderr)
 		}
+	}
+}
+
+// TestMigrateCLIManualStepStopsBeforeMarker proves a city whose label step
+// reports manual work stays behind: the marker does not advance, the doctor
+// line names the blocked step, the manual detail reaches stderr, and the row
+// exits 1 so the next fix retries the step instead of reporting the city clean.
+func TestMigrateCLIManualStepStopsBeforeMarker(t *testing.T) {
+	base := t.TempDir()
+	marker := writeCityVersion(t, base, "alpha", "1")
+	// A record whose live window the fake server no longer has is a manual
+	// step, so the label step must not advance the marker.
+	provider.NewFileStore(filepath.Join(base, "alpha", "bindings")).Save(provider.Binding{
+		Name:         "alpha--worker",
+		SessionID:    rex.SessionID("session:alpha"),
+		SessionLabel: "gc:alpha",
+		WindowID:     rex.WindowID("window:alpha"),
+		BlockID:      rex.BlockID("block:alpha"),
+		TabLabel:     "Rig: alpha",
+		PaneLabel:    "worker (alpha--worker)",
+	})
+
+	code, stdout, stderr := runMigrateCLI(t, base, "--doctor")
+	if code != exitFail {
+		t.Fatalf("exit = %d, want %d (still behind); stdout=%q stderr=%q", code, exitFail, stdout, stderr)
+	}
+	if got := readFileString(t, marker); got != "1" {
+		t.Fatalf("alpha marker = %q after a manual step, want 1 (not advanced)", got)
+	}
+	if !strings.Contains(stdout, "stops before tagged-labels (manual step)") {
+		t.Errorf("stdout = %q, want it to name the blocked step", stdout)
+	}
+	if !strings.Contains(stderr, "stale") {
+		t.Errorf("stderr = %q, want the manual detail", stderr)
 	}
 }

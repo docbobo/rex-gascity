@@ -452,16 +452,20 @@ The provider advances a city one ordered step at a time:
    record whose live window is gone is reported, not rewritten.
 
 After a city's steps succeed the runner writes its `format-version`, so the next
-run skips it. A step is idempotent: a second run finds nothing to do. The walk
-advances each city independently, so a stalled Rex server leaves only that city
-behind; the others reach the current version in the same run.
+run skips it. A step that reports manual work does not advance the marker: the
+city stops before that step, so the next run retries it instead of reporting a
+clean city with the old shape still in place. A step is idempotent: a second
+run finds nothing to do. The walk advances each city independently, so a
+stalled Rex server leaves only that city behind; the others reach the current
+version in the same run.
 
 The provider answers `gc-runtime-rex migrate --doctor [--dry-run]`. The dry run
 is read-only and reports, per city, the step it would apply next and whether it
-can; `--doctor` applies. A manual step goes to stderr and keeps the exit code
-non-zero. The walk trusts a directory name only when it round-trips through the
-state-name encoding, and leaves an empty stray directory (a leftover fake test
-city) alone: writing a marker into it would invent state.
+can; `--doctor` applies. A manual step goes to stderr, names the step the city
+stopped before, and keeps the exit code non-zero. The walk trusts a directory
+name only when it round-trips through the state-name encoding, and leaves an
+empty stray directory (a leftover fake test city) alone: writing a marker into
+it would invent state.
 
 The pack registers this as the `rex-gascity-runtime:rex-state-migrations` doctor
 check (`pack/doctor/rex-state-migrations/`). It is a warning (exit 1) while any

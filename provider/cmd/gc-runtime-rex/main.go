@@ -602,6 +602,9 @@ func reportMigrateDoctor(rep provider.MigrationReport, stdout, stderr io.Writer)
 		if c.Deferred != "" {
 			line += "; stops before " + c.Deferred + " (Rex server unavailable)"
 		}
+		if c.Blocked != "" {
+			line += "; stops before " + c.Blocked + " (manual step)"
+		}
 		fmt.Fprintln(stdout, line)
 		if c.Err != "" {
 			fmt.Fprintf(stderr, "city %s: %s\n", c.City, c.Err)
