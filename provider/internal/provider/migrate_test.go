@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -378,6 +379,139 @@ func TestMigrateCitiesDefaultDirMergesIntoPinnedCity(t *testing.T) {
 	}
 	if _, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(rec.Name); !ok {
 		t.Errorf("the record did not move into %s", canonical)
+	}
+}
+
+// TestMigrateCitiesFallbackNamedDirCreatesPinnedCity proves a single-city dir
+// whose name is not the pinned spelling (a cwd-derived fallback such as
+// "legacy", not just "default") is a source, not a canonical city: the walk
+// schedules the pinned destination once, creates it, and moves the records in.
+func TestMigrateCitiesFallbackNamedDirCreatesPinnedCity(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "legacy")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed legacy: %v", err)
+	}
+	canonical := filepath.Join(base, "acme")
+	fake := migrateFake("acme")
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if len(rep.Cities) != 1 {
+		t.Fatalf("cities = %+v, want one: the pinned destination only", rep.Cities)
+	}
+	got := rep.Cities[0]
+	if got.City != "acme" || got.Dir != canonical {
+		t.Errorf("city = %q dir = %q, want acme at %s", got.City, got.Dir, canonical)
+	}
+	if got.To != StateVersion || got.Deferred != "" || got.Err != "" {
+		t.Errorf("migration did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("the fallback source dir %s survived the merge", legacy)
+	}
+	if got, _ := readCityVersion(canonical); got != StateVersion {
+		t.Errorf("pinned marker = %d, want %d", got, StateVersion)
+	}
+	moved, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(rec.Name)
+	if !ok {
+		t.Fatalf("the record did not move into %s", canonical)
+	}
+	if moved.SessionLabel != "[city] acme" {
+		t.Errorf("moved record session label = %q, want [city] acme", moved.SessionLabel)
+	}
+}
+
+// TestMigrateCitiesFallbackNamedDirIsNotRecreated proves a fallback source that
+// sorts after its pinned destination is not scheduled a second time: once the
+// destination merge removes it, the queued path must not recreate it with a
+// marker.
+func TestMigrateCitiesFallbackNamedDirIsNotRecreated(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	if err := writeCityVersion(canonical, 0); err != nil {
+		t.Fatalf("seed canonical marker: %v", err)
+	}
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "legacy")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed legacy: %v", err)
+	}
+	fake := migrateFake("acme")
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if len(rep.Cities) != 1 {
+		t.Fatalf("cities = %+v, want one", rep.Cities)
+	}
+	if dirExists(legacy) {
+		t.Errorf("the merge removed %s but the walk recreated it", legacy)
+	}
+	if fileExists(cityVersionPath(legacy)) {
+		t.Errorf("a marker was written into the removed fallback dir")
+	}
+	if _, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(rec.Name); !ok {
+		t.Errorf("the record did not move into %s", canonical)
+	}
+}
+
+// TestMigrateCitiesFallbackNamedDirMergesIntoAdvancedCity proves a fallback dir
+// that still holds this city's records reaches the merge step even when the
+// pinned destination's marker is already at or past it. Dropping the fallback
+// as a duplicate would leave its records behind; the merge's records go through
+// the label step, and a destination at the newest version keeps its marker
+// instead of rewinding to the merge step's version.
+func TestMigrateCitiesFallbackNamedDirMergesIntoAdvancedCity(t *testing.T) {
+	for _, version := range []int{mergeFallbackVersion, StateVersion} {
+		t.Run(fmt.Sprintf("destination-v%d", version), func(t *testing.T) {
+			base := migrateBase(t)
+			canonical := filepath.Join(base, "acme")
+			if err := writeCityVersion(canonical, version); err != nil {
+				t.Fatalf("seed canonical marker: %v", err)
+			}
+			rec := migrateRecord("acme")
+			legacy := filepath.Join(base, "legacy")
+			if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+				t.Fatalf("seed legacy: %v", err)
+			}
+			fake := migrateFake("acme")
+
+			rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+			if err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			if len(rep.Cities) != 1 {
+				t.Fatalf("cities = %+v, want one", rep.Cities)
+			}
+			got := rep.Cities[0]
+			if got.City != "acme" || got.Dir != canonical {
+				t.Errorf("city = %q dir = %q, want acme at %s", got.City, got.Dir, canonical)
+			}
+			if got.From != version || got.To != StateVersion {
+				t.Errorf("versions = %d -> %d, want %d -> %d", got.From, got.To, version, StateVersion)
+			}
+			if len(got.Manual) != 0 || got.Deferred != "" || got.Err != "" {
+				t.Errorf("migration did not finish cleanly: %+v", got)
+			}
+			if dirExists(legacy) {
+				t.Errorf("the fallback source dir %s survived the merge", legacy)
+			}
+			if got, _ := readCityVersion(canonical); got != StateVersion {
+				t.Errorf("pinned marker = %d, want %d", got, StateVersion)
+			}
+			moved, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(rec.Name)
+			if !ok {
+				t.Fatalf("the record did not move into %s", canonical)
+			}
+			if moved.SessionLabel != "[city] acme" {
+				t.Errorf("moved record session label = %q, want [city] acme", moved.SessionLabel)
+			}
+		})
 	}
 }
 

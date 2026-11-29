@@ -32,6 +32,11 @@ import (
 // marker is version 0, the pre-marker generation.
 const StateVersion = 2
 
+// mergeFallbackVersion is the generation the fallback-merge step produces. The
+// runner replays from before it when a sibling dir still holds this city's
+// records, because that state has not been through the step.
+const mergeFallbackVersion = 1
+
 // stateVersionFile is the per-city marker at the city dir root, beside lock/
 // and bindings/. It is a plain integer, never a meta/ record (those are
 // sha256(name) JSON).
@@ -60,7 +65,7 @@ type StepResult struct {
 // recorded version is below N; it may depend on the shape the previous step
 // produced, so the runner never skips a version.
 var migrationSteps = []MigrationStep{
-	{Version: 1, Name: "merge-fallback-state", Run: stepMergeFallbackState},
+	{Version: mergeFallbackVersion, Name: "merge-fallback-state", Run: stepMergeFallbackState},
 	{Version: 2, Name: "tagged-labels", Run: stepTaggedLabels},
 }
 
@@ -195,10 +200,12 @@ func MigrateCities(ctx context.Context, newClient func(city string) rex.Client, 
 // may hold another city's records to merge. An empty stray dir (a leftover
 // fake test city) is left alone: writing a marker into it would invent state.
 //
-// The legacy "default" dir is not its own canonical when its records name a
-// city: the pinned dir safeName(city) is canonical, and "default" is a source
-// the merge step drains into it. Resolving that here keeps the walk from
-// treating "default" as canonical and merging the real city into it.
+// A dir whose records name exactly one city is a source, not a canonical city,
+// when its name is not that city's pinned spelling. The legacy "default" dir is
+// the documented case, but a cwd-derived fallback (say "legacy" holding only
+// acme records) is the same shape. Resolving the pinned spelling here keeps the
+// walk from treating the fallback as canonical and merging the real city into
+// it, and it schedules the one destination instead of both paths.
 func cityStateDirs(base string) ([]string, error) {
 	entries, err := os.ReadDir(base)
 	if errors.Is(err, os.ErrNotExist) {
@@ -219,16 +226,17 @@ func cityStateDirs(base string) ([]string, error) {
 			continue
 		}
 		dir := filepath.Join(base, name)
-		canonical := dir
-		if name == "default" {
-			if derived := effectiveCity(dir, "default"); derived != "default" {
-				canonical = filepath.Join(base, safeName(derived))
-			}
+		// The destination is the pinned spelling of the one city this dir's
+		// records name. A fallback source is always inspected, so its merge can
+		// create a destination that does not exist yet.
+		canonical, fallback := dir, false
+		if derived, ok := singleCityName(dir); ok && safeName(derived) != name {
+			canonical, fallback = filepath.Join(base, safeName(derived)), true
 		}
 		if seen[canonical] {
 			continue
 		}
-		if name != "default" && !cityDirHasState(canonical) {
+		if !fallback && name != "default" && !cityDirHasState(canonical) {
 			continue
 		}
 		seen[canonical] = true
@@ -274,6 +282,13 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 	if opts.From > start {
 		start = opts.From
 	}
+	// A sibling dir that still holds this city's records has not been through
+	// the steps, whatever this dir's marker says. Replay from before the merge
+	// step so those records are converted, not left behind; a version write
+	// below the marker is skipped, so the recorded version never rewinds.
+	if start >= mergeFallbackVersion && fallbackSourceExists(dir, city) {
+		start = mergeFallbackVersion - 1
+	}
 	planned := plannedSteps(start, opts.To)
 	cm.Steps = make([]CityStep, 0, len(planned))
 	for _, step := range planned {
@@ -303,11 +318,13 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			}
 			break
 		}
-		if err := writeCityVersion(dir, step.Version); err != nil {
-			cm.Err = fmt.Sprintf("record version %d: %v", step.Version, err)
-			break
+		if step.Version > cm.To {
+			if err := writeCityVersion(dir, step.Version); err != nil {
+				cm.Err = fmt.Sprintf("record version %d: %v", step.Version, err)
+				break
+			}
+			cm.To = step.Version
 		}
-		cm.To = step.Version
 		applied = append(applied, CityStep{
 			Version: step.Version,
 			Name:    step.Name,
@@ -339,22 +356,24 @@ func effectiveCity(dir, decoded string) string {
 	if decoded != "default" {
 		return decoded
 	}
-	records, err := NewFileStore(filepath.Join(dir, "bindings")).List()
-	if err != nil {
-		return decoded
-	}
-	cities := make(map[string]bool)
-	for _, rec := range records {
-		if city, ok := cityOfSessionLabel(rec.SessionLabel); ok && city != "" {
-			cities[city] = true
-		}
-	}
-	if len(cities) == 1 {
-		for city := range cities {
-			return city
-		}
+	if city, ok := singleCityName(dir); ok && city != "" {
+		return city
 	}
 	return decoded
+}
+
+// singleCityName returns the one city dir's binding records name, when they
+// name exactly one. A record with no parseable city label contributes nothing,
+// so an unreadable or mixed dir has no single name.
+func singleCityName(dir string) (string, bool) {
+	names, err := stateDirCityNames(dir)
+	if err != nil || len(names) != 1 {
+		return "", false
+	}
+	for city := range names {
+		return city, true
+	}
+	return "", false
 }
 
 // cityVersionPath is the per-city marker path.
@@ -467,6 +486,34 @@ func stateDirCityNames(dir string) (map[string]bool, error) {
 		}
 	}
 	return names, nil
+}
+
+// fallbackSourceExists reports whether a sibling of canonical holds records
+// naming city, the condition stepMergeFallbackState acts on: it merges a
+// single-city source or reports a mixed one as manual.
+func fallbackSourceExists(canonical, city string) bool {
+	base := filepath.Dir(canonical)
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		src := filepath.Join(base, entry.Name())
+		if filepath.Clean(src) == filepath.Clean(canonical) {
+			continue
+		}
+		names, err := stateDirCityNames(src)
+		if err != nil {
+			continue
+		}
+		if names[city] {
+			return true
+		}
+	}
+	return false
 }
 
 // mergeStateDir moves the sidecar stores of a fallback state dir from into to.

@@ -44,9 +44,12 @@ on to the next city. After a city's steps succeed the runner writes its
 
 The walk trusts a directory name only when it round-trips through the state-name
 encoding, and skips an empty stray directory: writing a marker into it would
-invent state. A legacy `default` directory is not its own canonical when its
-records name a city; the pinned `safeName(city)` directory is canonical and
-`default` is a source the merge step drains into it.
+invent state. A fallback directory is not its own canonical when its records
+name exactly one city and its name is not that city's pinned spelling: the
+legacy `default` directory is the documented case, and a cwd-derived fallback is
+the same shape. The pinned `safeName(city)` directory is canonical and the
+fallback is a source the merge step drains into it, so the walk schedules the
+pinned destination once.
 
 The provider answers `gc-runtime-rex migrate --doctor [--dry-run]`, replacing
 `doctor --check|--fix pretag-labels`. The doctor row keeps its role and verdict

@@ -443,7 +443,9 @@ spellings are read, so a pre-tag city keeps working until someone looks.
 The provider advances a city one ordered step at a time:
 
 1. **merge fallback state** — a fallback directory that names the city is
-   merged into the city's pinned directory. When both carry a version marker
+   merged into the city's pinned directory. The fallback is a source, never a
+   city of its own: the walk schedules the pinned destination once, even when
+   that directory does not exist yet. When both carry a version marker
    they disagree, so it is reported as a manual step instead of guessed.
 2. **tagged labels** — each binding record whose stored labels are pre-tag is
    rewritten to the tagged spellings, and the live session, tab and pane labels
