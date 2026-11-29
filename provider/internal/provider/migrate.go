@@ -493,12 +493,19 @@ func stateDirCityNames(dir string) (map[string]bool, error) {
 // wins, and the operator decides about the other. The source's own version
 // marker is discarded, never copied: the destination keeps its version. The
 // directories the merge empties are removed, so a second run finds nothing.
+//
+// The merge either applies every move or none. A conflict, an unknown entry or
+// a read failure leaves the source untouched, including the binding record that
+// names its city, so the next run identifies it again and reports the same
+// manual step instead of advancing the marker over a half-merged source.
 func mergeStateDir(from, to string) []string {
-	var manual []string
 	entries, err := os.ReadDir(from)
 	if err != nil {
 		return []string{fmt.Sprintf("state dir %s: %v", from, err)}
 	}
+	type move struct{ src, dst string }
+	var moves, bindingMoves []move
+	var manual []string
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == stateVersionFile {
@@ -509,35 +516,49 @@ func mergeStateDir(from, to string) []string {
 			continue
 		}
 		src := filepath.Join(from, name)
-		dst := filepath.Join(to, name)
-		if err := os.MkdirAll(dst, 0o755); err != nil {
-			manual = append(manual, fmt.Sprintf("state dir %s: %v", from, err))
-			continue
-		}
 		files, err := os.ReadDir(src)
 		if err != nil {
 			manual = append(manual, fmt.Sprintf("state dir %s: %v", src, err))
 			continue
 		}
 		for _, file := range files {
-			s, d := filepath.Join(src, file.Name()), filepath.Join(dst, file.Name())
+			s, d := filepath.Join(src, file.Name()), filepath.Join(to, name, file.Name())
 			if _, err := os.Lstat(d); err == nil {
 				manual = append(manual, fmt.Sprintf("%s/%s exists in both %s and %s; the canonical copy wins", name, file.Name(), from, to))
 				continue
 			}
-			if err := os.Rename(s, d); err != nil {
-				manual = append(manual, fmt.Sprintf("state dir %s: %v", from, err))
+			// The binding records move last: they are how the next run knows
+			// which city the source belongs to, so they stay until the end.
+			if name == "bindings" {
+				bindingMoves = append(bindingMoves, move{src: s, dst: d})
+			} else {
+				moves = append(moves, move{src: s, dst: d})
 			}
 		}
-		removeEmptyDir(src)
+	}
+	if len(manual) > 0 {
+		return manual
+	}
+	for _, m := range append(moves, bindingMoves...) {
+		if err := os.MkdirAll(filepath.Dir(m.dst), 0o755); err != nil {
+			return []string{fmt.Sprintf("state dir %s: %v", from, err)}
+		}
+		if err := os.Rename(m.src, m.dst); err != nil {
+			return []string{fmt.Sprintf("state dir %s: %v", from, err)}
+		}
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			removeEmptyDir(filepath.Join(from, entry.Name()))
+		}
 	}
 	// The source's marker described the source's generation, not the
 	// destination's. Drop it so the source does not survive as a second marker.
 	if err := os.Remove(cityVersionPath(from)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		manual = append(manual, fmt.Sprintf("state dir %s: remove version marker: %v", from, err))
+		return []string{fmt.Sprintf("state dir %s: remove version marker: %v", from, err)}
 	}
 	removeEmptyDir(from)
-	return manual
+	return nil
 }
 
 // stepTaggedLabels rewrites the pre-tag label spellings ADR-0022 replaced: the

@@ -499,3 +499,62 @@ func TestMigrateCityManualMergeStopsBeforeMarker(t *testing.T) {
 		t.Errorf("legacy record left its source dir despite the manual report")
 	}
 }
+
+// TestMigrateMergeConflictKeepsFallbackVisible proves a merge that finds a
+// colliding file changes nothing, so the fallback still names the city and a
+// later run reports the same manual step. A half-merged source (its binding
+// records moved, the conflict left behind) is no longer identified by
+// stateDirCityNames, so the next run would advance the marker and leave the
+// conflict unreported.
+func TestMigrateMergeConflictKeepsFallbackVisible(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	for dir, body := range map[string]string{
+		filepath.Join(canonical, "activity"): "canonical\n",
+		filepath.Join(legacy, "activity"):    "fallback\n",
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", dir, err)
+		}
+	}
+
+	run := func() CityMigration {
+		t.Helper()
+		cm, err := migrateCity(context.Background(), func(string) rex.Client { return migrateFake("acme") },
+			canonical, MigrateOptions{To: StateVersion})
+		if err != nil {
+			t.Fatalf("migrate city: %v", err)
+		}
+		return cm
+	}
+
+	first := run()
+	if first.To != 0 || first.Blocked != "merge-fallback-state" {
+		t.Fatalf("first run = %+v, want it blocked before the merge marker", first)
+	}
+	if names, err := stateDirCityNames(legacy); err != nil || !names["acme"] {
+		t.Fatalf("fallback names = %v, err %v; want the source still identified as acme", names, err)
+	}
+	// The conflict survives the blocked run intact: neither copy moves.
+	for dir, want := range map[string]string{canonical: "canonical\n", legacy: "fallback\n"} {
+		got, err := os.ReadFile(filepath.Join(dir, "activity", "events.jsonl"))
+		if err != nil || string(got) != want {
+			t.Errorf("%s = %q, err %v; want %q", filepath.Join(dir, "activity", "events.jsonl"), got, err, want)
+		}
+	}
+
+	second := run()
+	if second.From != 0 || second.To != 0 || second.Blocked != "merge-fallback-state" {
+		t.Errorf("second run = %+v, want it blocked before the merge marker again", second)
+	}
+	if len(second.Manual) == 0 || !strings.Contains(second.Manual[0], "exists in both") {
+		t.Errorf("second run manual = %v, want the same conflict reported", second.Manual)
+	}
+	if got, err := readCityVersion(canonical); err != nil || got != 0 {
+		t.Errorf("marker = %d, err %v; want 0 (not advanced)", got, err)
+	}
+}

@@ -444,7 +444,10 @@ The provider advances a city one ordered step at a time:
 
 1. **merge fallback state** — a fallback directory that names the city is
    merged into the city's pinned directory. When both carry a version marker
-   they disagree, so it is reported as a manual step instead of guessed.
+   they disagree, so it is reported as a manual step instead of guessed. The
+   merge moves nothing when a file exists in both, or when the source holds an
+   entry it cannot identify; the source keeps its binding records, so a later
+   run reports the same conflict again.
 2. **tagged labels** — each binding record whose stored labels are pre-tag is
    rewritten to the tagged spellings, and the live session, tab and pane labels
    are renamed to match. A record converts all-or-nothing: with no Rex server
@@ -460,9 +463,11 @@ stalled Rex server leaves only that city behind; the others reach the current
 version in the same run.
 
 The provider answers `gc-runtime-rex migrate --doctor [--dry-run]`. The dry run
-is read-only and reports, per city, the step it would apply next and whether it
-can; `--doctor` applies. A manual step goes to stderr, names the step the city
-stopped before, and keeps the exit code non-zero. The walk trusts a directory
+is read-only and reports, per city, the step it would apply next and the version
+it would reach; whether the step can apply is decided when it runs, and the dry
+run contacts no Rex server. `--doctor` applies the steps. A manual step goes to
+stderr, names the step the city stopped before, and keeps the exit code non-zero. The walk trusts a
+directory
 name only when it round-trips through the state-name encoding, and leaves an
 empty stray directory (a leftover fake test city) alone: writing a marker into
 it would invent state.
