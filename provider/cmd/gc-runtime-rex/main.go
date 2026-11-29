@@ -279,7 +279,7 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	// is answered before the op table (ui.go), so the handshake and
 	// conformance stay untouched (docs/arch/ui-architecture.md §3).
 	if op == "ui" {
-		return runUI(rest, stdout, stderr)
+		return runUI(ctx, rest, stdout, stderr)
 	}
 	spec, known := ops[op]
 	if !known {
