@@ -149,6 +149,51 @@ func TestMigrateCitiesIndependentVersions(t *testing.T) {
 	}
 }
 
+// TestMigrateCitiesKeepsGoingWhenMarkerUnreadable proves an unreadable
+// format-version lands in that city's report entry instead of stopping the run:
+// the other cities still advance and the report keeps both entries.
+func TestMigrateCitiesKeepsGoingWhenMarkerUnreadable(t *testing.T) {
+	base := migrateBase(t)
+	alphaDir := seedMigrateCity(t, base, "alpha", migrateRecord("alpha"))
+	if err := os.WriteFile(cityVersionPath(alphaDir), []byte("bad\n"), 0o644); err != nil {
+		t.Fatalf("write bad marker: %v", err)
+	}
+	betaDir := seedMigrateCity(t, base, "beta", migrateRecord("beta"))
+	alphaFake, betaFake := migrateFake("alpha"), migrateFake("beta")
+
+	rep, err := MigrateCities(context.Background(), func(city string) rex.Client {
+		if city == "alpha" {
+			return alphaFake
+		}
+		return betaFake
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate returned the city error instead of reporting it: %v", err)
+	}
+
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.Err == "" {
+		t.Errorf("alpha report has no error: %+v", alpha)
+	}
+	if alpha.From != 0 || alpha.To != 0 || len(alpha.Steps) != 0 {
+		t.Errorf("alpha = %+v, want untouched with an error", alpha)
+	}
+	if got, _ := os.ReadFile(cityVersionPath(alphaDir)); string(got) != "bad\n" {
+		t.Errorf("alpha marker = %q, want the unreadable marker left alone", got)
+	}
+	if !rep.Failed() {
+		t.Error("report Failed() = false, want true while a city has an unreadable marker")
+	}
+
+	beta := cityReport(t, rep, "beta")
+	if beta.Err != "" || beta.To != StateVersion {
+		t.Errorf("beta = %+v, want migrated to %d", beta, StateVersion)
+	}
+	if got, _ := readCityVersion(betaDir); got != StateVersion {
+		t.Errorf("beta marker on disk = %d, want %d", got, StateVersion)
+	}
+}
+
 // TestMigrateCitiesStalledRexStopsBeforeLabelStep proves a city whose Rex
 // server is unreachable keeps the record-only step applied and stops at the
 // marker before the label step, while a healthy city reaches the newest

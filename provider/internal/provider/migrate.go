@@ -184,7 +184,10 @@ func MigrateCities(ctx context.Context, newClient func(city string) rex.Client, 
 	for _, dir := range dirs {
 		cm, err := migrateCity(ctx, newClient, dir, opts)
 		if err != nil {
-			return rep, err
+			// A city's own marker is unreadable: record it on that city and
+			// keep walking, so one broken marker never hides the others. The
+			// report still fails (Failed), so the CLI exits 2.
+			cm.Err = err.Error()
 		}
 		rep.Cities = append(rep.Cities, cm)
 	}
@@ -261,7 +264,8 @@ func cityDirHasState(dir string) bool {
 }
 
 // migrateCity runs the step table for one city. It always returns a report
-// entry; only an error reading or writing that city's own marker is returned.
+// entry; an error means that city's own marker could not be read, which the
+// caller records on the entry so the remaining cities still run.
 func migrateCity(ctx context.Context, newClient func(city string) rex.Client, dir string, opts MigrateOptions) (CityMigration, error) {
 	decoded, ok := decodeSafeName(filepath.Base(dir))
 	if !ok {

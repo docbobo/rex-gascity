@@ -175,6 +175,29 @@ func TestMigrateCLIWorkLeftOverStaysAWarning(t *testing.T) {
 	})
 }
 
+// TestMigrateCLIReportsEveryCityWhenOneMarkerIsUnreadable proves one broken
+// marker does not hide the other cities: both are named, the bad marker is left
+// alone, and the run still exits 2.
+func TestMigrateCLIReportsEveryCityWhenOneMarkerIsUnreadable(t *testing.T) {
+	base := t.TempDir()
+	badPath := writeCityVersion(t, base, "alpha", "bad")
+	writeCityVersion(t, base, "beta", "2")
+
+	code, stdout, stderr := runMigrateCLI(t, base, "--doctor")
+	if code != exitUnknown {
+		t.Fatalf("exit = %d, want %d (unreadable marker); stdout=%q stderr=%q", code, exitUnknown, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "city alpha:") || !strings.Contains(stdout, "city beta:") {
+		t.Fatalf("stdout = %q, want both cities reported", stdout)
+	}
+	if !strings.Contains(stderr, "city alpha:") {
+		t.Fatalf("stderr = %q, want alpha's marker error", stderr)
+	}
+	if got := readFileString(t, badPath); got != "bad" {
+		t.Fatalf("alpha marker = %q after the run, want bad (left alone)", got)
+	}
+}
+
 // TestMigrateCLIRejectsBadRange proves the usage errors keep exit 2 so the
 // pack row does not report a broken state as a plain warning.
 func TestMigrateCLIRejectsBadRange(t *testing.T) {
