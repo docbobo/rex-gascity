@@ -398,24 +398,43 @@ local function client_views_session(client, session_id)
 	return false
 end
 
--- queue_focus asks the app to move focus into the pane open_pane just made. The
--- app puts focus back on the block the action ran from once the action returns,
--- and `new_split`'s own focus follows the server, which the app ignores. A
--- queued client action runs after this action, so the move sticks. The new block
--- sits to the right of its anchor (`side = "after"`), so the app looks right;
--- `wrap` off keeps it from jumping elsewhere when it has nowhere to go.
-local function queue_focus()
-	pcall(rex.client.queue, "pane.focus", { direction = "right", wrap = false })
+-- select_window asks the Rex app attached to `session_id` to show `window_id`.
+-- Focusing on the server (new_window's own focus, or session.focus_block) does
+-- not move the app's view, so the app has to run its own action; client.perform
+-- reaches it on whichever server owns the session.
+---@param srv table
+---@param session_id string
+---@param window_id string
+local function select_window(srv, session_id, window_id)
+	local listing, err = srv.call("client.list", {})
+	if listing == nil then
+		rex.log("warn", "gascity: list clients: " .. tostring(err))
+		return
+	end
+	for _, client in ipairs(listing.clients or {}) do
+		local info = client.info or {}
+		if info.kind == "app" and client_views_session(client, session_id) then
+			local ok, perr = pcall(srv.call, "client.perform", {
+				client_id = client.client_id,
+				action = "session.select",
+				session_id = session_id,
+				args = { session_id = session_id, window_id = window_id },
+			})
+			if not ok then
+				rex.log("warn", "gascity: select window: " .. tostring(perr))
+			end
+		end
+	end
 end
 
--- open_pane splits the block the action ran from, in `spec`'s directory and
--- running `spec.command`, and returns the new block's id. It then queues a focus
--- move into the new block: the app puts focus back on the anchor once the action
--- returns, and ignores the focus the server set.
+-- open_tab opens a terminal tab in the session the action ran for, in `spec`'s
+-- directory and running `spec.command`, and returns the new block's id. A new
+-- window becomes the active tab in Rex, so its shell takes focus, which a split
+-- on the current tab does not reliably.
 ---@param ctx RexContext
 ---@param spec { command?: string[], cwd?: string }
 ---@return string?
-local function open_pane(ctx, spec)
+local function open_tab(ctx, spec)
 	---@type RexTerminalOptions
 	local opts = {}
 	if spec.command then
@@ -432,7 +451,7 @@ local function open_pane(ctx, spec)
 
 	local session_id = ctx and ctx.session_id
 	if session_id == nil or session_id == "" then
-		rex.log("error", "gascity: open pane: no session to open it in")
+		rex.log("error", "gascity: open tab: no session to open it in")
 		return nil
 	end
 
@@ -441,20 +460,19 @@ local function open_pane(ctx, spec)
 	local srv = session_server(ctx)
 	srv.call("session.attach", { session_id = session_id })
 
-	local result, err = srv.session.new_split({
+	local result, err = srv.session.new_window({
 		session_id = session_id,
-		anchor_id = ctx and ctx.block_id or nil,
-		direction = "horizontal",
-		side = "after",
-		focus = true,
 		layout = layout,
 	})
 	if result == nil then
-		rex.log("error", "gascity: open pane: " .. tostring(err))
+		rex.log("error", "gascity: open tab: " .. tostring(err))
 		return nil
 	end
 
-	queue_focus()
+	-- The new window is active on the server; ask the app to show it too.
+	if result.window_id ~= nil then
+		select_window(srv, session_id, result.window_id)
+	end
 
 	local ids = result.block_ids
 	return ids and ids[1]
@@ -498,7 +516,7 @@ local function rig_entry(rig)
 		subtitle = subtitle,
 		icon = icon,
 		run = function(ctx)
-			return open_pane(ctx, { cwd = rig.path })
+			return open_tab(ctx, { cwd = rig.path })
 		end,
 	}
 end
