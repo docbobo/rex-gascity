@@ -158,6 +158,10 @@ type uiResult interface {
 // 2 usage or unknown id, 3 more input is needed (unused until a prompting
 // action exists, and never gc's own code passed through).
 func runUI(args []string, stdout, stderr io.Writer) int {
+	args, err := skipScopePairs(args)
+	if err != nil {
+		return uiUsage(stderr, err.Error())
+	}
 	if len(args) == 0 {
 		return uiUsage(stderr, "no subcommand")
 	}
@@ -193,6 +197,22 @@ func runUI(args []string, stdout, stderr io.Writer) int {
 	default:
 		return uiUsage(stderr, "unknown subcommand "+strconv.Quote(sub))
 	}
+}
+
+// skipScopePairs drops the leading --city <root> / --rig <root> pairs gc
+// forwards when a city or rig is chosen before the binding. The leaf disables
+// flag parsing, so a pre-binding `gc --city <root> rex ui ...` arrives here as
+// `--city <root> ...` (docs/arch/ui-architecture.md §3, §11). gc has already
+// checked that the value names the bound city, so each pair is dropped unread;
+// the city is taken from GC_CITY_PATH only.
+func skipScopePairs(args []string) ([]string, error) {
+	for len(args) > 0 && (args[0] == "--city" || args[0] == "--rig") {
+		if len(args) < 2 || strings.TrimSpace(args[1]) == "" {
+			return nil, fmt.Errorf("%s needs a value", args[0])
+		}
+		args = args[2:]
+	}
+	return args, nil
 }
 
 // onlyJSON reports whether args are the accepted no-op --json flag. Every reply
