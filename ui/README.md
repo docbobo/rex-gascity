@@ -353,10 +353,13 @@ Two traps worth knowing, both of which have caught this extension:
   `rex config reload`.
 - **A path that only runs from the palette needs `origin`.** An action can check
   `ctx.origin`, and `rex do` reports `api`. To exercise the palette path without
-  clicking, say so:
+  clicking, say so. `client.action` takes the session id as an API argument
+  rather than a CLI target, so a block id is not accepted there; ask the block
+  for its session instead:
 
   ```sh
+  session=$(rex block inspect "$REX_BLOCK" --json | jq -r '.session_id')
   rex api call client.action \
-    "$(jq -cn --arg s "$REX_SESSION" --arg b "$REX_BLOCK" \
+    "$(jq -cn --arg s "$session" --arg b "$REX_BLOCK" \
       '{action:"gascity_doctor", origin:"palette", session_id:$s, block_id:$b}')"
   ```

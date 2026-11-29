@@ -294,7 +294,7 @@ make check           # build, then gc runtime check rex --city testdata/city
 make conformance     # pack/tests/conformance.sh --binary bin/gc-runtime-rex
 ```
 
-`pack/tests/conformance.sh` never builds and needs no repository checkout. It runs in a scratch city and a scratch `GC_EXEC_STATE_DIR`. It drops inherited `REX_SERVER`, `REX_SESSION`, `REX_BLOCK` and `GC_REX_CITY`, so the run tests its own city.
+`pack/tests/conformance.sh` never builds and needs no repository checkout. It runs in a scratch city and a scratch `GC_EXEC_STATE_DIR`. It drops inherited `REX_SERVER`, `REX_BLOCK` and `GC_REX_CITY`, so the run tests its own city.
 
 It exits non-zero unless gc reported `ok: true` with `failed: 0`. `v2_ready` and `v2_failed` are recorded as evidence, never gated. It needs `gc` on `PATH` (or `GC_BIN`) and `python3` to read the JSON report.
 
