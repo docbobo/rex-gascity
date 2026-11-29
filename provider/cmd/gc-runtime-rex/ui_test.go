@@ -98,8 +98,15 @@ func TestUIActionsListsOnlyStopCity(t *testing.T) {
 		t.Errorf("icon = %v, want server", got["icon"])
 	}
 	args, ok := got["args"].([]any)
-	if !ok || len(args) != 0 {
-		t.Errorf("args = %#v, want the empty array", got["args"])
+	if !ok || len(args) != 1 {
+		t.Fatalf("args = %#v, want the optional city", got["args"])
+	}
+	arg, ok := args[0].(map[string]any)
+	if !ok {
+		t.Fatalf("arg = %#v, want an object", args[0])
+	}
+	if arg["name"] != "city" || arg["type"] != "string" || arg["required"] != false {
+		t.Errorf("arg = %#v, want an optional city string", arg)
 	}
 }
 

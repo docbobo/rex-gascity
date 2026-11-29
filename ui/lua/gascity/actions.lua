@@ -1,7 +1,9 @@
 -- The actions the extension adds, the keys they are bound to, and the menu that
 -- gathers them.
 
+local catalogue = require("gascity.catalogue")
 local gc = require("gascity.gc")
+local stopcity = require("gascity.stopcity")
 local text = require("gascity.text")
 
 local M = {}
@@ -569,9 +571,55 @@ local function commands(app, settings)
 	}
 end
 
+-- One catalogue entry's arguments as Rex's `{ name = "type?" }` table.
+local function catalogue_args(entry)
+	local args = {}
+	for _, arg in ipairs(entry.args or {}) do
+		args[arg.name] = arg.required and arg.type or (arg.type .. "?")
+	end
+	return args
+end
+
+-- The catalogue's actions in the shape `commands` returns, so registration
+-- and the menu treat both the same. Only catalogued ids with a Lua handler do
+-- anything; an unknown id is logged and does nothing, never guessed at.
+local function catalogue_commands(app)
+	local list = {}
+	for _, entry in ipairs(catalogue.actions) do
+		local id = entry.id
+		list[#list + 1] = {
+			id = id,
+			name = "gascity_" .. id,
+			title = entry.title,
+			description = entry.description,
+			keywords = entry.keywords,
+			icon = entry.icon,
+			args = catalogue_args(entry),
+			run = function(ctx, args)
+				if id == "stop_city" then
+					-- A nil first value means no result: Rex would drop the
+					-- message and report nothing. Raise it, as the other
+					-- actions do, so the failure reaches the person.
+					local result, err = stopcity.run(app, ctx, args, prompt)
+					if result == nil then
+						error(err or "Gas City: Stop City… failed", 0)
+					end
+					return result
+				end
+				rex.log("warn", "gascity_" .. id .. ": no Lua handler for this catalogue action")
+				return nil
+			end,
+		}
+	end
+	return list
+end
+
 -- Registers the actions. `app` holds the resolved `config` and the modules.
 function M.register(app)
 	local list = commands(app, app.config)
+	for _, command in ipairs(catalogue_commands(app)) do
+		list[#list + 1] = command
+	end
 
 	for _, command in ipairs(list) do
 		rex.action({

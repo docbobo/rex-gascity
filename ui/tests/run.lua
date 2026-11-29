@@ -27,6 +27,9 @@ local actions = require("gascity.actions")
 local codec = require("gascity.codec")
 local fragments = require("gascity.fragments")
 local shell = require("gascity.shell")
+local catalogue = require("gascity.catalogue")
+local client = require("gascity.client")
+local stopcity = require("gascity.stopcity")
 
 local fixture = root .. "/tests/fixtures"
 
@@ -66,6 +69,7 @@ local stub = {
 	answer = nil,
 	why = nil,
 	exec_error = nil,
+	exec_respond = nil,
 	layer_error = nil,
 	format = nil,
 	block_error = nil,
@@ -80,6 +84,7 @@ local stub = {
 	pick_count = 0,
 	picked = nil,
 	pick_why = nil,
+	pick_answers = nil,
 }
 
 function stub.reset()
@@ -93,6 +98,7 @@ function stub.reset()
 	stub.answer = nil
 	stub.why = nil
 	stub.exec_error = nil
+	stub.exec_respond = nil
 	stub.layer_error = nil
 	stub.format = nil
 	stub.blocks = {}
@@ -102,6 +108,7 @@ function stub.reset()
 	stub.pick_count = 0
 	stub.picked = nil
 	stub.pick_why = nil
+	stub.pick_answers = nil
 	stub.block_error = nil
 	stub.split_error = nil
 	stub.json_text = nil
@@ -158,13 +165,16 @@ rex = {
 		if stub.exec_error ~= nil then
 			return nil, stub.exec_error
 		end
+		if stub.exec_respond ~= nil then
+			return stub.exec_respond(argv, opts)
+		end
 		return { code = 0, stdout = "ok\n", stderr = "", ok = true }
 	end,
 	log = function(level, message)
 		stub.logs[#stub.logs + 1] = { level, message }
 	end,
 	block = {
-		call = function(creator, method)
+		call = function(_, method)
 			if method == "format" then
 				if type(stub.format) == "table" then
 					return { content = table.remove(stub.format, 1) or stub.format[1] }
@@ -234,6 +244,9 @@ rex = {
 		pick = function(opts)
 			stub.picks = opts
 			stub.pick_count = stub.pick_count + 1
+			if stub.pick_answers ~= nil and stub.pick_answers[stub.pick_count] ~= nil then
+				return stub.pick_answers[stub.pick_count]
+			end
 			if stub.picked == nil then
 				return nil, stub.pick_why or "cancelled"
 			end
@@ -2658,7 +2671,7 @@ test("menu: it lists the Gas City commands and nothing else", function()
 
 	truthy(stub.picks ~= nil, "asked")
 	equal(stub.picks.title, "Gas City", "the title")
-	equal(#stub.picks.items, 7, "seven commands")
+	equal(#stub.picks.items, 8, "eight commands")
 	equal(stub.picks.items[1].title, "Message the Mayor…", "the first")
 	equal(stub.picks.items[2].title, "Ask the Mayor for a Status Update…", "the second")
 	equal(stub.picks.items[3].title, "Suspend a Rig…", "the third")
@@ -2666,6 +2679,8 @@ test("menu: it lists the Gas City commands and nothing else", function()
 	equal(stub.picks.items[5].title, "Open a Rig…", "the fifth")
 	equal(stub.picks.items[6].title, "Open the Workstream Dashboard", "the sixth")
 	equal(stub.picks.items[7].title, "Where This Runs…", "the seventh")
+	equal(stub.picks.items[8].title, "Stop City…", "the catalogued action")
+	equal(stub.picks.items[8].icon, "server", "stop uses the server")
 	truthy(stub.picks.items[1].subtitle ~= nil, "each says what it does")
 	equal(stub.picks.items[2].icon, "document", "the status update uses the document")
 	equal(stub.picks.items[3].icon, "clock", "suspend uses the clock")
@@ -2972,6 +2987,431 @@ test("entry: init.lua registers the actions and the binding", function()
 	truthy(stub.actions.gascity_doctor ~= nil, "registers the report action")
 	truthy(stub.actions.gascity_status_update ~= nil, "registers the status update action")
 	equal(stub.binds["ctrl+b>g"], "gascity_menu", "binds the key to the menu")
+end)
+
+-- Stopping a city --------------------------------------------------------
+
+local function exec_ok(stdout)
+	return { code = 0, stdout = stdout or "", stderr = "", ok = true }
+end
+
+local function exec_error(code, stderr)
+	return { code = code, stdout = "", stderr = stderr or "", ok = false }
+end
+
+-- Queues the backend's replies, in call order. Each item is
+-- { result = <exec result>, json = <decoded value>, json_error = <text> }.
+local function queue(...)
+	local items = { ... }
+	local index = 0
+	stub.exec_respond = function(argv)
+		index = index + 1
+		local item = items[index]
+		if item == nil then
+			error("unexpected call " .. tostring(index) .. ": " .. table.concat(argv, " "))
+		end
+		stub.json_value = item.json
+		stub.json_error = item.json_error
+		return item.result
+	end
+end
+
+-- Mirrors actions.lua's prompt gate, so a test can decide what the server
+-- has. The extension itself never indexes rex.ui outside that gate.
+local function ask(kind, opts)
+	local ui = rex.ui
+	local fn = type(ui) == "table" and ui[kind] or nil
+	if type(fn) ~= "function" then
+		return nil, "unsupported"
+	end
+	return fn(opts)
+end
+
+local function refuse()
+	return nil, "unsupported"
+end
+
+local function whereami_reply(name, root)
+	return { city = { name = name, root = root }, pane = { cwd = "/pane", uid = 1000 } }
+end
+
+local function stop_reply(output)
+	return { ok = true, output = output }
+end
+
+local function protocol_reply()
+	return { pack = "rex-gascity-runtime", protocols = { 1 } }
+end
+
+test("catalogue: the snapshot declares pack and protocol", function()
+	equal(catalogue.pack, "rex-gascity-runtime", "pack")
+	equal(catalogue.protocol, 1, "protocol")
+	equal(#catalogue.actions, 1, "one action in this slice")
+	equal(catalogue.actions[1].id, "stop_city", "the action id")
+end)
+
+test("stop city: extension load registers gascity_stop_city and runs no gc", function()
+	actions.register(app_with({}))
+	truthy(stub.actions.gascity_stop_city, "registered")
+	equal(#stub.execs, 0, "no gc call at load")
+	equal(stub.actions.gascity_stop_city.title, "Gas City: Stop City…", "title")
+end)
+
+test("stop city: the registered action is an exec action with a Rex icon", function()
+	local entry = catalogue.actions[1]
+	equal(entry.surface, "exec", "surface")
+	truthy(REX_ICONS[entry.icon], "icon is in Rex's closed set")
+	falsy(entry.program, "names no program")
+	falsy(entry.argv, "carries no argv")
+	equal(entry.args and #entry.args, 1, "declares the optional city")
+	equal(entry.args[1].name, "city", "the argument's name")
+	equal(entry.args[1].type, "string", "the argument's type")
+	falsy(entry.args[1].required, "optional, so the picker stays reachable")
+
+	actions.register(app_with({}))
+	local definition = stub.actions.gascity_stop_city
+	equal(type(definition.run), "function", "has a run")
+	equal(definition.args and definition.args.city, "string?", "the optional Rex argument")
+end)
+
+test("client: argv carries the pane directory and city as arguments", function()
+	local cwd = "/tmp/a pane/with 'quote'"
+	local city = "/tmp/city 'one'"
+	local argv = client.words(cwd, city, { "protocol", "--json" })
+	equal(argv[1], "/bin/sh", "shell")
+	equal(
+		argv[3],
+		'cd "$1" && city=$2 && shift 2 && exec gc --city "$city" rex ui "$@"',
+		"the fixed wrapper"
+	)
+	equal(argv[4], "sh", "the wrapper's name")
+	equal(argv[5], cwd, "the directory is one word")
+	equal(argv[6], city, "the city is one word")
+	equal(argv[7], "protocol", "the subword")
+	equal(argv[8], "--json", "the flag")
+
+	local plain = client.words("/tmp/pane", nil, { "protocol" })
+	equal(plain[3], 'cd "$1" && shift && exec gc rex ui "$@"', "the no-city wrapper")
+	equal(plain[5], "/tmp/pane", "the directory")
+	equal(plain[6], "protocol", "the subword follows")
+end)
+
+test("client: a foreign pack is refused before dispatch", function()
+	queue({ result = exec_ok(""), json = { pack = "someone-else", protocols = { 1 } } })
+	local ok, err = client.protocol("/tmp/pane", "/tmp/city")
+	falsy(ok, "refused")
+	contains(err, "rex-gascity-runtime", "names the pack this UI talks to")
+	contains(err, "someone-else", "names the pack the city reports")
+end)
+
+test("client: a missing protocol is refused with both numbers named", function()
+	queue({ result = exec_ok(""), json = { pack = "rex-gascity-runtime", protocols = { 2 } } })
+	local ok, err = client.protocol("/tmp/pane", "/tmp/city")
+	falsy(ok, "refused")
+	contains(err, "speaks ui protocol 1", "the protocol this UI speaks")
+	contains(err, "[2]", "the protocol the pack speaks")
+end)
+
+test("client: a non-JSON reply is reported at the boundary", function()
+	queue({ result = exec_ok("not json"), json = nil, json_error = "unexpected character" })
+	local ok, err = client.protocol("/tmp/pane", "/tmp/city")
+	falsy(ok, "refused")
+	contains(err, "gc rex ui protocol", "names the step")
+	contains(err, "not JSON", "says it is not JSON")
+	contains(err, "unexpected character", "keeps the decoder's reason")
+end)
+
+test("client: a nonzero protocol exit names the failed step", function()
+	queue({ result = exec_error(2, "pack command not found") })
+	local ok, err = client.protocol("/tmp/pane", "/tmp/city")
+	falsy(ok, "failed")
+	contains(err, "gc rex ui protocol", "names the step")
+	contains(err, "exit 2", "names the exit code")
+	contains(err, "pack command not found", "keeps stderr")
+end)
+
+test("stop city: the pane city is pinned and its name and root shown", function()
+	stub.pane_cwd = "/work/city/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/work/city") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/work/city") },
+		{ result = exec_ok(""), json = stop_reply("stopped /work/city") }
+	)
+	stub.picked = "/work/city"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, {}, ask)
+	truthy(result, "stopped: " .. tostring(err))
+	equal(result.output, "stopped /work/city", "the backend's output")
+	equal(stub.picks.items[1].title, "Alpha", "the name")
+	equal(stub.picks.items[1].subtitle, "/work/city", "the root")
+	equal(stub.picks.confirm, "Stop city", "the confirm button")
+	same(
+		stub.execs[4].argv,
+		client.words("/work/city", "/work/city", { "run", "stop_city", "--json" }),
+		"dispatched to the pinned root"
+	)
+end)
+
+test("stop city: a pane outside a city offers gc cities and dispatches nothing until one is chosen", function()
+	stub.pane_cwd = "/work/out"
+	queue(
+		{
+			result = exec_error(
+				1,
+				"gc-runtime-rex: ui whereami: GC_CITY_PATH is not set; run through gc so the city is selected"
+			),
+		},
+		{
+			result = exec_ok(""),
+			json = { cities = { { name = "Alpha", path = "/cities/a" }, { name = "Beta", path = "/cities/b" } } },
+		}
+	)
+	stub.picked = nil
+	stub.pick_why = "cancelled"
+	local result = stopcity.run(app_with({}), { block_id = "block:1" }, {}, ask)
+	truthy(result, "a result saying nothing happened")
+	equal(#stub.execs, 2, "whereami and gc cities, and no dispatch")
+	equal(stub.picks.items[2].title, "Beta", "the listed cities")
+	equal(stub.picks.items[2].subtitle, "/cities/b", "with their roots")
+end)
+
+test("stop city: an invalid explicit city is refused, not replaced", function()
+	stub.pane_cwd = "/work/out"
+	queue({ result = exec_error(1, 'gc: unknown city "/cities/nope"') })
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/nope" }, ask)
+	falsy(result, "refused")
+	contains(err, "/cities/nope", "names the city")
+	equal(#stub.execs, 1, "no fallback and no dispatch")
+	equal(stub.picks, nil, "did not offer another city")
+end)
+
+test("stop city: cancelling the city picker dispatches nothing", function()
+	stub.pane_cwd = "/work/out"
+	queue(
+		{ result = exec_error(1, "GC_CITY_PATH is not set") },
+		{ result = exec_ok(""), json = { cities = { { name = "Alpha", path = "/cities/a" } } } }
+	)
+	stub.picked = nil
+	stub.pick_why = "cancelled"
+	local result = stopcity.run(app_with({}), { block_id = "block:1" }, {}, ask)
+	truthy(result, "a result")
+	equal(#stub.execs, 2, "no dispatch")
+	truthy(stub.picks, "the picker was shown")
+end)
+
+test("stop city: confirmation dispatches the pinned root exactly once", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Beta", "/cities/b") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Beta", "/cities/b") },
+		{ result = exec_ok(""), json = stop_reply("stopped /cities/b") }
+	)
+	stub.picked = "/cities/b"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/b" }, ask)
+	truthy(result, "stopped: " .. tostring(err))
+	equal(#stub.execs, 4, "one protocol call, one identity recheck and one dispatch")
+	same(
+		stub.execs[4].argv,
+		client.words("/cities/b", "/cities/b", { "run", "stop_city", "--json" }),
+		"the pinned root"
+	)
+end)
+
+test("stop city: a foreign backend is refused before any stop_city call", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = { pack = "someone-else", protocols = { 1 } } }
+	)
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	falsy(result, "refused")
+	contains(err, "refused before stopping anything", "says it stopped nothing")
+	contains(err, "someone-else", "names the foreign pack")
+	equal(#stub.execs, 2, "no dispatch")
+	equal(stub.picks, nil, "no confirmation shown")
+end)
+
+test("stop city: cancel makes zero stop_city calls", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() }
+	)
+	stub.picked = nil
+	stub.pick_why = "cancelled"
+	local result = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	truthy(result, "a result")
+	contains(result.output, "not stopped", "says it was not stopped")
+	equal(#stub.execs, 2, "no dispatch")
+end)
+
+test("stop city: an unavailable prompt makes zero stop_city calls and says why", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() }
+	)
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, refuse)
+	falsy(result, "not a success")
+	contains(err, "control API revision 17", "says what is missing")
+	contains(err, "nothing was stopped", "says the city is untouched")
+	equal(#stub.execs, 2, "no dispatch")
+end)
+
+test("stop city: a failed stop is reported as a failure, not success", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{
+			result = exec_error(1, ""),
+			json = {
+				ok = false,
+				error = "gc stop /cities/a: exit status 5: nope",
+				data = { exit_code = 5 },
+			},
+		}
+	)
+	stub.picked = "/cities/a"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	falsy(result, "not a success")
+	contains(err, "gc stop /cities/a", "the backend's failure")
+	contains(err, "gc exit 5", "keeps gc's code as data")
+end)
+
+test("stop city: a failed stop is not retried", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_error(1, ""), json = { ok = false, error = "gc stop failed" } }
+	)
+	stub.picked = "/cities/a"
+	stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	equal(#stub.execs, 4, "one dispatch, no retry")
+end)
+
+test("stop city: the confirmation warns that a registered city is unregistered", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = stop_reply("stopped") }
+	)
+	stub.picked = "/cities/a"
+	stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	contains(stub.picks.items[1].detail, "unregistered and will not start again", "the supervisor warning")
+	contains(stub.picks.confirm, "Stop city", "the destructive confirm")
+end)
+
+
+test("stop city: a picker failure that is not a dismissal is reported, not called cancellation", function()
+	stub.pane_cwd = "/work/out"
+	queue(
+		{ result = exec_error(1, "GC_CITY_PATH is not set") },
+		{ result = exec_ok(""), json = { cities = { { name = "Alpha", path = "/cities/a" } } } }
+	)
+	stub.picked = nil
+	stub.pick_why = "busy"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, {}, ask)
+	falsy(result, "not a cancellation result")
+	contains(err, "busy", "keeps the picker's reason")
+	equal(#stub.execs, 2, "no dispatch")
+end)
+
+test("stop city: choosing Beta in the picker pins Beta's root for the check and the stop", function()
+	stub.pane_cwd = "/work/out"
+	queue(
+		{ result = exec_error(1, "GC_CITY_PATH is not set") },
+		{
+			result = exec_ok(""),
+			json = { cities = { { name = "Alpha", path = "/cities/a" }, { name = "Beta", path = "/cities/b" } } },
+		},
+		{ result = exec_ok(""), json = whereami_reply("Beta", "/cities/b") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Beta", "/cities/b") },
+		{ result = exec_ok(""), json = stop_reply("stopped /cities/b") }
+	)
+	stub.pick_answers = { "/cities/b", "/cities/b" }
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, {}, ask)
+	truthy(result, "stopped: " .. tostring(err))
+	equal(stub.pick_count, 2, "the city picker and the confirmation")
+	equal(stub.picks.items[1].title, "Beta", "the confirmation names the chosen city")
+	same(
+		stub.execs[4].argv,
+		client.words("/cities/b", "/cities/b", { "protocol", "--json" }),
+		"the protocol check used Beta's root"
+	)
+	same(
+		stub.execs[6].argv,
+		client.words("/cities/b", "/cities/b", { "run", "stop_city", "--json" }),
+		"the single stop used Beta's root"
+	)
+end)
+
+test("stop city: a city replaced at the confirmed root is refused before dispatch", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Impostor", "/cities/a") }
+	)
+	stub.picked = "/cities/a"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	falsy(result, "refused")
+	contains(err, "Alpha", "names the confirmed city")
+	contains(err, "Impostor", "names the city now at the root")
+	equal(#stub.execs, 3, "no dispatch")
+end)
+
+test("stop city: a recheck that cannot read the city refuses before dispatch", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_error(1, "gc: no city at /cities/a") }
+	)
+	stub.picked = "/cities/a"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	falsy(result, "refused")
+	contains(err, "Alpha", "names the confirmed city")
+	contains(err, "/cities/a", "names the root")
+	equal(#stub.execs, 3, "no dispatch")
+end)
+
+test("stop city: a failed stop is raised from the action callback, not dropped", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_error(1, ""), json = { ok = false, error = "gc stop /cities/a: nope" } }
+	)
+	stub.picked = "/cities/a"
+	actions.register(app_with({}))
+	local definition = stub.actions.gascity_stop_city
+	local ok, raised = pcall(definition.run, { block_id = "block:1" }, { city = "/cities/a" })
+	falsy(ok, "raised instead of returning a nil result")
+	contains(tostring(raised), "gc stop /cities/a", "keeps the backend's message")
+end)
+
+test("stop city: cancellation still returns a result table from the action callback", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() }
+	)
+	stub.picked = nil
+	stub.pick_why = "cancelled"
+	actions.register(app_with({}))
+	local definition = stub.actions.gascity_stop_city
+	local ok, result = pcall(definition.run, { block_id = "block:1" }, { city = "/cities/a" })
+	truthy(ok, "returned instead of raising")
+	contains(result.output, "not stopped", "says it was not stopped")
 end)
 
 -- Result -----------------------------------------------------------------
