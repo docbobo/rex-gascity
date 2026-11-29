@@ -348,6 +348,29 @@ func (t *layoutTree) collect(rects map[rex.BlockID][4]float64) {
 	}
 }
 
+// SetSessionLabel renames a session (session.set_label).
+func (c *Client) SetSessionLabel(ctx context.Context, sessionID rex.SessionID, label string) error {
+	return c.call(ctx, "session.set_label", map[string]any{"session_id": string(sessionID), "label": label}, nil)
+}
+
+// SetWindowLabel renames a tab (session.set_window_label).
+func (c *Client) SetWindowLabel(ctx context.Context, sessionID rex.SessionID, windowID rex.WindowID, label string) error {
+	return c.call(ctx, "session.set_window_label", map[string]any{
+		"session_id": string(sessionID),
+		"window_id":  string(windowID),
+		"label":      label,
+	}, nil)
+}
+
+// SetBlockLabel renames a pane (session.set_block_label).
+func (c *Client) SetBlockLabel(ctx context.Context, sessionID rex.SessionID, blockID rex.BlockID, label string) error {
+	return c.call(ctx, "session.set_block_label", map[string]any{
+		"session_id": string(sessionID),
+		"block_id":   string(blockID),
+		"label":      label,
+	}, nil)
+}
+
 // BlockProcess returns the process tree of a pane.
 func (c *Client) BlockProcess(ctx context.Context, sessionID rex.SessionID, block rex.BlockID) (rex.ProcessInfo, error) {
 	var reply struct {

@@ -45,6 +45,15 @@ type MoveWindowCall struct {
 	Before    rex.WindowID
 }
 
+// LabelCall records one SetSessionLabel, SetWindowLabel or SetBlockLabel call.
+type LabelCall struct {
+	Kind      string // "session", "window" or "block"
+	SessionID rex.SessionID
+	WindowID  rex.WindowID
+	BlockID   rex.BlockID
+	Label     string
+}
+
 // Fake is a recording rex.Client. Its methods are safe for concurrent use.
 // Tests set and read its fields directly; do that only while no method call
 // is in flight (before starting goroutines, or after they finish).
@@ -169,6 +178,12 @@ type Fake struct {
 	// MoveWindowErr, when set, is returned by MoveWindow after the call is
 	// recorded.
 	MoveWindowErr error
+
+	// LabelCalls records every SetSessionLabel, SetWindowLabel and
+	// SetBlockLabel call, before any error check. LabelErr, when set, is
+	// returned by those methods after the call is recorded.
+	LabelCalls []LabelCall
+	LabelErr   error
 }
 
 // DefaultInputMode is what BlockInputMode answers for a block with no
@@ -367,6 +382,86 @@ func (f *Fake) ListSessions(_ context.Context) ([]rex.Session, error) {
 		return nil, f.ListSessionsErr
 	}
 	return slices.Clone(f.Sessions), nil
+}
+
+// SetSessionLabel renames a session and the view SessionView reports for it.
+func (f *Fake) SetSessionLabel(_ context.Context, sid rex.SessionID, label string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.LabelCalls = append(f.LabelCalls, LabelCall{Kind: "session", SessionID: sid, Label: label})
+	if f.LabelErr != nil {
+		return f.LabelErr
+	}
+	for i := range f.Sessions {
+		if f.Sessions[i].ID == sid {
+			f.Sessions[i].Label = label
+		}
+	}
+	if f.Views != nil {
+		if v, ok := f.Views[sid]; ok {
+			v.Label = label
+			f.Views[sid] = v
+			return nil
+		}
+	}
+	if f.View.SessionID == sid || f.View.Label == "" {
+		f.View.Label = label
+	}
+	return nil
+}
+
+// SetWindowLabel renames a window in the view SessionView reports for sid.
+func (f *Fake) SetWindowLabel(_ context.Context, sid rex.SessionID, wid rex.WindowID, label string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.LabelCalls = append(f.LabelCalls, LabelCall{Kind: "window", SessionID: sid, WindowID: wid, Label: label})
+	if f.LabelErr != nil {
+		return f.LabelErr
+	}
+	relabelWindow := func(v *rex.SessionView) {
+		for i := range v.Windows {
+			if v.Windows[i].ID == wid {
+				v.Windows[i].Label = label
+			}
+		}
+	}
+	if f.Views != nil {
+		if v, ok := f.Views[sid]; ok {
+			relabelWindow(&v)
+			f.Views[sid] = v
+			return nil
+		}
+	}
+	relabelWindow(&f.View)
+	return nil
+}
+
+// SetBlockLabel renames a pane in the view SessionView reports for sid.
+func (f *Fake) SetBlockLabel(_ context.Context, sid rex.SessionID, bid rex.BlockID, label string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.LabelCalls = append(f.LabelCalls, LabelCall{Kind: "block", SessionID: sid, BlockID: bid, Label: label})
+	if f.LabelErr != nil {
+		return f.LabelErr
+	}
+	relabelBlock := func(v *rex.SessionView) {
+		for i := range v.Windows {
+			for j := range v.Windows[i].Blocks {
+				if v.Windows[i].Blocks[j].ID == bid {
+					v.Windows[i].Blocks[j].Label = label
+				}
+			}
+		}
+	}
+	if f.Views != nil {
+		if v, ok := f.Views[sid]; ok {
+			relabelBlock(&v)
+			f.Views[sid] = v
+			return nil
+		}
+	}
+	relabelBlock(&f.View)
+	return nil
 }
 
 func (f *Fake) BlockProcess(_ context.Context, sid rex.SessionID, block rex.BlockID) (rex.ProcessInfo, error) {
