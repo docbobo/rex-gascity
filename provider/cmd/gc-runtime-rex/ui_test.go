@@ -2,12 +2,16 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
 )
@@ -368,6 +372,73 @@ func TestUIRunStopCityPropagatesAFailure(t *testing.T) {
 	if got, _ := reply.Data["exit_code"].(float64); got != 5 {
 		t.Errorf("data.exit_code = %v, want 5", reply.Data["exit_code"])
 	}
+}
+
+// TestUIRunStopCityCancelsTheChildWhenContextIsCanceled pins that the stop
+// action passes its context to `gc stop` instead of waiting for a child that
+// outlives the dispatcher: a SIGTERM to gc-runtime-rex cancels main's context,
+// and the running gc must be killed rather than left waiting.
+func TestUIRunStopCityCancelsTheChildWhenContextIsCanceled(t *testing.T) {
+	root := t.TempDir()
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	path := filepath.Join(t.TempDir(), "gc")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$$\" > '" + pidFile + "'\nexec sleep 30\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake gc: %v", err)
+	}
+	t.Setenv("GC_CITY_PATH", root)
+	t.Setenv("GC_BIN", path)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stdout, stderr bytes.Buffer
+	done := make(chan int, 1)
+	go func() {
+		done <- runWithContext(ctx, []string{"ui", "run", "stop_city", "--json"}, strings.NewReader(""), &stdout, &stderr, deps{newClient: func() rex.Client { panic("ui must not build a provider client") }})
+	}()
+
+	pid := waitForChildPID(t, pidFile)
+	cancel()
+
+	select {
+	case code := <-done:
+		if code != exitFail {
+			t.Fatalf("exit = %d, want %d (stderr %q)", code, exitFail, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not return after the context was canceled")
+	}
+
+	if err := syscall.Kill(pid, 0); err == nil {
+		t.Errorf("gc stop child %d survived the canceled context", pid)
+	}
+	if !strings.Contains(stdout.String(), "canceled") {
+		t.Errorf("reply = %q, want it to name the cancellation", stdout.String())
+	}
+}
+
+// waitForChildPID blocks until the fake gc has written its pid, then returns it.
+func waitForChildPID(t *testing.T, pidFile string) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		raw, err := os.ReadFile(pidFile)
+		if err == nil {
+			// The shell creates the file before printf fills it, so an
+			// empty read is a pending write, not a bad pid.
+			trimmed := strings.TrimSpace(string(raw))
+			if trimmed != "" {
+				pid, convErr := strconv.Atoi(trimmed)
+				if convErr != nil {
+					t.Fatalf("fake gc pid %q: %v", trimmed, convErr)
+				}
+				return pid
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("fake gc never wrote its pid to %s", pidFile)
+	return 0
 }
 
 func TestUIProtocolAndActionsMakeNoGCCall(t *testing.T) {

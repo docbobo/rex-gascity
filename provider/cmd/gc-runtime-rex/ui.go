@@ -8,6 +8,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,10 +155,13 @@ type uiResult interface {
 
 // runUI answers `gc-runtime-rex ui <subword>`. It takes no deps: protocol and
 // actions need no provider, state dir or Rex client, and whereami/run read only
-// the environment and core gc. Exit codes are 0 success, 1 action failed,
-// 2 usage or unknown id, 3 more input is needed (unused until a prompting
-// action exists, and never gc's own code passed through).
-func runUI(args []string, stdout, stderr io.Writer) int {
+// the environment and core gc. ctx is main's signal context: a run action hands
+// it to its child, so a SIGTERM cancels the child instead of leaving it running
+// while NotifyContext suppresses the default termination. Exit codes are 0
+// success, 1 action failed, 2 usage or unknown id, 3 more input is needed
+// (unused until a prompting action exists, and never gc's own code passed
+// through).
+func runUI(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	args, err := skipScopePairs(args)
 	if err != nil {
 		return uiUsage(stderr, err.Error())
@@ -193,7 +197,7 @@ func runUI(args []string, stdout, stderr io.Writer) int {
 		if id != "stop_city" {
 			return uiUsage(stderr, "unknown action "+strconv.Quote(id))
 		}
-		return runUIStopCity(stdout, stderr)
+		return runUIStopCity(ctx, stdout, stderr)
 	default:
 		return uiUsage(stderr, "unknown subcommand "+strconv.Quote(sub))
 	}
@@ -366,16 +370,18 @@ func gcProgram() string {
 }
 
 // runUIStopCity stops the selected city by delegating to core `gc stop`. The
-// argv is exactly ["stop", <root>]: no flags, no --force, no retry. Any nonzero
-// gc exit becomes this protocol's exit 1 with gc's own code kept as data, so a
-// gc usage exit never reads as "needs input".
-func runUIStopCity(stdout, stderr io.Writer) int {
+// argv is exactly ["stop", <root>]: no flags, no --force, no retry. ctx is the
+// dispatcher's signal context; canceling it kills the child, so a SIGTERM ends
+// the waiting gc rather than outliving the runtime. Any nonzero gc exit becomes
+// this protocol's exit 1 with gc's own code kept as data, so a gc usage exit
+// never reads as "needs input".
+func runUIStopCity(ctx context.Context, stdout, stderr io.Writer) int {
 	root, err := parseCityRoot()
 	if err != nil {
 		return writeUIResult(stdout, stderr, "run", uiFailure{Error: err.Error()})
 	}
 	prog := gcProgram()
-	cmd := exec.Command(prog, "stop", root)
+	cmd := exec.CommandContext(ctx, prog, "stop", root)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {
@@ -385,6 +391,9 @@ func runUIStopCity(stdout, stderr io.Writer) int {
 			})
 		}
 		msg := fmt.Sprintf("gc stop %s: %v", root, err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			msg = fmt.Sprintf("gc stop %s canceled: %v", root, ctxErr)
+		}
 		if detail := strings.TrimSpace(errOut.String()); detail != "" {
 			msg += ": " + detail
 		}
