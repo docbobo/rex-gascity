@@ -8,6 +8,29 @@ Upstream docs: <https://www.superlogical.com/rex/docs/customize> (every page is
 also available as markdown by appending `.md`, and all pages in one file at
 <https://www.superlogical.com/rex/docs/llms-full.txt>).
 
+## Tests and TDD
+
+Work test-first for logic: write the failing test, watch it go red, then write
+the code that turns it green. Every logic change to `init.lua` lands with a
+test that fails without it. This is the repo-wide rule in the top-level
+`AGENTS.md`, applied here.
+
+Test the logic, not the UI. A test must not open the picker, invoke the
+action's `run(ctx)` end-to-end, or assert on `rex.ui.pick` items. The seam is
+the pure functions — JSON parsing (`parse_cities`, `parse_rigs`), answer
+extraction (`read_answer`), quoting and the script builders (`sh_quote`,
+`gc_run_script`), and the entry builders. Drive the UI by hand instead.
+
+`ui/` has no test harness yet, and the code is Lua. Until one exists, verify
+a change with:
+
+- `rex config check ui/init.lua` — zero errors and the expected `actions`
+  count.
+- LuaLS `--checklevel=Hint` — no problems found.
+
+A Lua test runner is separate, planned work. Do not make it a prerequisite
+for a change, and do not pull a Rex server or a live UI into a unit test.
+
 ## Location and reload
 
 - macOS/Linux: `$XDG_CONFIG_HOME/rex/init.lua`, else `~/.config/rex/init.lua`.
