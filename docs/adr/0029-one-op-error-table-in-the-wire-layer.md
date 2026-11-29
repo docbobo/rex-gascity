@@ -14,8 +14,10 @@ named the same wire codes again, so one mapping was written down twice and the
 two copies could drift.
 
 The codes themselves are herdr-core's contract: `start` answers 73 for a
-`fresh_only` collision, 75 for an unavailable Rex, 1 otherwise with
-`session "<name>" already running`; `peek` answers 66 with
+`fresh_only` collision, 75 for an unavailable Rex, and 1 for
+`provider.ErrAlreadyRunning` with `session "<name>" already running`; any other
+`start` error matches no row and answers the default 1 with
+`gc-runtime-rex: start: <err>`. `peek` answers 66 with
 `no screen for '<name>'`; `server-stop` answers 2 with the unknown-op refusal
 when the city holds no ownership record; the four driving input ops answer 80
 when the provider reports a typed input outcome. Every other op failure is exit
