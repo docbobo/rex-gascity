@@ -398,47 +398,20 @@ local function client_views_session(client, session_id)
 	return false
 end
 
--- app_client_action asks the Rex app showing `session_id` to run one of its own
--- actions. A server marks a new block focused, but the app follows only its own
--- actions, not the server's focus, so a focus request has to reach the app. The
--- app is a client of every server whose sessions it shows, and `srv` is the
--- session's server, so the app is a client there too. Best effort: a `rex do`
--- run with no app has no client to ask.
----@param srv table
----@param session_id string
----@param action string
----@param args table
-local function app_client_action(srv, session_id, action, args)
-	local result, err = srv.call("client.list", {})
-	if result == nil then
-		rex.log("warn", "gascity: " .. action .. ": " .. tostring(err))
-		return
-	end
-	for _, client in ipairs(result.clients or {}) do
-		local info = client.info or {}
-		if info.kind == "app" and client_views_session(client, session_id) then
-			pcall(srv.call, "client.perform", {
-				client_id = client.client_id,
-				action = action,
-				session_id = session_id,
-				args = args,
-			})
-		end
-	end
-end
-
--- focus_pane moves the app's focus into the pane open_pane just made. The new
--- block sits to the right of its anchor (`side = "after"`), so the app looks
--- right; `wrap` off keeps it from jumping elsewhere when it has nowhere to go.
----@param srv table
----@param session_id string
-local function focus_pane(srv, session_id)
-	app_client_action(srv, session_id, "pane.focus", { direction = "right", wrap = false })
+-- queue_focus asks the app to move focus into the pane open_pane just made. The
+-- app puts focus back on the block the action ran from once the action returns,
+-- and `new_split`'s own focus follows the server, which the app ignores. A
+-- queued client action runs after this action, so the move sticks. The new block
+-- sits to the right of its anchor (`side = "after"`), so the app looks right;
+-- `wrap` off keeps it from jumping elsewhere when it has nowhere to go.
+local function queue_focus()
+	pcall(rex.client.queue, "pane.focus", { direction = "right", wrap = false })
 end
 
 -- open_pane splits the block the action ran from, in `spec`'s directory and
--- running `spec.command`, and returns the new block's id. It then asks the app
--- to focus the new block, since the app does not follow the focus the server set.
+-- running `spec.command`, and returns the new block's id. It then queues a focus
+-- move into the new block: the app puts focus back on the anchor once the action
+-- returns, and ignores the focus the server set.
 ---@param ctx RexContext
 ---@param spec { command?: string[], cwd?: string }
 ---@return string?
@@ -481,7 +454,7 @@ local function open_pane(ctx, spec)
 		return nil
 	end
 
-	focus_pane(srv, session_id)
+	queue_focus()
 
 	local ids = result.block_ids
 	return ids and ids[1]
