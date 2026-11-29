@@ -34,7 +34,7 @@ shell programs:
 | `gc` lookup | `ui/lua/gascity/gc.lua` | — | shell lines that find `gc` on `PATH`, then in five known places (`:15-21`), or take `gc_bin` |
 | Report renderer (Lua) | `ui/lua/gascity/report.lua` | 175 | doctor-style rendering |
 | Report renderer (shell) | `pack/commands/status-update/run.sh` | 217 (`render_text` at 101) | the same rendering, again |
-| Provider dispatcher | `cmd/gc-runtime-rex/main.go` | 738 | RPP v0 ops, doctor check/fix |
+| Provider dispatcher | `provider/cmd/gc-runtime-rex/main.go` | 778 | RPP v0 ops, doctor check/fix |
 
 Status updates show the cost of this split. `M.body` (`status.lua:355`) tells the
 mayor to run
@@ -130,10 +130,10 @@ remedy "import this pack as `rex`", from the action and from the pack's
 
 `gc-runtime-rex` today is `gc-runtime-rex <op> <session-name> [args...]`, one
 invocation per RPP operation. An unknown op exits 2 (`exitUnknown`,
-`cmd/gc-runtime-rex/main.go:34`, returned at `:260`). Two words are already
-answered outside the op table: `protocol`, the handshake (`main.go:231`, body
-at `:59`), and `version`, which is answered before the provider is built
-because the pack's doctor check needs it (`main.go:241`).
+`provider/cmd/gc-runtime-rex/main.go:34`, returned at `:281`). Two words are
+already answered outside the op table: `protocol`, the handshake (`:252`,
+body at `:59`), and `version`, which is answered before the provider is built
+because the pack's doctor check needs it (`:262`).
 
 The UI adds a third reserved first word beside them, `ui`. People and Lua
 reach it through one pack command, `pack/commands/ui/`. Its `run.sh` does
@@ -573,7 +573,7 @@ neither `rex.exec` nor `gc`. A missing or broken backend shows up only when an
 action runs, with the step that failed (§3.3). Direct `gascity_<id>` names and
 existing keybindings keep working.
 
-A Go test in `cmd/gc-runtime-rex` compares the committed snapshot with freshly
+A Go test in `provider/cmd/gc-runtime-rex` compares the committed snapshot with freshly
 generated output and points to `make catalogue` on drift. `pack/tests/verify.sh`
 runs the same check. Snapshot equality cannot by itself detect a missing protocol
 bump if both files were updated. That check needs a previous contract baseline
@@ -606,16 +606,16 @@ This is a breaking change. The PR body carries a `Breaking:` line naming:
 - the requirement that the city imports this pack as `rex`;
 - the controller-host requirement for the new UI (§2.1).
 
-The migration note says “restart the city”. It also says to reload the Rex
-config once the matching UI and pack are installed. Older request mail still
-contains the retired command, so request a fresh update from the new UI
-instead. The proposal does not keep a compatibility shim.
+The upgrade note should explain how to update the city import and remove
+retired UI settings, then reload the Rex config once the matching UI and pack
+are installed. Older request mail still contains the retired command: request
+a fresh update from the new UI instead. This proposal does not change the
+format of provider state or labels.
 
 ## 9. Invariants this keeps
 
-- Keep Go in the runtime binary under `cmd/` and `internal/`. The extension
-  adds no Go under `ui/` and no Lua under `pack/`. `pack/commands/ui/run.sh`
-  is shell.
+- Keep Go in the runtime module under `provider/`. The extension adds no Go
+  under `ui/` and no Lua under `pack/`. `pack/commands/ui/run.sh` is shell.
 - `ui/install.sh` stays the only host-side writer. It writes the stub it
   already owns, and only appends to `init.lua`
   ([ADR-0019](../adr/0019-the-ui-ships-from-this-repo-through-one-installer-that-edits-only-init-lua.md)).
@@ -684,7 +684,7 @@ observations and source references separately; where either is missing, the
 row is not fully corroborated. Upstream code references are to
 `gastownhall/gascity` rev `42f005d69334630c326bb3eac685543a57f47ccf`, the
 revision pinned for `edge-20261124`. The pinned `v1.5.1` tag named in
-`internal/provider/AGENTS.md` was not available in the local gc checkout, so
+`provider/internal/provider/AGENTS.md` was not available in the local gc checkout, so
 these findings remain `unverified` against that tag. For Rex, the table
 distinguishes live observations from what [REX-CONTRACT.md](../REX-CONTRACT.md)
 documents.
