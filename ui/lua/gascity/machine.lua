@@ -38,13 +38,12 @@ local function script(settings)
 		add(line)
 	end
 
-	-- Any absolute path in gc's list counts, so this does not depend on how gc
-	-- lines its table up. The list is best-effort, so its stderr is dropped:
-	-- it would land after the pane row and corrupt that row.
+	-- gc's reply is JSON, so a path may hold spaces without splitting. The
+	-- list is best-effort, so its stderr is dropped: it would land after the
+	-- pane row and corrupt that row.
 	add('if [ -z "$missing" ]; then')
-	add('\t"$gc" cities 2>/dev/null | ' .. fragments.cities_awk() .. ' | while IFS= read -r path; do')
-	add('\t\t' .. codec.emit("city", '"$path"'))
-	add("\tdone")
+	add('\tcities_json=$("$gc" cities --json 2>/dev/null | ' .. fragments.one_line_json() .. ')')
+	add('\t' .. codec.emit("cities", '"$cities_json"'))
 	add("fi")
 	return table.concat(lines, "\n")
 end
@@ -52,12 +51,14 @@ end
 -- Reads the answer into `{ host = name or nil, city = path or nil, cities = { paths } }`.
 -- A malformed answer returns nil and a reason.
 function M.parse(output)
-	local rows, reason = codec.rows(output or "", { "host", "pane", "city" })
+	-- The codec joins the rows the terminal wrapped. Take the first value of
+	-- each field.
+	local rows, reason = codec.rows(output or "", { "host", "pane", "cities" })
 	if rows == nil then
 		return nil, reason
 	end
 	local answer = { host = nil, city = nil, cities = {} }
-	local seen = {}
+	local list = nil
 
 	for _, row in ipairs(rows) do
 		local value = codec.value(row)
@@ -65,9 +66,24 @@ function M.parse(output)
 			answer.host = value
 		elseif row.kind == "pane" then
 			answer.city = value
-		elseif row.kind == "city" and not seen[value] then
-			seen[value] = true
-			answer.cities[#answer.cities + 1] = value
+		elseif row.kind == "cities" and list == nil then
+			list = value
+		end
+	end
+
+	-- gc's list is best-effort: an old gc, or one that failed, leaves the
+	-- reply unreadable, and the rest of the answer still counts.
+	local data = rex.json.decode(list or "")
+	local cities = type(data) == "table" and data.cities
+	if type(cities) ~= "table" then
+		cities = {}
+	end
+	local seen = {}
+	for _, entry in ipairs(cities) do
+		local path = type(entry) == "table" and entry.path or nil
+		if type(path) == "string" and path ~= "" and not seen[path] then
+			seen[path] = true
+			answer.cities[#answer.cities + 1] = path
 		end
 	end
 
