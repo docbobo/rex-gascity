@@ -145,7 +145,7 @@ func TestStartupNudgeIgnoresAttachedDraft(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{attachBlock: "> half a sentence"}
 	p := startupProvider(attachedViewFake{fake})
 
-	if err := p.Start(context.Background(), activityName, provider.Config{
+	if err := p.StartNew(context.Background(), activityName, provider.Config{
 		Argv:  []string{"claude"},
 		Nudge: "hello agent",
 	}); err != nil {
