@@ -54,6 +54,11 @@ type StepResult struct {
 	Touched []string
 	// Manual names work the step will not do for the operator.
 	Manual []string
+	// Retry asks the runner to leave the marker at the previous version: the
+	// step could not finish, so a later run must plan it again. A retryable
+	// step is idempotent, so re-running it is safe. The step still ran, so it
+	// is reported with its Touched and Manual entries.
+	Retry bool
 }
 
 // migrationSteps is the one ordered table. Step N runs only for a city whose
@@ -188,7 +193,10 @@ func MigrateCities(ctx context.Context, newClient func(city string) rex.Client, 
 	for _, dir := range dirs {
 		cm, err := migrateCity(ctx, newClient, dir, opts)
 		if err != nil {
-			return rep, err
+			// A city's own marker is unreadable: record it on that city and
+			// keep walking, so one broken marker never hides the others. The
+			// report still fails (Failed), so the CLI exits 2.
+			cm.Err = err.Error()
 		}
 		rep.Cities = append(rep.Cities, cm)
 	}
@@ -229,15 +237,13 @@ func cityStateDirs(base string) ([]string, error) {
 		}
 		dir := filepath.Join(base, name)
 		canonical := dir
-		if name == "default" {
-			if derived := effectiveCity(dir, "default"); derived != "default" {
-				canonical = filepath.Join(base, safeName(derived))
-			}
+		if owner := fallbackOwner(dir, city); owner != "" {
+			canonical = filepath.Join(base, safeName(owner))
 		}
 		if seen[canonical] {
 			continue
 		}
-		if name != "default" && !cityDirHasState(canonical) {
+		if name != "default" && !cityDirHasState(canonical) && !cityDirHasState(dir) {
 			continue
 		}
 		seen[canonical] = true
@@ -254,6 +260,31 @@ func cityStateDirs(base string) ([]string, error) {
 	return dirs, nil
 }
 
+// fallbackOwner names the city a state dir belongs to when the dir is a
+// fallback source instead of that city's pinned directory. Binding records are
+// the ownership evidence: a dir whose records all name one other city is a
+// source for that city, so the walk resolves the pinned dir and never records a
+// version marker in the source. A dir with no records, mixed cities, or an
+// unnamed record stays its own entry for the operator to split.
+func fallbackOwner(dir, decoded string) string {
+	if decoded == "default" {
+		if derived := effectiveCity(dir, "default"); derived != "default" {
+			return derived
+		}
+		return ""
+	}
+	names, unnamed, err := stateDirCityNames(dir)
+	if err != nil || unnamed > 0 || len(names) != 1 {
+		return ""
+	}
+	for city := range names {
+		if city != decoded {
+			return city
+		}
+	}
+	return ""
+}
+
 // cityDirHasState reports whether dir already holds city state worth walking:
 // a version marker or at least one binding record.
 func cityDirHasState(dir string) bool {
@@ -264,8 +295,80 @@ func cityDirHasState(dir string) bool {
 	return err == nil && len(entries) > 0
 }
 
+// hasFallbackSource reports whether a sibling dir holds binding records naming
+// this city. Such a source must reach the merge step even when the city's own
+// marker is already past it: the marker says nothing about work left in a
+// fallback dir that was never walked.
+func hasFallbackSource(dir, city string) bool {
+	base := filepath.Dir(dir)
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		src := filepath.Join(base, entry.Name())
+		if filepath.Clean(src) == filepath.Clean(dir) {
+			continue
+		}
+		names, _, err := stateDirCityNames(src)
+		if err != nil {
+			continue
+		}
+		if names[city] {
+			return true
+		}
+	}
+	return false
+}
+
+// foreignCityNames returns the other cities a state dir's records name. An
+// empty result means the dir does not claim to belong to another city; an
+// ambiguous dir (mixed cities or an unnamed record) still lists its foreign
+// owners, so the walk can leave its records and marker alone.
+func foreignCityNames(dir, decoded string) []string {
+	names, _, err := stateDirCityNames(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for city := range names {
+		if city != decoded {
+			out = append(out, city)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// fallbackCycle follows a dir's fallback ownership. It returns the owners in
+// the chain when that chain loops back to a dir it already visited, and nil
+// when the chain ends at a city that owns itself or at an absent dir. A cycle
+// has no destination to merge into, so the walk must report the split instead
+// of skipping both dirs silently.
+func fallbackCycle(dir, decoded string) []string {
+	base := filepath.Dir(dir)
+	seen := map[string]bool{}
+	var chain []string
+	for curDir, curName := dir, decoded; ; {
+		if seen[curDir] {
+			return chain
+		}
+		seen[curDir] = true
+		owner := fallbackOwner(curDir, curName)
+		if owner == "" {
+			return nil
+		}
+		chain = append(chain, owner)
+		curDir, curName = filepath.Join(base, safeName(owner)), owner
+	}
+}
+
 // migrateCity runs the step table for one city. It always returns a report
-// entry; only an error reading or writing that city's own marker is returned.
+// entry; an error means that city's own marker could not be read, which the
+// caller records on the entry so the remaining cities still run.
 func migrateCity(ctx context.Context, newClient func(city string) rex.Client, dir string, opts MigrateOptions) (CityMigration, error) {
 	decoded, ok := decodeSafeName(filepath.Base(dir))
 	if !ok {
@@ -279,9 +382,39 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 	}
 	cm.From, cm.To = from, from
 
+	// A dir that is a fallback source for another city's pinned dir must not be
+	// walked as its own city: writing a marker here would make the pinned city's
+	// merge refuse as a two-marker conflict after the operator clears whatever
+	// blocked it. The merge step in the pinned city consumes this source.
+	if fallbackOwner(dir, decoded) != "" {
+		if cycle := fallbackCycle(dir, decoded); len(cycle) > 0 {
+			cm.Manual = append(cm.Manual, fmt.Sprintf(
+				"state dir %s is in a fallback-ownership cycle (%s); split those dirs by hand before migrating %q",
+				dir, strings.Join(cycle, ", "), city))
+		}
+		return cm, nil
+	}
+	// An ambiguous source (mixed cities, or a foreign record plus an unnamed
+	// one) has no single owner to map onto, so report it here and leave its
+	// records and marker untouched. Its destination's merge reports the same
+	// source when that city is walked.
+	if others := foreignCityNames(dir, decoded); len(others) > 0 {
+		cm.Manual = append(cm.Manual, fmt.Sprintf(
+			"state dir %s holds binding records for %s; split it by hand before migrating %q",
+			dir, strings.Join(others, ", "), city))
+		return cm, nil
+	}
+
 	start := from
 	if opts.From > start {
 		start = opts.From
+	}
+	// A fallback source carries no marker, so its records may predate any step.
+	// Replay the whole table instead of trusting this city's marker. From is an
+	// exclusive lower boundary, so From=1 still means "start after step 1".
+	replay := opts.From < migrationSteps[0].Version && hasFallbackSource(dir, city)
+	if replay {
+		start = 0
 	}
 	planned := plannedSteps(start, opts.To)
 	cm.Steps = make([]CityStep, 0, len(planned))
@@ -290,6 +423,19 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 	}
 	if opts.DryRun {
 		return cm, nil
+	}
+
+	// The merge consumes the source before its step returns, so a crash between
+	// that and the version write would leave this city's old marker (2) with no
+	// source left to reveal the pending tag conversion. Lower the marker first:
+	// a retry then plans the tagged-labels step even though the source is gone.
+	if replay && from > migrationSteps[0].Version {
+		checkpoint := migrationSteps[0].Version
+		if err := writeCityVersion(dir, checkpoint); err != nil {
+			cm.Err = fmt.Sprintf("record version %d: %v", checkpoint, err)
+			return cm, nil
+		}
+		cm.To = checkpoint
 	}
 
 	provOpts := make([]Option, 0, len(opts.ProviderOptions)+1)
@@ -305,6 +451,19 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 	for _, step := range planned {
 		res, err := step.Run(ctx, p)
 		if err != nil {
+			// A step that stops still reports the manual work and any store it
+			// already transferred. Keep that in the report while the version
+			// stays put; a Rex-unavailable label step that changed nothing adds
+			// no step.
+			if len(res.Touched) > 0 || len(res.Manual) > 0 {
+				applied = append(applied, CityStep{
+					Version: step.Version,
+					Name:    step.Name,
+					Touched: res.Touched,
+					Manual:  res.Manual,
+				})
+				cm.Manual = append(cm.Manual, res.Manual...)
+			}
 			if errors.Is(err, rex.ErrUnavailable) {
 				cm.Deferred = step.Name
 			} else {
@@ -316,8 +475,27 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			// Manual work leaves the city before this step's marker: the
 			// record the step could not convert stays readable in its old
 			// shape and the step retries, instead of the runner recording a
-			// conversion it did not make and skipping the step for good.
+			// conversion it did not make and skipping the step for good. A
+			// step may still have renamed something before it stopped, so
+			// report what it touched.
 			cm.Blocked = step.Name
+			cm.Manual = append(cm.Manual, res.Manual...)
+			applied = append(applied, CityStep{
+				Version: step.Version,
+				Name:    step.Name,
+				Touched: res.Touched,
+				Manual:  res.Manual,
+			})
+			break
+		}
+		if res.Retry {
+			// The step could not finish, so it stays planned for the next run.
+			applied = append(applied, CityStep{
+				Version: step.Version,
+				Name:    step.Name,
+				Touched: res.Touched,
+				Manual:  res.Manual,
+			})
 			cm.Manual = append(cm.Manual, res.Manual...)
 			break
 		}
@@ -465,26 +643,47 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			continue
 		}
 		if len(names) > 1 {
-			return res, refuse(fmt.Sprintf(
+			err := refuse(fmt.Sprintf(
 				"state dir %s holds records for more than one city; split it by hand before migrating %q", src, p.city))
+			return res, err
 		}
 		if unnamed > 0 {
-			return res, refuse(fmt.Sprintf(
+			err := refuse(fmt.Sprintf(
 				"state dir %s holds %d binding record(s) with no city label; split it by hand before migrating %q", src, unnamed, p.city))
+			return res, err
+		}
+		// A marker this build cannot read says nothing about the source's
+		// generation, so never move its records or discard it: a merge here
+		// would silently erase the very state the operator has to repair. Check
+		// this before the two-marker rule, which assumes both markers readable.
+		if _, err := readCityVersion(src); err != nil {
+			res.Manual = append(res.Manual, fmt.Sprintf(
+				"state dir %s: %v; this source is untouched, though other sources may already have changed the destination, so fix or remove this source's marker by hand, then run the migration again", src, err))
+			// Leave the destination at the version before this step so the merge
+			// is planned again after the marker is repaired.
+			res.Retry = true
+			continue
 		}
 		if canonicalMarked && fileExists(cityVersionPath(src)) {
-			return res, refuse(fmt.Sprintf(
+			err := refuse(fmt.Sprintf(
 				"state dirs %s and %s both carry a version and both name city %q; merge them by hand", src, canonical, p.city))
+			return res, err
 		}
 		res.Touched = append(res.Touched, src)
-		manual, done := mergeStateDir(src, canonical)
+		manual, done, blocked := mergeStateDir(src, canonical)
 		res.Manual = append(res.Manual, manual...)
 		if !done {
-			// Keep the city's version before this step: the binding records
-			// still in src name the destination, and only a retry that can read
-			// them can finish the merge.
-			return res, refuse(fmt.Sprintf(
+			// Keep the city's version before this step. An entry the operator
+			// must move is manual work, not a state-read failure; a store that
+			// failed to transfer is a hard error. Both keep the records in the
+			// source so a retry can finish it.
+			if blocked {
+				res.Retry = true
+				return res, nil
+			}
+			err := refuse(fmt.Sprintf(
 				"state dir %s was not fully merged into %s; its binding records stay in the source so a retry can finish it", src, canonical))
+			return res, err
 		}
 	}
 	return res, nil
@@ -522,11 +721,13 @@ func stateDirCityNames(dir string) (map[string]bool, int, error) {
 // transferred, so a partial move never strands a store in a source that can no
 // longer be attributed to to. done is false when a store could not transfer;
 // the caller must then keep the city's version before this step so a retry
-// reads the retained records and finishes the merge.
-func mergeStateDir(from, to string) (manual []string, done bool) {
+// reads the retained records and finishes the merge. blocked is true when the
+// source holds an entry only a person can move, which is manual work rather
+// than a state-read failure.
+func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 	entries, err := os.ReadDir(from)
 	if err != nil {
-		return []string{fmt.Sprintf("state dir %s: %v", from, err)}, false
+		return []string{fmt.Sprintf("state dir %s: %v", from, err)}, false, false
 	}
 	// An entry the merge does not know is a manual step. Report it before
 	// moving anything: the binding records stay in the source, so a retry can
@@ -538,7 +739,7 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 			continue
 		}
 		if !entry.IsDir() || (name != "activity" && name != "meta") {
-			return []string{fmt.Sprintf("state dir %s holds %q; move or delete it by hand", from, name)}, false
+			return []string{fmt.Sprintf("state dir %s holds %q; move or delete it by hand", from, name)}, false, true
 		}
 	}
 	done = true
@@ -559,13 +760,13 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 		}
 	}
 	if !done {
-		return manual, false
+		return manual, false, false
 	}
 	if bindings {
 		left, moveManual := moveStoreDir(from, to, "bindings")
 		manual = append(manual, moveManual...)
 		if left {
-			return manual, false
+			return manual, false, false
 		}
 	}
 	// Every store transferred: drop the source's marker so the source does not
@@ -574,7 +775,7 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 		manual = append(manual, fmt.Sprintf("state dir %s: remove version marker: %v", from, err))
 	}
 	removeEmptyDir(from)
-	return manual, true
+	return manual, true, false
 }
 
 // moveStoreDir moves every file of from/name into to/name, creating the
@@ -597,8 +798,9 @@ func moveStoreDir(from, to, name string) (left bool, manual []string) {
 	for _, file := range files {
 		s, d := filepath.Join(src, file.Name()), filepath.Join(dst, file.Name())
 		if info, err := os.Lstat(d); err == nil {
-			if info.IsDir() {
-				manual = append(manual, fmt.Sprintf("%s/%s is a directory in %s; move it by hand before the merge", name, file.Name(), to))
+			target, serr := os.Stat(d)
+			if info.IsDir() || serr != nil || target.IsDir() {
+				manual = append(manual, fmt.Sprintf("%s/%s is a directory or unreadable entry in %s; move it by hand before the merge", name, file.Name(), to))
 				left = true
 				continue
 			}
