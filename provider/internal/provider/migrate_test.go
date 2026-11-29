@@ -1936,3 +1936,40 @@ func TestMigrateCitiesMissingBindingsIsAbsent(t *testing.T) {
 		t.Errorf("a missing bindings dir was reported as a failure: %+v", rep)
 	}
 }
+
+// TestMigrateCitiesUnreadableFallbackReportsOwner proves an unreadable canonical
+// dir that a fallback source resolves to is reported under the owner's city,
+// not the source dir's name. Otherwise the operator sees a failure attributed
+// to a city that is not the one whose state could not be read.
+func TestMigrateCitiesUnreadableFallbackReportsOwner(t *testing.T) {
+	base := migrateBase(t)
+	// old-city's record names actual-city, so the walk resolves that owner as
+	// the canonical dir.
+	seedMigrateCity(t, base, "old-city", migrateRecord("actual-city"))
+	ownerDir := filepath.Join(base, safeName("actual-city"))
+	if err := os.MkdirAll(ownerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ownerDir, "bindings"), []byte("not a dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return nil }, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if len(rep.Cities) != 1 {
+		t.Fatalf("cities = %+v, want exactly the one unreadable owner", rep.Cities)
+	}
+	for _, got := range rep.Cities {
+		if got.City != "actual-city" || got.Dir != ownerDir {
+			t.Errorf("unreadable entry = %+v, want actual-city at %s", got, ownerDir)
+		}
+		if got.Err == "" {
+			t.Errorf("unreadable entry carries no read error: %+v", got)
+		}
+	}
+	if !rep.Failed() {
+		t.Errorf("report does not report the unreadable city as failed: %+v", rep)
+	}
+}

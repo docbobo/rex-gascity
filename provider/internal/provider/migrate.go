@@ -244,8 +244,10 @@ func cityStateDirs(base string) ([]string, []CityMigration, error) {
 		}
 		dir := filepath.Join(base, name)
 		canonical := dir
+		reportCity := city
 		if owner := fallbackOwner(dir, city); owner != "" {
 			canonical = filepath.Join(base, safeName(owner))
+			reportCity = owner
 		}
 		if seen[canonical] {
 			continue
@@ -270,8 +272,9 @@ func cityStateDirs(base string) ([]string, []CityMigration, error) {
 				}
 			}
 			if readErr != nil {
+				seen[canonical] = true
 				unreadable = append(unreadable, CityMigration{
-					City: city,
+					City: reportCity,
 					Dir:  canonical,
 					Err:  readErr.Error(),
 				})
