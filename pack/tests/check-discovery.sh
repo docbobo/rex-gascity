@@ -25,7 +25,9 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/check-discovery.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 pack=$work/pack
-mkdir -p "$pack/commands/hello-world" "$pack/commands/status-update" "$pack/commands/repo/sync"
+mkdir -p "$pack/commands/hello-world" "$pack/commands/status-update" \
+	"$pack/commands/repo/sync" "$pack/commands/noted" "$pack/commands/quoted" \
+	"$pack/commands/dangling"
 
 printf '#!/bin/sh\n' >"$pack/commands/hello-world/run.sh"
 printf 'description = "Print a greeting."\n' >"$pack/commands/hello-world/command.toml"
@@ -37,6 +39,23 @@ printf 'description = "Update status."\n' >"$pack/commands/status-update/command
 printf '#!/bin/sh\n' >"$pack/commands/repo/sync/run.sh"
 printf 'title = "Sync"\n' >"$pack/commands/repo/sync/ui.toml"
 
+# An inline comment is not part of the value, and a ui.toml description wins
+# over the one in command.toml.
+printf '#!/bin/sh\n' >"$pack/commands/noted/run.sh"
+printf 'description = "From command.toml"\n' >"$pack/commands/noted/command.toml"
+printf 'title = "Noted #1" # the comment stays out\nicon = "gear"\ndescription = "From ui.toml"\n' \
+	>"$pack/commands/noted/ui.toml"
+
+# An escaped quotation mark is part of the value, not its end.
+printf '#!/bin/sh\n' >"$pack/commands/quoted/run.sh"
+printf 'title = "Say \\"hi\\""\n' >"$pack/commands/quoted/ui.toml"
+
+# A title that is there but is not a plain TOML string takes no directory
+# fallback: the file stated a title, so the directory name is not one.
+printf '#!/bin/sh\n' >"$pack/commands/dangling/run.sh"
+printf 'description = "From command.toml"\n' >"$pack/commands/dangling/command.toml"
+printf 'title = """Multi line"""\n' >"$pack/commands/dangling/ui.toml"
+
 got=$(GC_PACK_DIR="$pack" sh "$run")
 
 python3 - "$got" <<'PY' || fail "discovery output did not match the expected shape"
@@ -44,7 +63,9 @@ import json, sys
 data = json.loads(sys.argv[1])
 assert data["ok"] is True, data
 by_id = {c["id"]: c for c in data["commands"]}
-assert set(by_id) == {"hello-world", "repo-sync"}, by_id
+assert set(by_id) == {
+    "hello-world", "repo-sync", "noted", "quoted", "dangling"
+}, by_id
 
 hello = by_id["hello-world"]
 assert hello["title"] == "Hello World", hello
@@ -56,6 +77,38 @@ sync = by_id["repo-sync"]
 assert sync["title"] == "Sync", sync
 assert sync["words"] == ["repo", "sync"], sync
 assert sync["icon"] == "terminal", sync
+assert sync["description"] == "", sync
+
+noted = by_id["noted"]
+assert noted["title"] == "Noted #1", noted
+assert noted["icon"] == "gear", noted
+assert noted["description"] == "From ui.toml", noted
+
+quoted = by_id["quoted"]
+assert quoted["title"] == 'Say "hi"', quoted
+assert quoted["icon"] == "terminal", quoted
+
+# Present but unparsable: no directory-derived title, but command.toml still
+# carries the description.
+dangling = by_id["dangling"]
+assert dangling["title"] == "", dangling
+assert dangling["description"] == "From command.toml", dangling
+PY
+
+# A pack directory with spaces keeps every path whole.
+spaced="$work/pack with spaces"
+mkdir -p "$spaced/commands/repo/sync"
+printf '#!/bin/sh\n' >"$spaced/commands/repo/sync/run.sh"
+printf 'title = "Sync"\n' >"$spaced/commands/repo/sync/ui.toml"
+
+got=$(GC_PACK_DIR="$spaced" sh "$run")
+
+python3 - "$got" <<'PY' || fail "a pack directory with spaces lost a path"
+import json, sys
+data = json.loads(sys.argv[1])
+by_id = {c["id"]: c for c in data["commands"]}
+assert set(by_id) == {"repo-sync"}, by_id
+assert by_id["repo-sync"]["words"] == ["repo", "sync"], by_id["repo-sync"]
 PY
 
 # The pack's own commands. hello-world is the reference entry: a directory

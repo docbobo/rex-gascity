@@ -9,7 +9,7 @@
 ---Sources:
 ---  - https://www.superlogical.com/rex/docs/reference/lua
 ---  - https://www.superlogical.com/rex/docs/reference/events
----  - https://www.superlogical.com/rex/docs/build/custom-ui
+---  - https://www.superlogical.com/rex/docs/customize/custom-ui
 ---@meta
 
 --#region Types
@@ -97,6 +97,11 @@
 ---@field timed_out boolean
 ---@field ok boolean `code == 0` and not timed out.
 
+---Options for `rex.exec.start`.
+---@class RexExecStartParams: RexExecParams
+---@field stdin? string|true Text written to standard input, or `true` to leave
+---it open for `RexExecHandle:write`.
+
 ---Handle returned by `rex.exec.start`.
 ---@class RexExecHandle
 ---@field pid integer
@@ -112,8 +117,10 @@
 ---@field active fun(self: RexTimer): boolean
 
 ---A server declared with `rex.host`, or reached with `rex.server`.
+---`call` is invoked as `srv.call(method, args)`; the server is the receiver,
+---so it takes no `self` parameter of its own.
 ---@class RexServer
----@field call fun(self: RexServer, method: string, args?: table): any, string?
+---@field call fun(method: string, args?: table): any, string?
 ---@field session table
 ---@field block table
 
@@ -168,6 +175,10 @@
 ---@field placeholder? string
 ---@field confirm? string
 ---@field multiple? boolean
+
+---Options for `rex.ui.pick` when it ticks many items.
+---@class RexUIPickOptionsMultiple: RexUIPickOptions
+---@field multiple true
 
 ---Why a `rex.ui` prompt returned no value.
 ---@alias RexUIReason
@@ -478,7 +489,7 @@ function rex.exec(argv, opts) end
 
 ---Start a command and return a handle without waiting.
 ---@param argv string[]
----@param opts? RexExecParams
+---@param opts? RexExecStartParams
 ---@return RexExecHandle? handle, string? err
 ---@diagnostic disable-next-line: inject-field
 function rex.exec.start(argv, opts) end
@@ -514,8 +525,11 @@ rex.ui = {}
 function rex.ui.input(opts) end
 
 ---Show a list of items to pick from in the command palette.
+---With `multiple = true` it returns the ticked ids in item order, an empty
+---list when none is ticked, and the reason is still the second value.
 ---@param opts RexUIPickOptions
 ---@return string? picked, RexUIReason? why
+---@overload fun(opts: RexUIPickOptionsMultiple): string[]? picked, RexUIReason? why
 function rex.ui.pick(opts) end
 
 --#endregion

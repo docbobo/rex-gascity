@@ -49,6 +49,16 @@ jobs:
       - name: Put gc on PATH
         run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
+      # pack/tests/check-ui-probe.sh drives ui/init.lua's pure functions with a
+      # real Lua, the language (and version) Rex embeds. Lua is not a pack
+      # dependency, so the check reports that it could not verify and passes
+      # when no interpreter is on PATH. This job installs one, so a broken
+      # encoder or decoder fails here.
+      - name: Install Lua
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends lua5.1
+
       - name: Run pack checks
         run: bash pack/tests/verify.sh
 

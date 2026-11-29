@@ -10,4 +10,7 @@ The output is one JSON record on stdout:
 
 A command appears here when its directory under `commands/` has both a `run.sh`
 and a `ui.toml`. The `ui.toml` opts the command into the menu and can set
-`title` and `icon`; everything else comes from `command.toml`.
+`title`, `description` and `icon`. A missing title falls back to the directory
+name; a missing description falls back to the `description` in `command.toml`.
+A field that is present but is not a plain TOML string is not replaced by a
+fallback.

@@ -49,11 +49,14 @@ if [ -n "${GC_FAKE_EXIT:-}" ]; then
   exit "$GC_FAKE_EXIT"
 fi
 
+# A stalled poll: the dashboard must give up at the reply deadline.
+
 case $sub in
   send)
     printf '%s\n' '{"schema_version":"1","ok":true,"command":"mail.send","action":"send","id":"msg-1","message":{"id":"msg-1","from":"human","to":"mayor","subject":"Status update requested","thread_id":"msg-1"},"count":1,"notified":true}'
     ;;
   thread)
+    [ -n "${GC_FAKE_SLEEP:-}" ] && sleep "$GC_FAKE_SLEEP"
     n=0
     [ -f "$GC_FAKE_LOG.polls" ] && n=$(cat "$GC_FAKE_LOG.polls")
     n=$((n + 1))
@@ -183,6 +186,19 @@ for line in open(sys.argv[1], encoding="utf-8").read().splitlines():
 PY
 code_is 0 "narrow terminal fits"
 
+# A long word that starts the line right after a wrap is still split at the
+# width, instead of overflowing the new line.
+python3 - "$script" <<'PY' || fail "a long word after a wrap was not split"
+import importlib.util, sys
+
+spec = importlib.util.spec_from_file_location("dashboard", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+
+out = mod.wrap_text("a " + "x" * 20, 10, 0, 0)
+assert out == ["a", "x" * 10, "x" * 10], out
+PY
+
 # --no-color drops the ANSI.
 run --no-color --timeout 10 --poll 0.05
 code_is 0 "--no-color"
@@ -255,12 +271,26 @@ lacks "$work/out" "Messaging" "spinner keeps stdout clean"
 THREAD_REPLY_AFTER=3 run --spinner on --no-color --timeout 10 --poll 0.2
 code_is 0 "spinner --no-color"
 has "$work/err" "Messaging mayor" "spinner --no-color text"
-if LC_ALL=C grep -q "$(printf '\033')[0-9;]*m" "$work/err"; then fail "spinner --no-color: stderr has a color"; fi
+# The bracket is literal: without it `[0-9;]*m` is a character class, and
+# `ESC` followed by `[` never matches it.
+if LC_ALL=C grep -q "$(printf '\033')\[[0-9;]*m" "$work/err"; then
+  fail "spinner --no-color: stderr has a color"
+fi
 
 # --spinner off stays silent even when asked to wait.
 THREAD_REPLY_AFTER=3 run --spinner off --timeout 10 --poll 0.05
 code_is 0 "spinner off"
 lacks "$work/err" "Waiting" "spinner off is silent"
+
+# A stalled poll cannot outlive the reply deadline: the call gets only the
+# time that is left, and its timeout is a failure, not a longer wait.
+start=$(date +%s)
+GC_FAKE_SLEEP=30 run --timeout 0.5 --poll 0.05
+code_is 1 "stalled poll"
+has "$work/err" "timed out" "stalled poll"
+if [ $(( $(date +%s) - start )) -ge 5 ]; then
+  fail "stalled poll: the deadline passed before the call gave up"
+fi
 
 # No reply before the deadline is exit 1, and the request was still sent.
 THREAD_REPLY_AFTER=999 run --timeout 0.3 --poll 0.05
@@ -314,15 +344,18 @@ run --timeout 10 --poll 0.05
 code_is 0 "read step"
 has "$log.argv" "mail read msg-2" "read step"
 
-# No gc anywhere: 127. A minimal PATH still holds python3 and dirname (the
-# wrapper needs both) but no gc.
+# No gc anywhere: 127. The wrapper needs python3 and dirname, and nothing
+# else. Resolve sh before the PATH narrows to the isolated directory, so a
+# system gc on /usr/bin or /bin cannot satisfy the lookup.
 nogc=$work/nogc
 mkdir -p "$nogc"
 for tool in python3 dirname; do
   ln -s "$(command -v $tool)" "$nogc/$tool"
 done
+shbin=$(command -v sh)
+unset GC_BIN GC_PACK_DIR
 code=0
-PATH="$nogc:/usr/bin:/bin" GC_BIN= GC_PACK_DIR= sh "$cmd" --timeout 1 > "$work/out" 2> "$work/err" || code=$?
+PATH="$nogc" "$shbin" "$cmd" --timeout 1 > "$work/out" 2> "$work/err" || code=$?
 code_is 127 "no gc"
 has "$work/err" "gc is not on PATH" "no gc"
 
@@ -411,6 +444,10 @@ try:
 finally:
     open(out, "wb").write(buffer)
     os.close(fd)
+# The refresh the view left in flight is reported as cancelled: without it
+# Rex keeps the tab marked `working` for a window that is gone.
+if b"state=idle" not in buffer:
+    sys.exit("pty: the view left without reporting its cancelled refresh")
 if not (saw_wide and asked and saw_waiting and saw_narrow):
     sys.exit("pty: the view did not draw, take r, wait, and redraw")
 PY

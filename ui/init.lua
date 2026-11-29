@@ -45,10 +45,9 @@ local END_MARK = "<<gascity-end"
 local POLL_TURNS = 50 -- a turn is 50 ms, so two and a half seconds at most
 local POLL_NAP = "0.05"
 
--- A newline and a carriage return, without putting an escape in the Lua source
--- that a reader of this file could mistake for layout.
+-- A newline, without putting an escape in the Lua source that a reader of
+-- this file could mistake for layout.
 local NL = string.char(10)
-local CR = string.char(13)
 
 ---The marked output a probe block printed.
 ---@class GascityProbeAnswer
@@ -77,30 +76,42 @@ local function sh_quote(value)
 	return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
 end
 
--- marked_script is the sh a probe block runs: `prelude`, then `body` printed
--- between the two markers. The end marker carries the body's exit status, so
--- a failure is not read as empty output. The block then waits to be closed:
--- Rex keeps a block that still has a program in it, so the answer is there to
--- read.
----@param prelude string[]
+-- marked_script is the sh a probe block runs: `body`, printed between the two
+-- markers as base64. Encoding keeps the block's own newlines: a terminal wraps
+-- a long line, so raw output would come back with newlines a reader cannot
+-- tell from real ones, merging two JSONL records into one. The body runs in a
+-- subshell, so an `exit` inside it (a missing command, say) still reaches the
+-- markers, and the end marker carries its status. The block then waits to be
+-- closed: Rex keeps a block that still has a program in it, so the answer is
+-- there to read.
 ---@param body string[]
 ---@return string
-local function marked_script(prelude, body)
-	local lines = {}
-	for _, line in ipairs(prelude) do
-		lines[#lines + 1] = line
-	end
-	lines[#lines + 1] = "echo '" .. BEGIN_MARK .. "'"
+local function marked_script(body)
+	local lines = {
+		"if ! command -v base64 >/dev/null 2>&1; then",
+		'echo "base64 is not on this machine" >&2',
+		"exit 127",
+		"fi",
+		'tmp=$(mktemp "${TMPDIR:-/tmp}/gascity-probe.XXXXXX") || exit 1',
+		"echo '" .. BEGIN_MARK .. "'",
+		"(",
+	}
 	for _, line in ipairs(body) do
 		lines[#lines + 1] = line
 	end
+	lines[#lines + 1] = ') > "$tmp"'
 	lines[#lines + 1] = "status=$?"
+	lines[#lines + 1] = "base64 < \"$tmp\" | tr -d '\\n'"
+	lines[#lines + 1] = "printf '\\n'"
+	lines[#lines + 1] = 'rm -f "$tmp"'
 	lines[#lines + 1] = 'echo "' .. END_MARK .. ' $status>>"'
 	lines[#lines + 1] = "sleep 30"
 	return table.concat(lines, NL)
 end
 
--- gc_script finds gc and runs it with the already-quoted `words`.
+-- gc_script finds gc and runs it with the already-quoted `words`. The lookup
+-- is part of the body, so a machine without gc reports 127 through the end
+-- marker instead of exiting the block before it prints one.
 ---@param words string[]
 ---@return string
 local function gc_script(words)
@@ -119,7 +130,8 @@ local function gc_script(words)
 		'echo "gc is not on this machine" >&2',
 		"exit 127",
 		"fi",
-	}, { '"$gc" ' .. table.concat(words, " ") })
+		'"$gc" ' .. table.concat(words, " "),
+	})
 end
 
 -- gc_pane_script finds gc and runs it with the already-quoted `words`, leaving
@@ -146,9 +158,44 @@ local function gc_pane_script(words)
 	}, NL)
 end
 
--- read_answer pulls the marked output out of a rendered screen. A terminal
--- wraps long lines, so a newline inside the JSON is a wrap: drop them all and
--- the JSON is one line again. Returns nil while the end marker is missing.
+-- The base64 alphabet, for decoding a probe block's answer.
+local B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+local B64_VALUE = {}
+for i = 1, #B64_ALPHABET do
+	B64_VALUE[B64_ALPHABET:sub(i, i)] = i - 1
+end
+
+-- b64_decode restores the bytes a probe block printed as base64.
+---@param text string
+---@return string? decoded, string? err
+local function b64_decode(text)
+	local out = {}
+	local bits, nbits = 0, 0
+	for i = 1, #text do
+		local ch = text:sub(i, i)
+		if ch == "=" then
+			break
+		end
+		local value = B64_VALUE[ch]
+		if value == nil then
+			return nil, "the machine's answer is not base64"
+		end
+		bits = bits * 64 + value
+		nbits = nbits + 6
+		if nbits >= 8 then
+			nbits = nbits - 8
+			out[#out + 1] = string.char(math.floor(bits / 2 ^ nbits) % 256)
+			bits = bits % 2 ^ nbits
+		end
+	end
+	return table.concat(out)
+end
+
+-- read_answer pulls the marked output out of a rendered screen. The block
+-- prints its output as base64, so a wrapped line is whitespace to drop rather
+-- than a newline lost from the record: decoding restores the output exactly,
+-- with its JSONL records still separate. Returns nil while the end marker is
+-- missing.
 ---@param screen string
 ---@return GascityProbeAnswer? answer, string? err
 local function read_answer(screen)
@@ -160,11 +207,15 @@ local function read_answer(screen)
 	if last == nil then
 		return nil
 	end
-	local output = screen:sub(first + #BEGIN_MARK, last - 1)
-	output = output:gsub(CR, ""):gsub(NL, ""):gsub("^%s+", ""):gsub("%s+$", "")
 	local status = screen:sub(last + #END_MARK):match("^%s*(%-?%d+)>>")
 	if status == nil then
 		return nil, "the machine's answer ended without a readable exit status"
+	end
+	local encoded = screen:sub(first + #BEGIN_MARK, last - 1)
+	encoded = encoded:gsub("[^%w%+/=]", "")
+	local output, err = b64_decode(encoded)
+	if output == nil then
+		return nil, err
 	end
 	return { output = output, status = tonumber(status) }
 end
@@ -272,7 +323,7 @@ end
 ---@param body string[]
 ---@return string? output, string? err
 local function on_session(ctx, body)
-	return run_marked(ctx, marked_script({}, body))
+	return run_marked(ctx, marked_script(body))
 end
 
 -- gc runs `gc [--city <args.city>] <args...>` on the session's machine and
@@ -353,20 +404,23 @@ local function bindings_lines(session_id)
 	return {
 		"base=${GC_EXEC_STATE_DIR:-${GC_REX_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/rex-gascity}}",
 		"s=" .. sh_quote(session_id),
+		"found=",
 		'for f in "$base"/*/bindings/*.json; do',
 		'[ -f "$f" ] || continue',
 		"grep -Eq '\"rex_session_id\"[[:space:]]*:[[:space:]]*\"'\"$s\"'\"' \"$f\" || continue",
 		"grep -Eq '\"gc_name\"[[:space:]]*:[[:space:]]*\"mayor\"' \"$f\" || continue",
-		'cat "$f"',
+		'found=$f',
 		"break",
 		"done",
+		'if [ -n "$found" ]; then cat "$found"; fi',
 	}
 end
 
 -- parse_binding decodes the sidecar a probe block printed. The block prints
--- one pretty-printed object; read_answer has already joined its lines, so it
--- decodes as one record. Returns nil when the block printed nothing (a
--- session with no city).
+-- one pretty-printed object, so it decodes as one record; its newlines reach
+-- here because read_answer decodes what the block printed rather than joining
+-- the screen's lines. Returns nil when the block printed nothing (a session
+-- with no city).
 ---@param text string
 ---@return GascityBinding? binding
 local function parse_binding(text)
@@ -552,13 +606,15 @@ local function select_window(srv, session_id, window_id)
 	for _, client in ipairs(listing.clients or {}) do
 		local info = client.info or {}
 		if info.kind == "app" and client_views_session(client, session_id) then
-			local ok, perr = pcall(srv.call, "client.perform", {
+			local ok, result, perr = pcall(srv.call, "client.perform", {
 				client_id = client.client_id,
 				action = "session.select",
 				session_id = session_id,
 				args = { session_id = session_id, window_id = window_id },
 			})
 			if not ok then
+				rex.log("warn", "gascity: select window: " .. tostring(result))
+			elseif result == nil then
 				rex.log("warn", "gascity: select window: " .. tostring(perr))
 			end
 		end

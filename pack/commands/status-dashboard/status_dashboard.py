@@ -194,7 +194,7 @@ class Gc:
         self.binary = binary
         self.city = city
 
-    def run(self, *args: str, check: bool = True) -> dict:
+    def run(self, *args: str, check: bool = True, timeout: float | None = None) -> dict:
         argv = [self.binary]
         if self.city:
             argv += ["--city", self.city]
@@ -207,7 +207,12 @@ class Gc:
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                timeout=timeout,
             )
+        except subprocess.TimeoutExpired as exc:
+            # A call still running at the reply deadline would otherwise keep
+            # polling past it.
+            raise Fail(f"gc {' '.join(args)} timed out after {timeout:g} seconds") from exc
         except OSError as exc:
             raise Fail(f"cannot run gc: {exc}") from exc
         if proc.returncode != 0:
@@ -243,28 +248,34 @@ def from_matches(identity: str, recipient: str) -> bool:
     return identity.rsplit("/", 1)[-1] == recipient.rsplit("/", 1)[-1]
 
 
-def thread_messages(gc: Gc, sent_id: str) -> list[dict]:
-    result = gc.run("mail", "thread", sent_id, "--json", check=False)
+def thread_messages(gc: Gc, sent_id: str, timeout: float | None = None) -> list[dict]:
+    result = gc.run("mail", "thread", sent_id, "--json", check=False, timeout=timeout)
     messages = result.get("messages")
     return messages if isinstance(messages, list) else []
 
 
-def inbox_messages(gc: Gc) -> list[dict]:
-    result = gc.run("mail", "inbox", "--json", check=False)
+def inbox_messages(gc: Gc, timeout: float | None = None) -> list[dict]:
+    result = gc.run("mail", "inbox", "--json", check=False, timeout=timeout)
     messages = result.get("messages")
     return messages if isinstance(messages, list) else []
 
 
-def find_reply(gc: Gc, sent_id: str, recipient: str, token: str) -> dict | None:
+def find_reply(
+    gc: Gc,
+    sent_id: str,
+    recipient: str,
+    token: str,
+    timeout: float | None = None,
+) -> dict | None:
     # The documented path: the recipient replies to the request, so the reply
     # shares its thread.
-    for message in thread_messages(gc, sent_id):
+    for message in thread_messages(gc, sent_id, timeout):
         if message.get("id") == sent_id:
             continue
         if from_matches(str(message.get("from", "")), recipient):
             return message
     # The tolerant path: a fresh mail whose subject kept the request token.
-    for message in inbox_messages(gc):
+    for message in inbox_messages(gc, timeout):
         if message.get("id") == sent_id:
             continue
         if not from_matches(str(message.get("from", "")), recipient):
@@ -384,14 +395,17 @@ def wait_for_reply(
     next_poll = time.monotonic()
     while True:
         now = time.monotonic()
+        if deadline is not None and now >= deadline:
+            raise Fail(f"no reply from {recipient} within {timeout:g} seconds")
         if now >= next_poll:
-            message = find_reply(gc, sent_id, recipient, token)
+            # A stalled poll gets only the reply time that is left, so it
+            # cannot hold the deadline open.
+            remaining = None if deadline is None else deadline - time.monotonic()
+            message = find_reply(gc, sent_id, recipient, token, remaining)
             if message is not None:
                 return message
             next_poll = time.monotonic() + poll
             now = time.monotonic()
-        if deadline is not None and now >= deadline:
-            raise Fail(f"no reply from {recipient} within {timeout:g} seconds")
         naptime = next_poll - time.monotonic()
         if deadline is not None:
             naptime = min(naptime, deadline - time.monotonic())
@@ -580,8 +594,18 @@ def wrap_text(text: str, width: int, first: int, cont: int) -> list[str]:
     current = ""
     used = 0
     for atom, lead in atoms(text):
-        limit = max(1, width - (first if not out else cont))
-        while not current and atom_width(atom) > limit and not TOKEN_RE.search(atom):
+        while True:
+            limit = max(1, width - (first if not out else cont))
+            if current and lead and used + 1 + atom_width(atom) > limit:
+                # The line is full: flush it, then treat `atom` as the start of
+                # the next one, so a long word after the wrap is still split.
+                out.append(current)
+                current = ""
+                used = 0
+                lead = False
+                continue
+            if current or TOKEN_RE.search(atom) or atom_width(atom) <= limit:
+                break
             # A single long word: break it at the character that fits.
             cut = ""
             cutw = 0
@@ -592,17 +616,11 @@ def wrap_text(text: str, width: int, first: int, cont: int) -> list[str]:
                 cutw += char_width(ch)
             out.append(cut)
             atom = atom[len(cut) :]
-            limit = max(1, width - cont)
             if not atom:
                 break
         if not atom:
             continue
         size = atom_width(atom)
-        if current and lead and used + 1 + size > limit:
-            out.append(current)
-            current = atom
-            used = size
-            continue
         sep = 1 if (lead and current) else 0
         current += (" " if sep else "") + atom
         used += sep + size
@@ -718,7 +736,7 @@ def view(
     results: queue.Queue[tuple[str, str]] = queue.Queue()
     lock = threading.Lock()
     phase = {"label": "", "since": 0.0, "limit": None}
-    state = {"waiting": False, "error": ""}
+    state = {"waiting": False, "error": "", "closed": False}
     frame = 0
 
     def on_resize(signum, frame) -> None:
@@ -763,11 +781,15 @@ def view(
         sys.stdout.flush()
 
     def mark_waiting() -> None:
-        report_status(stream, "working", f"Waiting for {args.to}'s status update")
+        # The view may already be gone: a report after cleanup would leave Rex
+        # showing `working` for a window that no longer exists.
         with lock:
+            if state["closed"]:
+                return
             phase["label"] = f"Waiting for a reply from {args.to}..."
             phase["since"] = time.monotonic()
             phase["limit"] = args.timeout if args.timeout > 0 else None
+        report_status(stream, "working", f"Waiting for {args.to}'s status update")
 
     def worker() -> None:
         try:
@@ -830,7 +852,14 @@ def view(
         # Ctrl-C closes the view, same as q; the finally block restores the tty.
         return
     finally:
-        if state["waiting"] or state["error"]:
+        with lock:
+            state["closed"] = True
+            waiting = state["waiting"]
+        # A refresh the window leaves still in flight is cancelled: without a
+        # report, Rex keeps the tab marked `working` after the view is gone.
+        if waiting:
+            report_status(stream, "idle", "Status update cancelled")
+        if waiting or state["error"]:
             sys.stdout.write("\r" + f"{ESC}[K")
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         signal.signal(signal.SIGWINCH, previous)

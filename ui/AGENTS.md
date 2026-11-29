@@ -30,15 +30,23 @@ the pure functions — output parsing (`parse_binding`, `parse_rigs`,
 builders (`sh_quote`, `gc_script`, `gc_pane_script`), and the entry builders
 (`rig_state`, `rig_item`, `control_center`). Drive the UI by hand instead.
 
-`ui/` has no test harness yet, and the code is Lua. Until one exists, verify
-a change with:
+The harness is `pack/tests/check-ui-probe.sh`, and `pack/tests/verify.sh` (and
+so CI) runs it. It stubs the `rex` table, loads `ui/init.lua`, and calls the
+pure functions above: the shell half it writes runs through real `sh`, and the
+screen that produces is read back by `read_answer`. It exits 0 with a notice
+when no Lua interpreter is on PATH, since Lua is not a pack dependency; the
+`pack-verify` CI job installs one so the check runs there.
+
+A change that the harness does not cover — a picker item, an action's wiring —
+still wants a by-hand check:
 
 - `rex config check ui/init.lua` — zero errors and the expected `actions`
   count.
 - LuaLS `--checklevel=Hint` — no problems found.
 
-A Lua test runner is separate, planned work. Do not make it a prerequisite
-for a change, and do not pull a Rex server or a live UI into a unit test.
+A Lua test runner for the rest of the UI is separate, planned work. Do not
+make it a prerequisite for a change, and do not pull a Rex server or a live UI
+into a unit test.
 
 ## Location and reload
 
