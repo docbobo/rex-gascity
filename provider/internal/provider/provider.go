@@ -22,22 +22,23 @@ import (
 )
 
 // ErrSessionNotFound reports that an input op found no live agent for the
-// named session: the pane is gone, or its program has exited. The RPP
-// dispatcher maps it to a failed op with a clear message.
+// named session: the pane is gone, or its program has exited. Callers classify
+// with errors.Is; the RPP wire result lives in cmd/gc-runtime-rex/opwire.go.
 var ErrSessionNotFound = errors.New("session not found")
 
 // ErrAlreadyRunning reports that StartNew found a live pane for the session.
-// The RPP dispatcher maps it to gc's "already running" start collision.
+// Callers classify with errors.Is; the RPP wire result lives in
+// cmd/gc-runtime-rex/opwire.go.
 var ErrAlreadyRunning = errors.New("provider: already running")
 
 // ErrFreshCollision reports that a start with fresh_only found a name any
-// record holds (live or dead) and refused to recycle it. The RPP dispatcher
-// maps it to herdr-core's FRESH_COLLISION exit 73.
+// record holds (live or dead) and refused to recycle it. Callers classify with
+// errors.Is; the RPP wire result lives in cmd/gc-runtime-rex/opwire.go.
 var ErrFreshCollision = errors.New("provider: session already exists (fresh_only)")
 
 // ErrNoScreen reports that peek found no screen to read: the session has no
-// record, its pane vanished, or Rex is unreachable. The RPP dispatcher maps it
-// to herdr-core's exit 66 (`no screen for '<name>'`).
+// record, its pane vanished, or Rex is unreachable. Callers classify with
+// errors.Is; the RPP wire result lives in cmd/gc-runtime-rex/opwire.go.
 var ErrNoScreen = errors.New("provider: no screen")
 
 // warnf writes one start warning. Warnings never fail a start; gc drops a
@@ -49,11 +50,11 @@ func (p *Provider) warnf(format string, args ...any) {
 	fmt.Fprintf(p.warn, "start: "+format+"\n", args...)
 }
 
-// InputOutcomeError carries an RPP typed input outcome (herdr-core's exit 80)
-// for an input op. Outcome is the wire word, one of "gone", "not_sent",
-// "unavailable", "busy", "pending_interaction" or "rejected"; Detail is the
-// human-readable reason. The wrapped Err keeps classification available to
-// callers.
+// InputOutcomeError carries an RPP typed input outcome for an input op.
+// Outcome is the wire word, one of "gone", "not_sent", "unavailable",
+// "busy", "pending_interaction" or "rejected"; Detail is the human-readable
+// reason. The wrapped Err keeps classification available to callers, and the
+// wire result lives in cmd/gc-runtime-rex/opwire.go.
 type InputOutcomeError struct {
 	Outcome string
 	Detail  string
@@ -137,10 +138,11 @@ type Config struct {
 	OverlayDir string
 	// CopyFiles stages individual files (or trees) into WorkDir before pre_start.
 	CopyFiles []CopyFile
-	// FreshOnly refuses a name any record already holds, with RPP exit 73
-	// (herdr-core FRESH_COLLISION), instead of recycling a dead record. It is
-	// enforced by StartNew, the op gc's start maps to; Start does not consult it
-	// because a plain start is allowed to adopt a live pane.
+	// FreshOnly refuses a name any record already holds (herdr-core
+	// FRESH_COLLISION) instead of recycling a dead record. It is enforced by
+	// StartNew, the op gc's start maps to; Start does not consult it because a
+	// plain start is allowed to adopt a live pane. The wire exit code lives in
+	// cmd/gc-runtime-rex/opwire.go.
 	FreshOnly bool
 	// ReadyPromptPrefix, when set, is the pane prompt prefix that marks the agent
 	// ready for its first turn. It gates the startup-nudge readiness wait and

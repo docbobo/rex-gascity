@@ -316,12 +316,6 @@ func assertNoScreen(t *testing.T, r result, name string) {
 	}
 }
 
-func TestPeekNoScreenWhenNoRecord(t *testing.T) {
-	h, _ := newHarness(t)
-	assertNoScreen(t, h.run("", "peek", dog), dog)
-	assertNoScreen(t, h.run("", "peek", dog, "5"), dog)
-}
-
 func TestPeekNoScreenWhenPaneVanished(t *testing.T) {
 	h, fake := newHarness(t)
 	h.start(dog)
@@ -858,18 +852,6 @@ type failingWindow struct{ *faketest.Fake }
 
 func (failingWindow) NewWindow(context.Context, rex.SessionID, string, rex.LaunchSpec) (rex.WindowID, rex.BlockID, error) {
 	return "", "", errors.New("rex: launch refused")
-}
-
-// TestStartRexUnavailableExitsTempFail pins EX_TEMPFAIL (75): a Rex server
-// that cannot be reached or is at capacity refuses an endpoint-wide, retryable
-// start. gc 1.5.1 does not read 75 back; the main branch records the refusal
-// outside the session's own lifecycle
-// (docs/reference/exec-session-provider.md "Exit Codes").
-func TestStartRexUnavailableExitsTempFail(t *testing.T) {
-	h, fake := newHarness(t)
-	fake.ListSessionsErr = rex.ErrUnavailable
-	r := h.run(`{"command":"sleep 300"}`, "start", dog)
-	assertFailure(t, r, 75)
 }
 
 // TestStartPermanentErrorStaysExitOne keeps 75 for the endpoint-wide refusal

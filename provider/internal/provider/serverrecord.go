@@ -17,8 +17,8 @@ import (
 const serverRecordFile = "rex-server.json"
 
 // ErrNoServerRecord is returned by ServerStop when the city state dir carries
-// no ownership record. The dispatcher maps it to exit 2, the unknown-op
-// answer the provider gave before server-stop was registered.
+// no ownership record. Callers classify with errors.Is; the RPP wire result
+// lives in cmd/gc-runtime-rex/opwire.go.
 var ErrNoServerRecord = errors.New("provider: no Rex server ownership record")
 
 // serverRecord is the marker's JSON shape: the state dir the recorded server
