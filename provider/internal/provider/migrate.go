@@ -320,6 +320,48 @@ func hasFallbackSource(dir, city string) bool {
 	return false
 }
 
+// foreignCityNames returns the other cities a state dir's records name. An
+// empty result means the dir does not claim to belong to another city; an
+// ambiguous dir (mixed cities or an unnamed record) still lists its foreign
+// owners, so the walk can leave its records and marker alone.
+func foreignCityNames(dir, decoded string) []string {
+	names, _, err := stateDirCityNames(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for city := range names {
+		if city != decoded {
+			out = append(out, city)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// fallbackCycle follows a dir's fallback ownership. It returns the owners in
+// the chain when that chain loops back to a dir it already visited, and nil
+// when the chain ends at a city that owns itself or at an absent dir. A cycle
+// has no destination to merge into, so the walk must report the split instead
+// of skipping both dirs silently.
+func fallbackCycle(dir, decoded string) []string {
+	base := filepath.Dir(dir)
+	seen := map[string]bool{}
+	var chain []string
+	for curDir, curName := dir, decoded; ; {
+		if seen[curDir] {
+			return chain
+		}
+		seen[curDir] = true
+		owner := fallbackOwner(curDir, curName)
+		if owner == "" {
+			return nil
+		}
+		chain = append(chain, owner)
+		curDir, curName = filepath.Join(base, safeName(owner)), owner
+	}
+}
+
 // migrateCity runs the step table for one city. It always returns a report
 // entry; an error means that city's own marker could not be read, which the
 // caller records on the entry so the remaining cities still run.
@@ -341,6 +383,21 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 	// merge refuse as a two-marker conflict after the operator clears whatever
 	// blocked it. The merge step in the pinned city consumes this source.
 	if fallbackOwner(dir, decoded) != "" {
+		if cycle := fallbackCycle(dir, decoded); len(cycle) > 0 {
+			cm.Manual = append(cm.Manual, fmt.Sprintf(
+				"state dir %s is in a fallback-ownership cycle (%s); split those dirs by hand before migrating %q",
+				dir, strings.Join(cycle, ", "), city))
+		}
+		return cm, nil
+	}
+	// An ambiguous source (mixed cities, or a foreign record plus an unnamed
+	// one) has no single owner to map onto, so report it here and leave its
+	// records and marker untouched. Its destination's merge reports the same
+	// source when that city is walked.
+	if others := foreignCityNames(dir, decoded); len(others) > 0 {
+		cm.Manual = append(cm.Manual, fmt.Sprintf(
+			"state dir %s holds binding records for %s; split it by hand before migrating %q",
+			dir, strings.Join(others, ", "), city))
 		return cm, nil
 	}
 
@@ -348,19 +405,33 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 	if opts.From > start {
 		start = opts.From
 	}
-	planned := plannedSteps(start, opts.To)
-	// A fallback source is pending work even when this city's marker is past
-	// the merge step. Prepend the merge without replaying later steps; the
-	// marker write below is skipped for a step the city is already past.
-	if opts.From <= migrationSteps[0].Version && hasFallbackSource(dir, city) && !hasStepVersion(planned, migrationSteps[0].Version) {
-		planned = append([]MigrationStep{migrationSteps[0]}, planned...)
+	// A fallback source carries no marker, so its records may predate any step.
+	// Replay the whole table instead of trusting this city's marker. From is an
+	// exclusive lower boundary, so From=1 still means "start after step 1".
+	replay := opts.From < migrationSteps[0].Version && hasFallbackSource(dir, city)
+	if replay {
+		start = 0
 	}
+	planned := plannedSteps(start, opts.To)
 	cm.Steps = make([]CityStep, 0, len(planned))
 	for _, step := range planned {
 		cm.Steps = append(cm.Steps, CityStep{Version: step.Version, Name: step.Name})
 	}
 	if opts.DryRun {
 		return cm, nil
+	}
+
+	// The merge consumes the source before its step returns, so a crash between
+	// that and the version write would leave this city's old marker (2) with no
+	// source left to reveal the pending tag conversion. Lower the marker first:
+	// a retry then plans the tagged-labels step even though the source is gone.
+	if replay && from > migrationSteps[0].Version {
+		checkpoint := migrationSteps[0].Version
+		if err := writeCityVersion(dir, checkpoint); err != nil {
+			cm.Err = fmt.Sprintf("record version %d: %v", checkpoint, err)
+			return cm, nil
+		}
+		cm.To = checkpoint
 	}
 
 	provOpts := make([]Option, 0, len(opts.ProviderOptions)+1)
@@ -407,13 +478,11 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			// The step could not finish, so it stays planned for the next run.
 			break
 		}
-		if step.Version > from {
-			if err := writeCityVersion(dir, step.Version); err != nil {
-				cm.Err = fmt.Sprintf("record version %d: %v", step.Version, err)
-				break
-			}
-			cm.To = step.Version
+		if err := writeCityVersion(dir, step.Version); err != nil {
+			cm.Err = fmt.Sprintf("record version %d: %v", step.Version, err)
+			break
 		}
+		cm.To = step.Version
 	}
 	cm.Steps = applied
 	return cm, nil
@@ -428,16 +497,6 @@ func plannedSteps(start, to int) []MigrationStep {
 		}
 	}
 	return out
-}
-
-// hasStepVersion reports whether steps already plans version.
-func hasStepVersion(steps []MigrationStep, version int) bool {
-	for _, step := range steps {
-		if step.Version == version {
-			return true
-		}
-	}
-	return false
 }
 
 // effectiveCity names the city a state dir holds. A non-"default" dir is named
@@ -571,7 +630,7 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 		// this before the two-marker rule, which assumes both markers readable.
 		if _, err := readCityVersion(src); err != nil {
 			res.Manual = append(res.Manual, fmt.Sprintf(
-				"state dir %s: %v; the destination is untouched, so fix or remove this source's marker by hand, then run the migration again", src, err))
+				"state dir %s: %v; this source is untouched, though other sources may already have changed the destination, so fix or remove this source's marker by hand, then run the migration again", src, err))
 			// Leave the destination at the version before this step so the merge
 			// is planned again after the marker is repaired.
 			res.Retry = true

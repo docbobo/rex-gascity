@@ -447,13 +447,15 @@ The provider advances a city one ordered step at a time:
    readable version marker, the merge is refused and reported as a manual step
    instead of guessed: reconcile the two directories by hand, even when their
    marker values match. A source whose marker cannot be read is a different
-   case: the source is left in place and reported, the destination is untouched,
-   and the city stays at the version before this step, so the merge is planned
-   again once that source marker is removed. Correcting an unreadable source
-   marker to a readable value instead creates the two-marker case when the
-   destination is also marked; reconcile both directories by hand then. A city
-   whose marker is already past this step still inspects fallback dirs: pending
-   source records keep the merge in the plan.
+   case: that source is left in place and reported, while other sources may
+   already have transferred into the destination; the city stays at the version
+   before this step, so the merge is planned again once the source marker is
+   removed. Correcting an unreadable source marker to a readable value instead
+   creates the two-marker case when the destination is also marked; reconcile
+   both directories by hand then. A city whose marker is already past this step
+   still inspects fallback dirs: pending source records replay the steps from the
+   merge, and the marker is lowered first so an interrupted tag conversion is
+   planned again after the source is gone.
 2. **tagged labels** — each binding record whose stored labels are pre-tag is
    rewritten to the tagged spellings, and the live session, tab and pane labels
    are renamed to match. A record converts all-or-nothing: with no Rex server

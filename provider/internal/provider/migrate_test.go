@@ -460,8 +460,9 @@ func TestMigrateVersionedDestinationMergesUnmarkedSource(t *testing.T) {
 	}
 	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
 
+	fake := migrateFake("acme")
 	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return migrateFake("acme")
+		return fake
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -472,6 +473,78 @@ func TestMigrateVersionedDestinationMergesUnmarkedSource(t *testing.T) {
 	}
 	if dirExists(legacy) {
 		t.Errorf("source dir %s survived while acme was already at the newest version", legacy)
+	}
+	rec, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(migrateRecord("acme").Name)
+	if !ok {
+		t.Fatalf("merged record is not in the destination")
+	}
+	if rec.SessionLabel != "[city] acme" || rec.TabLabel != "[rig] acme" || rec.PaneLabel != "[worker] (acme--worker)" {
+		t.Errorf("merged record labels = %q/%q/%q, want canonical", rec.SessionLabel, rec.TabLabel, rec.PaneLabel)
+	}
+	sid := rex.SessionID("session:acme")
+	if got := fake.Sessions[0].Label; got != "[city] acme" {
+		t.Errorf("live session label = %q, want [city] acme", got)
+	}
+	view := fake.Views[sid]
+	if view.Label != "[city] acme" {
+		t.Errorf("live view label = %q, want [city] acme", view.Label)
+	}
+	if len(view.Windows) != 1 || view.Windows[0].Label != "[rig] acme" {
+		t.Errorf("live window labels = %+v, want [rig] acme", view.Windows)
+	}
+	if len(view.Windows) != 1 || len(view.Windows[0].Blocks) != 1 || view.Windows[0].Blocks[0].Label != "[worker] (acme--worker)" {
+		t.Errorf("live block labels = %+v, want [worker] (acme--worker)", view.Windows)
+	}
+}
+
+// TestMigrateVersionedDestinationRetriesTaggedStep proves an outage after the
+// merge still leaves the tag conversion discoverable: the marker is lowered
+// before the merge consumes the source, so a retry plans tagged-labels even
+// with no source left.
+func TestMigrateVersionedDestinationRetriesTaggedStep(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	if err := writeCityVersion(canonical, StateVersion); err != nil {
+		t.Fatalf("mark canonical: %v", err)
+	}
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+
+	fake := migrateFake("acme")
+	fake.LabelErr = rex.ErrUnavailable
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
+		return fake
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	acme := cityReport(t, rep, "acme")
+	if acme.Deferred != "tagged-labels" {
+		t.Fatalf("acme deferred = %q, want tagged-labels: %+v", acme.Deferred, acme)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the merge", legacy)
+	}
+	if got, _ := readCityVersion(canonical); got != migrationSteps[0].Version {
+		t.Fatalf("acme marker = %d, want it held below tagged-labels", got)
+	}
+
+	// The source is gone, but the lowered marker still plans the tag step.
+	retry, err := MigrateCities(context.Background(), func(string) rex.Client {
+		return migrateFake("acme")
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	acme = cityReport(t, retry, "acme")
+	if acme.To != StateVersion || acme.Err != "" {
+		t.Fatalf("retry did not finish: %+v", acme)
+	}
+	rec, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(migrateRecord("acme").Name)
+	if !ok {
+		t.Fatalf("merged record is not in the destination")
+	}
+	if rec.SessionLabel != "[city] acme" {
+		t.Errorf("stored session label = %q, want [city] acme", rec.SessionLabel)
 	}
 }
 
@@ -507,6 +580,32 @@ func TestMigrateVersionedDestinationReportsTwoMarkers(t *testing.T) {
 	}
 }
 
+// TestMigrateReportsFallbackOwnershipCycle proves two dirs that name each
+// other are reported for a manual split, not silently skipped as sources.
+func TestMigrateReportsFallbackOwnershipCycle(t *testing.T) {
+	base := migrateBase(t)
+	alpha := seedMigrateCity(t, base, "alpha", migrateRecord("beta"))
+	beta := seedMigrateCity(t, base, "beta", migrateRecord("alpha"))
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
+		return migrateFake("alpha")
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		if got := cityReport(t, rep, name); len(got.Manual) == 0 {
+			t.Errorf("%s report has no manual split instruction: %+v", name, got)
+		}
+	}
+	for _, dir := range []string{alpha, beta} {
+		if fileExists(cityVersionPath(dir)) {
+			t.Errorf("cycle dir %s recorded a version marker", dir)
+		}
+	}
+}
+
+// TestMigrateMergeRefusesUnlabeledBinding proves a source whose records do not
 // all name the destination city is reported for manual work, not merged: one
 // recognized city is not proof that every record belongs to it.
 func TestMigrateMergeRefusesUnlabeledBinding(t *testing.T) {
@@ -704,6 +803,9 @@ func TestMigratePartialMergeKeepsOwnershipForRetry(t *testing.T) {
 func TestMigrateCitiesRetriesSourceWithUnnamedBinding(t *testing.T) {
 	base := migrateBase(t)
 	canonical := seedMigrateCity(t, base, "acme", migrateRecord("acme"))
+	if err := writeCityVersion(canonical, 0); err != nil {
+		t.Fatalf("mark destination: %v", err)
+	}
 	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
 	unlabeled := migrateRecord("stray")
 	unlabeled.Name = SessionName("stray--worker")
@@ -724,13 +826,16 @@ func TestMigrateCitiesRetriesSourceWithUnnamedBinding(t *testing.T) {
 	if len(acme.Manual) == 0 {
 		t.Errorf("acme report has no manual step: %+v", acme)
 	}
-	if fileExists(cityVersionPath(canonical)) {
-		t.Errorf("acme recorded a version while its merge is blocked")
+	if got, _ := os.ReadFile(cityVersionPath(canonical)); string(got) != "0\n" {
+		t.Errorf("acme marker = %q, want it held at 0 while its merge is blocked", got)
 	}
 	for _, name := range []SessionName{migrateRecord("acme").Name, unlabeled.Name} {
 		if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(name); !ok {
 			t.Errorf("record %q left the source dir despite the manual report", name)
 		}
+	}
+	if fileExists(cityVersionPath(legacy)) {
+		t.Errorf("ambiguous source %s recorded its own version marker", legacy)
 	}
 
 	// Once the operator splits the source, the next run plans the merge again
