@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
@@ -375,6 +376,82 @@ func TestMigratePaneLabel(t *testing.T) {
 		if got != tc.want || ok != (tc.want != "") {
 			t.Errorf("pretagPaneLabel(%q) = %q,%v, want %q", tc.stored, got, ok, tc.want)
 		}
+	}
+}
+
+// TestMigrateTaggedLabelsReportsForeignPane proves a live pane whose label
+// names another session is reported, not retagged into the record: copying the
+// live label would turn a mismatch the Binder rejects into an exact match.
+func TestMigrateTaggedLabelsReportsForeignPane(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	dir := seedMigrateCity(t, base, "acme", rec)
+	fake := migrateFake("acme")
+	fake.Views[rec.SessionID].Windows[0].Blocks[0].Label = "helper (acme--helper)"
+
+	p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)))
+	res, err := stepTaggedLabels(context.Background(), p)
+	if err != nil {
+		t.Fatalf("tagged labels: %v", err)
+	}
+	if len(res.Manual) != 1 {
+		t.Fatalf("manual = %v, want one report for the foreign pane", res.Manual)
+	}
+	if !strings.Contains(res.Manual[0], string(rec.Name)) {
+		t.Errorf("manual report %q does not name the record", res.Manual[0])
+	}
+	for _, call := range fake.LabelCalls {
+		if call.Kind == "block" {
+			t.Errorf("relabelled pane %s to %q despite the mismatch", call.BlockID, call.Label)
+		}
+	}
+	got, ok := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name)
+	if !ok {
+		t.Fatalf("read record: not found")
+	}
+	if got.PaneLabel != rec.PaneLabel {
+		t.Errorf("record pane label = %q, want the stored %q", got.PaneLabel, rec.PaneLabel)
+	}
+}
+
+// TestMigrateTaggedLabelsReportsPaneOutsideItsWindow proves a block id that
+// lives in another window of the session is not claimed for the record: the
+// record names its tab, so a pane elsewhere is a mismatch to report.
+func TestMigrateTaggedLabelsReportsPaneOutsideItsWindow(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	dir := seedMigrateCity(t, base, "acme", rec)
+	fake := migrateFake("acme")
+	view := fake.Views[rec.SessionID]
+	blk := view.Windows[0].Blocks[0]
+	view.Windows = []rex.Window{
+		{ID: rec.WindowID, Label: "Rig: acme"},
+		{ID: "window:other", Label: "[rig] other", Blocks: []rex.Block{blk}},
+	}
+	fake.Views[rec.SessionID] = view
+
+	p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)))
+	res, err := stepTaggedLabels(context.Background(), p)
+	if err != nil {
+		t.Fatalf("tagged labels: %v", err)
+	}
+	if len(res.Manual) != 1 {
+		t.Fatalf("manual = %v, want one report for the moved pane", res.Manual)
+	}
+	if !strings.Contains(res.Manual[0], string(rec.BlockID)) {
+		t.Errorf("manual report %q does not name the pane", res.Manual[0])
+	}
+	for _, call := range fake.LabelCalls {
+		if call.Kind == "block" {
+			t.Errorf("relabelled pane %s to %q in another window", call.BlockID, call.Label)
+		}
+	}
+	got, ok := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name)
+	if !ok {
+		t.Fatalf("read record: not found")
+	}
+	if got.PaneLabel != rec.PaneLabel {
+		t.Errorf("record pane label = %q, want the stored %q", got.PaneLabel, rec.PaneLabel)
 	}
 }
 

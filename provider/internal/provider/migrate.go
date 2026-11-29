@@ -544,8 +544,12 @@ func mergeStateDir(from, to string) []string {
 // all-or-nothing: its live labels are renamed first, then the record, because
 // Binding.acceptsTabLabel compares the record to the live label and rewriting
 // the record alone would stop it resolving. A record whose live window is gone
-// is reported, not invented. Rex unavailable stops the step before any record
-// is rewritten, so the city keeps the version before this step and resumes.
+// is reported, not invented. A live pane is retagged only when its label names
+// the record's session or is exactly the label the record stores; a pane that
+// names another session is reported as manual, because copying its label into
+// the record would make the Binder accept a pane it rejects. Rex unavailable
+// stops the step before any record is rewritten, so the city keeps the version
+// before this step and resumes.
 func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 	var res StepResult
 	records, err := p.bindings.List()
@@ -657,20 +661,30 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 				}
 			}
 
-			block, ok := findBlock(view, rec.BlockID)
+			block, ok := findBlockIn(view, rec.WindowID, rec.BlockID)
 			switch {
 			case !ok:
 				res.Manual = append(res.Manual, fmt.Sprintf(
-					"record %q names pane %s, which live session %s does not have; the record is stale", rec.Name, rec.BlockID, sid))
+					"record %q names pane %s in tab %s, which live session %s does not have there; the record is stale", rec.Name, rec.BlockID, rec.WindowID, sid))
 				liveOK = false
 			default:
-				if canon, legacy := pretagPaneLabel(block.Label); legacy {
+				canon, legacy := pretagPaneLabel(block.Label)
+				switch {
+				case legacy && !paneNamesRecord(rec, block.Label):
+					// Untagging the live label would copy another session's
+					// identity into this record and make the Binder accept a
+					// pane it currently rejects.
+					res.Manual = append(res.Manual, fmt.Sprintf(
+						"record %q names pane %s labelled %q, which does not name %q; relabel it by hand",
+						rec.Name, rec.BlockID, block.Label, rec.Name))
+					liveOK = false
+				case legacy:
 					canonicalPane = canon
 					if err := p.client.SetBlockLabel(ctx, sid, rec.BlockID, canon); err != nil {
 						return res, fmt.Errorf("migrate: rename pane %s to %q: %w", rec.BlockID, canon, err)
 					}
 					res.Touched = append(res.Touched, "pane label: "+string(rec.BlockID))
-				} else if canonicalPane != "" && block.Label != canonicalPane {
+				case canonicalPane != "" && block.Label != canonicalPane:
 					res.Manual = append(res.Manual, fmt.Sprintf(
 						"record %q names pane %s labelled %q, not the pre-tag form of %q; relabel it by hand",
 						rec.Name, rec.BlockID, block.Label, canonicalPane))
@@ -777,6 +791,23 @@ func pretagPaneLabel(stored string) (string, bool) {
 	return tagged.String(), true
 }
 
+// paneNamesRecord reports whether the live pane label is the record's pane:
+// it names the record's session (its name or an alias) or is exactly the label
+// the record already stores. A live label that names another session is the
+// mismatch the Binder rejects, and retagging it would turn that mismatch into
+// an exact match.
+func paneNamesRecord(rec Binding, label string) bool {
+	if label == rec.PaneLabel || identityMatch(rec.Name, label) {
+		return true
+	}
+	for _, alias := range rec.Aliases {
+		if identityMatch(alias, label) {
+			return true
+		}
+	}
+	return false
+}
+
 func removeEmptyDir(dir string) {
 	if rest, err := os.ReadDir(dir); err == nil && len(rest) == 0 {
 		_ = os.Remove(dir)
@@ -802,8 +833,14 @@ func findWindow(view rex.SessionView, id rex.WindowID) (rex.Window, bool) {
 	return rex.Window{}, false
 }
 
-func findBlock(view rex.SessionView, id rex.BlockID) (rex.Block, bool) {
+// findBlockIn returns the block id inside the given window. A block with that
+// id in another window is not the record's pane: the record names its tab, so
+// a pane elsewhere must not be renamed or claimed for it.
+func findBlockIn(view rex.SessionView, wid rex.WindowID, id rex.BlockID) (rex.Block, bool) {
 	for _, w := range view.Windows {
+		if w.ID != wid {
+			continue
+		}
 		for _, b := range w.Blocks {
 			if b.ID == id {
 				return b, true

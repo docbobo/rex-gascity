@@ -191,7 +191,9 @@ provider. The dry run is read-only.
 Nothing migrates automatically. A record converts all-or-nothing: when Rex is
 unreachable the fix leaves that record and its live label untouched and reports
 the manual step instead of guessing. A record whose live window is gone is
-reported, not rewritten. A second run finds nothing left to do. The decision,
+reported, not rewritten, and a live pane that sits outside the record's window
+or names a different session is a manual step rather than a label copied into
+the record. A second run finds nothing left to do. The decision,
 and why the pre-tag readers stay until the city is migrated, is
 [ADR-0030](adr/0030-state-migrates-per-city-through-versioned-steps.md).
 
