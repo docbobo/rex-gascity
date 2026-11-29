@@ -53,3 +53,26 @@ func TestProcessGoneTreatsZombieAsGone(t *testing.T) {
 		t.Fatalf("processGone(%d) = false, want true for a zombie", pid)
 	}
 }
+
+// groupGone reports whether every member of the process group has stopped. A
+// zombie still answers the group signal, so treat state Z (or X) as gone.
+func groupGone(pgid int) bool {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return syscall.Kill(-pgid, 0) != nil
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile("/proc/" + e.Name() + "/stat")
+		if err != nil {
+			continue
+		}
+		state, group := parseProcGroup(b)
+		if group != pgid {
+			continue
+		}
+		if state != 'Z' && state != 'X' {
+			return false
+		}
+	}
+	return true
+}

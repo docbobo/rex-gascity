@@ -539,7 +539,7 @@ func TestDestroyHangsUpEveryPane(t *testing.T) {
 	if err := c.DestroySession(ctx(t), sid); err != nil {
 		t.Fatalf("DestroySession: %v", err)
 	}
-	if err := syscall.Kill(-sb.PID, 0); err == nil {
+	if !groupGone(sb.PID) {
 		t.Errorf("stubborn pane process group %d still runs after DestroySession", sb.PID)
 	}
 	// The graceful pane's own trap exits shortly after SIGTERM; its wrapper

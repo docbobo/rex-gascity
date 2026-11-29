@@ -1055,10 +1055,12 @@ func allExited(dir string, blocks []*fakestate.Block) bool {
 	return true
 }
 
-// anyGroupAlive reports whether any pane's process group still has a member.
+// anyGroupAlive reports whether any pane's process group still has a live
+// member. A zombie is not live: it still answers a group signal but has
+// already exited.
 func anyGroupAlive(blocks []*fakestate.Block) bool {
 	for _, b := range blocks {
-		if err := syscall.Kill(-b.PID, 0); err == nil {
+		if groupAlive(b.PID) {
 			return true
 		}
 	}
