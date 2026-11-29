@@ -424,11 +424,16 @@ func waitForChildPID(t *testing.T, pidFile string) int {
 	for time.Now().Before(deadline) {
 		raw, err := os.ReadFile(pidFile)
 		if err == nil {
-			pid, convErr := strconv.Atoi(strings.TrimSpace(string(raw)))
-			if convErr != nil {
-				t.Fatalf("fake gc pid %q: %v", raw, convErr)
+			// The shell creates the file before printf fills it, so an
+			// empty read is a pending write, not a bad pid.
+			trimmed := strings.TrimSpace(string(raw))
+			if trimmed != "" {
+				pid, convErr := strconv.Atoi(trimmed)
+				if convErr != nil {
+					t.Fatalf("fake gc pid %q: %v", trimmed, convErr)
+				}
+				return pid
 			}
-			return pid
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
