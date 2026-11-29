@@ -18,20 +18,23 @@ read the file before you touch that area:
 
 ## Compatibility debt is a finding
 
-This project can restart: caches, session state and on-disk data are recreated,
-not carried forward. Code whose only reason to exist is supporting an older
-format, schema, protocol version or persisted data shape is therefore a review
-finding, not neutral scaffolding.
+City state is persisted. A restart relabels nothing and rewrites nothing, so an
+old-format window, label or record survives a restart in its old format. A
+compatibility path is therefore real work, not neutral scaffolding: it is how
+an existing record keeps being read until a migration converts it. It is a
+review finding only when no migration names who retires it.
 
-Look for: fallback parsers for old fields, version shims, migrations that only
-read state written by a previous build, "tolerate missing field" defaults that
-exist for old files, dual-read/dual-write, and downgrade paths.
+Look for: fallback parsers for old fields, version shims, "tolerate missing
+field" defaults that exist for old files, dual-read/dual-write, and downgrade
+paths.
 
-A compatibility path is justified only when a bead, ADR or documented external
-consumer names who still speaks the old shape. Otherwise flag it with evidence —
-the old shape, the file:line, and what actually breaks without it (nothing,
-because we restart). Title the finding `compat-debt:`. Implementers must not add
-such paths "just in case".
+Keep reading the old shape. Convert it once through a `gc doctor` check's
+`--fix` step (run as `gc doctor --fix`), which rewrites the record into the
+current format in place. A migration that only reads state written by a
+previous build is not a substitute for the reader; it is how the reader is
+retired. When a compatibility path has no such migration, flag it as
+`compat-debt:` with the old shape, the file:line, and the doctor check that
+will convert it. Implementers must not add such paths "just in case".
 
 ## Autonomous runs
 
@@ -142,18 +145,29 @@ a spec into `docs/superpowers/specs/`, keep it under the artifact root. When the
 work lands, its decisions go to ADRs and the reference docs absorb the
 behavior. `pack/tests/check-doc-links.sh` enforces the layout and the index.
 
-## Breaking changes over legacy support
+## Legacy formats migrate once, they are not dropped
 
-Support only the current format of labels, state files and records. The pack
-has essentially one user, and a city restart rewrites everything in the current
-format, so an old-format path is dead weight after the first restart.
+City state is persisted: a restart relabels nothing and rewrites nothing, so an
+old-format label, state dir or record survives a restart in its old format.
+Keep reading every shape this pack has written. A change that renames or
+reshapes one keeps the reader for the old shape and adds a one-time migration.
 
-- When a change makes an older label, state dir or record unreadable, drop the
-  old format. Put a `Breaking:` line in the PR body that names what breaks and
-  says "restart the city", so it reaches the release notes.
-- Treat an existing legacy path (legacy rungs, fallback dirs, old-format
-  readers) as a deletion candidate. Delete it with the same `Breaking:` line.
-- When an ADR records a compatibility decision, propose a superseding ADR.
+- The migration surface is `gc doctor --fix`: a `gc doctor` check reads the old
+  record and rewrites it into the current format in place. It is idempotent and
+  reports what it converted.
+- Put a `Breaking:` line in the PR body that names what the old format becomes
+  and the doctor check that migrates it, so the change reaches the release
+  notes. Do not tell operators to restart; a restart converts nothing.
+- Do not treat an existing legacy path (legacy rungs, fallback dirs, old-format
+  readers) as a deletion candidate. Delete it only in the change that proves a
+  migration has converted every record the city holds.
+- ADR-0022
+  (`docs/adr/0022-bracketed-kind-tags-on-rex-labels.md`) already rejects "drop
+  the legacy rungs and relabel every live window": the provider does not own
+  those windows, and a relabel is an unrelated action against a running
+  session. Keep its reader.
+- When an ADR records a compatibility decision, keep it until a migration
+  retires it; a superseding ADR must name that migration.
 
 ## Test-driven development
 
