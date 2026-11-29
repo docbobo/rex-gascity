@@ -408,9 +408,11 @@ func writeCityVersion(dir string, generation int) error {
 
 // stepMergeFallbackState merges a fallback state dir into this city's dir. A
 // sibling dir is a source only when every record it holds names this city, so
-// one city never claims another city's records. The destination keeps its own
-// version and the source's marker is discarded with the source, leaving one
-// surviving marker.
+// one city never claims another city's records. One recognized city is not
+// proof that an unlabeled record belongs to it, so a source that holds any
+// record with no city label is reported for manual work instead. The
+// destination keeps its own version and the source's marker is discarded with
+// the source, leaving one surviving marker.
 func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) {
 	var res StepResult
 	canonical := p.ns.CanonicalDir()
@@ -434,7 +436,7 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 		if filepath.Clean(src) == filepath.Clean(canonical) {
 			continue
 		}
-		names, err := stateDirCityNames(src)
+		names, unnamed, err := stateDirCityNames(src)
 		if err != nil {
 			res.Manual = append(res.Manual, fmt.Sprintf("state dir %s: %v", src, err))
 			continue
@@ -445,6 +447,11 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 		if len(names) > 1 {
 			res.Manual = append(res.Manual, fmt.Sprintf(
 				"state dir %s holds records for more than one city; split it by hand before migrating %q", src, p.city))
+			continue
+		}
+		if unnamed > 0 {
+			res.Manual = append(res.Manual, fmt.Sprintf(
+				"state dir %s holds %d binding record(s) with no city label; split it by hand before migrating %q", src, unnamed, p.city))
 			continue
 		}
 		if canonicalMarked && fileExists(cityVersionPath(src)) {
@@ -459,19 +466,24 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 }
 
 // stateDirCityNames returns the set of cities a state dir's binding records
-// name. A record with no parseable city label contributes nothing.
-func stateDirCityNames(dir string) (map[string]bool, error) {
+// name, and how many records name none. A record with no parseable city label
+// contributes only to the unnamed count: the merge must refuse to guess whose
+// record it is.
+func stateDirCityNames(dir string) (map[string]bool, int, error) {
 	records, err := NewFileStore(filepath.Join(dir, "bindings")).List()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	names := make(map[string]bool, len(records))
+	unnamed := 0
 	for _, rec := range records {
 		if city, ok := cityOfSessionLabel(rec.SessionLabel); ok && city != "" {
 			names[city] = true
+			continue
 		}
+		unnamed++
 	}
-	return names, nil
+	return names, unnamed, nil
 }
 
 // mergeStateDir moves the sidecar stores of a fallback state dir from into to.
