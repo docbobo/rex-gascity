@@ -304,6 +304,53 @@ func TestMigrateMergesFallbackStateDir(t *testing.T) {
 	}
 }
 
+// TestMigrateMergeSkipsSourceWithUnreadableMarker proves another city's merge
+// never consumes a dir whose marker cannot be read: the records stay put, the
+// unreadable marker survives, and the source city keeps its error entry.
+func TestMigrateMergeSkipsSourceWithUnreadableMarker(t *testing.T) {
+	base := migrateBase(t)
+	// alpha holds a record naming beta, but its own marker is unreadable. A
+	// beta migration must not treat alpha as a fallback source.
+	alphaDir := seedMigrateCity(t, base, "alpha", migrateRecord("beta"))
+	stale := migrateRecord("beta")
+	stale.Name = "beta--stale"
+	stale.SessionID = "session:beta-stale"
+	if err := NewFileStore(filepath.Join(alphaDir, "bindings")).Write(stale.Name, stale); err != nil {
+		t.Fatalf("seed stale beta record: %v", err)
+	}
+	if err := os.WriteFile(cityVersionPath(alphaDir), []byte("bad\n"), 0o644); err != nil {
+		t.Fatalf("write bad marker: %v", err)
+	}
+	betaDir := seedMigrateCity(t, base, "beta", migrateRecord("beta"))
+	alphaFake, betaFake := migrateFake("alpha"), migrateFake("beta")
+
+	rep, err := MigrateCities(context.Background(), func(city string) rex.Client {
+		if city == "alpha" {
+			return alphaFake
+		}
+		return betaFake
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	if got := cityReport(t, rep, "alpha"); got.Err == "" {
+		t.Errorf("alpha report has no error: %+v", got)
+	}
+	if got, _ := os.ReadFile(cityVersionPath(alphaDir)); string(got) != "bad\n" {
+		t.Errorf("alpha marker = %q, want the unreadable marker left alone", got)
+	}
+	if _, ok := NewFileStore(filepath.Join(alphaDir, "bindings")).Load(stale.Name); !ok {
+		t.Errorf("beta's merge consumed alpha's stale record despite the unreadable marker")
+	}
+	if _, ok := NewFileStore(filepath.Join(betaDir, "bindings")).Load(migrateRecord("beta").Name); !ok {
+		t.Errorf("beta lost its own record")
+	}
+	if got := cityReport(t, rep, "beta"); got.To != StateVersion {
+		t.Errorf("beta = %+v, want it to reach %d without the unreadable source", got, StateVersion)
+	}
+}
+
 // TestMigrateMergeReportsTwoMarkers proves the merge refuses to guess when
 // both dirs carry a version: it reports a manual step and moves nothing.
 func TestMigrateMergeReportsTwoMarkers(t *testing.T) {

@@ -467,6 +467,14 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			return res, refuse(fmt.Sprintf(
 				"state dirs %s and %s both carry a version and both name city %q; merge them by hand", src, canonical, p.city))
 		}
+		// A marker this build cannot read says nothing about the source's
+		// generation, so never move its records or discard it: a merge here
+		// would silently erase the very state the operator has to repair.
+		if _, err := readCityVersion(src); err != nil {
+			res.Manual = append(res.Manual, fmt.Sprintf(
+				"state dir %s: %v; fix or delete the marker by hand before migrating %q", src, err, p.city))
+			continue
+		}
 		res.Touched = append(res.Touched, src)
 		manual, done := mergeStateDir(src, canonical)
 		res.Manual = append(res.Manual, manual...)
