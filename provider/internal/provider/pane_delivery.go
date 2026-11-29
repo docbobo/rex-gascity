@@ -293,6 +293,11 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 	// cancel between the two could leave the text typed but unsubmitted, and
 	// gc's retry would then duplicate the prompt.
 	submitCtx, cancelSubmit := p.nudgeSubmitContext(ctx)
+	// This function runs once per attempt, so the defers below release at the
+	// end of the attempt, not after the whole resend ladder. They stay because
+	// every early return needs them; the successful path releases both
+	// contexts right after the Enter instead of holding them through the
+	// confirmation poll.
 	defer cancelSubmit()
 	writeStart := time.Now()
 	if err := p.client.BlockWrite(submitCtx, binding.SessionID, binding.BlockID, text); err != nil {
@@ -326,6 +331,10 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 			classifyInput(inputNudge, stageSubmit, fmt.Errorf("nudge %s: text was typed but submit key failed: %w", name, err))
 	}
 	_ = p.metaDelete(binding.Name, NudgeSubmitFailedMetaKey)
+	// The write and the Enter are done; the confirmation poll below reads
+	// under the parent ctx. Release both submit contexts now.
+	cancelSubmit()
+	cancelEnter()
 
 	confirmStart := time.Now()
 	report := NudgeReport{Delivered: true, Write: writeDur}
