@@ -27,6 +27,33 @@ func uiStep(t *testing.T, args ...string) result {
 	return result{code: code, stdout: stdout.String(), stderr: stderr.String()}
 }
 
+// fakeGC writes a `gc` whose argv lands one word per line in argvFile. When
+// exitEnv is set in the environment it prints "boom" on stderr and exits with
+// that number; otherwise it prints "stopped <root>". markerFile, when set, is
+// touched on every call so a test can prove no call happened.
+func fakeGC(t *testing.T, argvFile, markerFile string) string {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "gc")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "$GC_FAKE_ARGV"
+`
+	if markerFile != "" {
+		script += "printf x > '" + markerFile + "'\n"
+	}
+	script += `if [ -n "${GC_FAKE_EXIT:-}" ]; then
+	printf 'boom\n' >&2
+	exit "$GC_FAKE_EXIT"
+fi
+printf 'stopped %s\n' "$2"
+`
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake gc: %v", err)
+	}
+	t.Setenv("GC_FAKE_ARGV", argvFile)
+	return path
+}
+
 func TestUIProtocolReportsPackAndProtocol(t *testing.T) {
 	r := uiStep(t, "ui", "protocol", "--json")
 	if r.code != exitOK {
@@ -162,5 +189,134 @@ func TestCatalogueMatchesLuaSnapshot(t *testing.T) {
 	}
 	if string(want) != got {
 		t.Fatalf("ui/lua/gascity/catalogue.lua is stale; run `make catalogue`")
+	}
+}
+
+func TestUIWhereamiReportsThePinnedCity(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "city.toml"), []byte("[workspace]\nname = \"rex-verify\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GC_CITY_PATH", root)
+	t.Chdir(root)
+
+	r := uiStep(t, "ui", "whereami", "--json")
+	if r.code != exitOK {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", r.code, r.stderr)
+	}
+	var got struct {
+		City struct {
+			Name string `json:"name"`
+			Root string `json:"root"`
+		} `json:"city"`
+		Pane struct {
+			Cwd string `json:"cwd"`
+			UID int    `json:"uid"`
+		} `json:"pane"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
+		t.Fatalf("whereami is not JSON: %v (%q)", err, r.stdout)
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.City.Root != root {
+		t.Errorf("city.root = %q, want exactly GC_CITY_PATH %q", got.City.Root, root)
+	}
+	if got.City.Name != "rex-verify" {
+		t.Errorf("city.name = %q, want the [workspace] name", got.City.Name)
+	}
+	if got.Pane.Cwd != cwd {
+		t.Errorf("pane.cwd = %q, want %q", got.Pane.Cwd, cwd)
+	}
+	if got.Pane.UID != os.Getuid() {
+		t.Errorf("pane.uid = %d, want %d", got.Pane.UID, os.Getuid())
+	}
+}
+
+func TestUIWhereamiWithoutGCityPathIsAFailure(t *testing.T) {
+	t.Setenv("GC_CITY_PATH", "")
+	r := uiStep(t, "ui", "whereami", "--json")
+	if r.code != exitFail {
+		t.Fatalf("exit = %d, want %d (stdout %q)", r.code, exitFail, r.stdout)
+	}
+	if r.stdout != "" {
+		t.Errorf("stdout = %q, want empty", r.stdout)
+	}
+	if !strings.Contains(r.stderr, "GC_CITY_PATH") {
+		t.Errorf("stderr = %q, want GC_CITY_PATH named", r.stderr)
+	}
+}
+
+func TestUIRunStopCityUsesTheExactArgv(t *testing.T) {
+	root := t.TempDir()
+	argvFile := filepath.Join(t.TempDir(), "argv")
+	t.Setenv("GC_CITY_PATH", root)
+	t.Setenv("GC_BIN", fakeGC(t, argvFile, ""))
+
+	r := uiStep(t, "ui", "run", "stop_city", "--json")
+	if r.code != exitOK {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", r.code, r.stderr)
+	}
+	raw, err := os.ReadFile(argvFile)
+	if err != nil {
+		t.Fatalf("fake gc was not called: %v", err)
+	}
+	if got, want := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n"), []string{"stop", root}; len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("gc argv = %q, want exactly %q (no flags)", got, want)
+	}
+	var reply struct {
+		OK     bool   `json:"ok"`
+		Output string `json:"output"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &reply); err != nil {
+		t.Fatalf("reply is not JSON: %v (%q)", err, r.stdout)
+	}
+	if !reply.OK || reply.Output != "stopped "+root {
+		t.Errorf("reply = %+v", reply)
+	}
+}
+
+func TestUIRunStopCityPropagatesAFailure(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("GC_CITY_PATH", root)
+	t.Setenv("GC_BIN", fakeGC(t, filepath.Join(t.TempDir(), "argv"), ""))
+	t.Setenv("GC_FAKE_EXIT", "5")
+
+	r := uiStep(t, "ui", "run", "stop_city", "--json")
+	if r.code != exitFail {
+		t.Fatalf("exit = %d, want %d; gc's own code must not pass through", r.code, exitFail)
+	}
+	var reply struct {
+		OK    bool           `json:"ok"`
+		Error string         `json:"error"`
+		Data  map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &reply); err != nil {
+		t.Fatalf("reply is not JSON: %v (%q)", err, r.stdout)
+	}
+	if reply.OK {
+		t.Error("failed stop reported ok:true")
+	}
+	if !strings.Contains(reply.Error, "boom") || !strings.Contains(reply.Error, "gc stop") {
+		t.Errorf("error = %q, want gc stop and the stderr text", reply.Error)
+	}
+	if got, _ := reply.Data["exit_code"].(float64); got != 5 {
+		t.Errorf("data.exit_code = %v, want 5", reply.Data["exit_code"])
+	}
+}
+
+func TestUIProtocolAndActionsMakeNoGCCall(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "called")
+	t.Setenv("GC_BIN", fakeGC(t, filepath.Join(t.TempDir(), "argv"), marker))
+	for _, args := range [][]string{{"ui", "protocol"}, {"ui", "actions", "--json"}} {
+		r := uiStep(t, args...)
+		if r.code != exitOK {
+			t.Fatalf("%v: exit = %d, want 0 (stderr %q)", args, r.code, r.stderr)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("protocol/actions called gc (marker %v)", err)
 	}
 }

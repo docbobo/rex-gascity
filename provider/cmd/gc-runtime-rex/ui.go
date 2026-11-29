@@ -7,9 +7,14 @@ package main
 // docs/arch/ui-architecture.md §3.
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -102,6 +107,46 @@ type uiProtocolReply struct {
 	Protocols []int  `json:"protocols"`
 }
 
+// uiSuccess is one of the two run results: the action ran and succeeded.
+type uiSuccess struct {
+	Output string
+	Data   map[string]any
+}
+
+func (uiSuccess) exitCode() int { return exitOK }
+
+func (r uiSuccess) marshal() ([]byte, error) {
+	return json.Marshal(struct {
+		OK     bool           `json:"ok"`
+		Output string         `json:"output"`
+		Data   map[string]any `json:"data,omitempty"`
+	}{true, r.Output, r.Data})
+}
+
+// uiFailure is the other: the action did not run or did not succeed. A result
+// is never both, so two types stand behind one interface instead of one struct
+// with ok/error booleans that can disagree.
+type uiFailure struct {
+	Error string
+	Data  map[string]any
+}
+
+func (uiFailure) exitCode() int { return exitFail }
+
+func (r uiFailure) marshal() ([]byte, error) {
+	return json.Marshal(struct {
+		OK    bool           `json:"ok"`
+		Error string         `json:"error"`
+		Data  map[string]any `json:"data,omitempty"`
+	}{false, r.Error, r.Data})
+}
+
+// uiResult is what runUI writes: the reply JSON and the process exit code.
+type uiResult interface {
+	exitCode() int
+	marshal() ([]byte, error)
+}
+
 // runUI answers `gc-runtime-rex ui <subword>`. It takes no deps: protocol and
 // actions need no provider, state dir or Rex client, and whereami/run read only
 // the environment and core gc. Exit codes are 0 success, 1 action failed,
@@ -123,6 +168,23 @@ func runUI(args []string, stdout, stderr io.Writer) int {
 			return uiUsage(stderr, "actions takes only --json")
 		}
 		return writeUILine(stdout, stderr, "actions", catalogue().Actions)
+	case "whereami":
+		if !onlyJSON(rest) {
+			return uiUsage(stderr, "whereami takes only --json")
+		}
+		return runUIWhereami(stdout, stderr)
+	case "run":
+		if len(rest) == 0 {
+			return uiUsage(stderr, "run needs an action id")
+		}
+		id, flags := rest[0], rest[1:]
+		if !onlyJSON(flags) {
+			return uiUsage(stderr, "run "+id+" takes only --json")
+		}
+		if id != "stop_city" {
+			return uiUsage(stderr, "unknown action "+strconv.Quote(id))
+		}
+		return runUIStopCity(stdout, stderr)
 	default:
 		return uiUsage(stderr, "unknown subcommand "+strconv.Quote(sub))
 	}
@@ -161,6 +223,160 @@ func writeUILine(stdout, stderr io.Writer, step string, v any) int {
 
 // writeUIResult writes a run result and returns its exit code. A failed action
 // still prints its reply on stdout: the caller reads ok/error from the data.
+func writeUIResult(stdout, stderr io.Writer, step string, r uiResult) int {
+	line, err := r.marshal()
+	if err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: ui %s: encode reply: %v\n", step, err)
+		return exitFail
+	}
+	if _, err := fmt.Fprintln(stdout, string(line)); err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: ui %s: write output: %v\n", step, err)
+		return exitFail
+	}
+	return r.exitCode()
+}
+
+// parseCityRoot reads the root gc selected. It is exactly GC_CITY_PATH: the
+// backend resolves nothing itself, so the root it reports is the root it would
+// be dispatched against.
+func parseCityRoot() (string, error) {
+	root := os.Getenv("GC_CITY_PATH")
+	if strings.TrimSpace(root) == "" {
+		return "", errors.New("GC_CITY_PATH is not set; run through gc so the city is selected")
+	}
+	if !filepath.IsAbs(root) {
+		return "", fmt.Errorf("GC_CITY_PATH %q is not an absolute path", root)
+	}
+	return root, nil
+}
+
+// runUIWhereami reports the city pin and the pane's facts. The name is read
+// from the same root the pin carries, so a pin never names another city.
+func runUIWhereami(stdout, stderr io.Writer) int {
+	root, err := parseCityRoot()
+	if err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: ui whereami: %v\n", err)
+		return exitFail
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: ui whereami: read working directory: %v\n", err)
+		return exitFail
+	}
+	reply := struct {
+		City struct {
+			Name string `json:"name"`
+			Root string `json:"root"`
+		} `json:"city"`
+		Pane struct {
+			Cwd string `json:"cwd"`
+			UID int    `json:"uid"`
+		} `json:"pane"`
+	}{}
+	reply.City.Name, reply.City.Root = cityName(root), root
+	reply.Pane.Cwd, reply.Pane.UID = cwd, os.Getuid()
+	return writeUILine(stdout, stderr, "whereami", reply)
+}
+
+// cityName reads <root>/city.toml's [workspace] name, falling back to the
+// directory's base name. One scan, no TOML dependency.
+func cityName(root string) string {
+	if data, err := os.ReadFile(filepath.Join(root, "city.toml")); err == nil {
+		if name := workspaceName(string(data)); name != "" {
+			return name
+		}
+	}
+	return filepath.Base(root)
+}
+
+// workspaceName returns the `name` key of the [workspace] table, or "".
+func workspaceName(toml string) string {
+	inWorkspace := false
+	for _, line := range strings.Split(toml, "\n") {
+		line = strings.TrimSpace(stripTOMLComment(line))
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[") {
+			inWorkspace = line == "[workspace]"
+			continue
+		}
+		if !inWorkspace {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(key) != "name" {
+			continue
+		}
+		if name, err := strconv.Unquote(strings.TrimSpace(value)); err == nil {
+			return name
+		}
+	}
+	return ""
+}
+
+// stripTOMLComment drops a # comment that is not inside a double-quoted string.
+func stripTOMLComment(line string) string {
+	inQuote := false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '"':
+			inQuote = !inQuote
+		case '#':
+			if !inQuote {
+				return line[:i]
+			}
+		}
+	}
+	return line
+}
+
+// gcProgram is the gc executable run stop_city delegates to. GC_BIN names it;
+// the value is one executable name, never a shell word.
+func gcProgram() string {
+	if bin := strings.TrimSpace(os.Getenv("GC_BIN")); bin != "" {
+		return bin
+	}
+	return "gc"
+}
+
+// runUIStopCity stops the selected city by delegating to core `gc stop`. The
+// argv is exactly ["stop", <root>]: no flags, no --force, no retry. Any nonzero
+// gc exit becomes this protocol's exit 1 with gc's own code kept as data, so a
+// gc usage exit never reads as "needs input".
+func runUIStopCity(stdout, stderr io.Writer) int {
+	root, err := parseCityRoot()
+	if err != nil {
+		return writeUIResult(stdout, stderr, "run", uiFailure{Error: err.Error()})
+	}
+	prog := gcProgram()
+	cmd := exec.Command(prog, "stop", root)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return writeUIResult(stdout, stderr, "run", uiFailure{
+				Error: fmt.Sprintf("gc not found: %s; install Gas City or run through gc", prog),
+			})
+		}
+		msg := fmt.Sprintf("gc stop %s: %v", root, err)
+		if detail := strings.TrimSpace(errOut.String()); detail != "" {
+			msg += ": " + detail
+		}
+		data := map[string]any{}
+		if exitErr, ok := err.(*exec.ExitError); ok {
+			data["exit_code"] = exitErr.ExitCode()
+		}
+		return writeUIResult(stdout, stderr, "run", uiFailure{Error: msg, Data: data})
+	}
+	output := strings.TrimSpace(out.String())
+	if output == "" {
+		output = "stopped " + root
+	}
+	return writeUIResult(stdout, stderr, "run", uiSuccess{Output: output})
+}
+
+// renderCatalogueLua renders the catalogue as the snapshot module Lua loads at
 // extension load. Field order and tabs are fixed, and strings use Lua 5.1
 // escapes: `\ddd` for control bytes, because Lua 5.1 has no `\x` and Go's %q
 // does not produce Lua.
