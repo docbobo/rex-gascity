@@ -14,10 +14,11 @@
 # names the v2 requirements gc counted as unmet.
 set -eu
 
-# A run from inside a Rex session inherits REX_SERVER, REX_SESSION, REX_BLOCK
-# and GC_REX_CITY. They point the provider at the caller's live server and
-# make is-attached and kill-object see foreign clients and sessions, so drop
-# them: this run must test its own scratch city.
+# A run from inside a Rex session inherits REX_SERVER and REX_BLOCK, and a
+# caller may export GC_REX_CITY. They point the provider at the caller's live
+# server and make is-attached and kill-object see foreign clients and sessions,
+# so drop them: this run must test its own scratch city. REX_SESSION is unset
+# too, because an older Rex exported it.
 unset REX_SERVER REX_SESSION REX_BLOCK GC_REX_CITY
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

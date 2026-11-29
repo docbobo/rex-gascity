@@ -381,7 +381,7 @@ environment variable, not part of RPP; round-tripping it through
 ## 10. Re-verification probes
 
 Run after any Rex upgrade. Every line must match the tables above. Uses
-`REX_BLOCK` / `REX_SESSION` from the calling pane. It creates exactly one
+`REX_BLOCK` from the calling pane. It creates exactly one
 scratch session, kills only the id it just created, and never executes
 `session.destroy` — that op is destructive, and only the guarded empty-session
 removal calls it (§12).
