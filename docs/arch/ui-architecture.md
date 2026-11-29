@@ -386,11 +386,39 @@ A failing action names the step that failed and its fix:
    pack command exists but fails (for example, a shim install error).
 5. The backend's UI protocol does not match: show the mismatch above.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:23fbb0f3642309c1ce71f029d5b5b8f9fce1bc67d88037d631130ba60b5a25a6 -->
+
+<!-- coderabbit-ai-generated-section:v1:9b2b62c1eb6705e6470725d733def316d59a81cbd04501f703fac725133d8aba -->
+
 Steps 2 to 4 look alike from outside. With no city, a broken `city.toml`, or no
 `rex` binding, `gc rex ui protocol --json` exits 1 with the same
-`json_command_not_found` error on stdout (§11). Only then does Lua run the core
-probe `gc rig list --json`, which is read-only and reports the city's state as
-data (`cmd/gc/cmd_rig.go:721`, `:985`):
+`json_command_not_found` error on stdout (§11). Only then does Lua run the
+read-only core probe in the failed protocol call's working directory. If that
+call specified `--city <value>`, the probe runs
+`gc --city <value> rig list --json` with the same value; otherwise it runs
+`gc rig list --json`, preserving the normal city resolution behavior (§3.2). The result reports the city's state as data
+(`cmd/gc/cmd_rig.go:721`, `:985`):
+
+```mermaid
+sequenceDiagram
+  participant L as Lua extension
+  participant G as gc
+  alt Protocol call specified a city
+    L->>G: gc --city <value> rex ui protocol --json (cwd)
+    G-->>L: json_command_not_found
+    L->>G: gc --city <value> rig list --json (same cwd)
+  else Protocol call had no explicit city
+    L->>G: gc rex ui protocol --json (cwd)
+    G-->>L: json_command_not_found
+    L->>G: gc rig list --json (same cwd)
+  end
+  G-->>L: city state or error
+  L->>L: Diagnose step 2, 3, or 4; prompt only without an explicit city
+```
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 | `gc rig list --json` | Step |
 |---|---|
@@ -732,9 +760,17 @@ format of provider state or labels.
 - `ui/version` still equals `[pack] version` for releases. At run time, the UI
   and the backend agree by UI protocol, not by version (§3.4).
 - The RPP op table, the handshake tokens and `make conformance` are untouched.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:d0dad939b20fcf211321decea80331e4b3fccd0ce2e13f7f7bf5870a546413a9 -->
+
+<!-- coderabbit-ai-generated-section:v1:4f99d7437b4d99894a32fe27fb0f5abc6ddfba867ba5e211219a9c13fe1e93b8 -->
+
 - Lua runs only `gc rex ui …`, `gc cities --json` and the failure-path probe
-  `gc rig list --json` (§3.4), with `gc` from `PATH`.
+  `gc [--city <value>] rig list --json` (§3.4), with `gc` from `PATH`.
   No setting, environment variable or catalogue entry names a program (§6).
+
+<!-- /coderabbit-ai-generated:v1 -->
 - Loading the extension never calls `rex.exec` or `gc` (§7).
 - No module dependency beyond `golang.org/x/term` and the `golang.org/x/sys` it
   pulls in. `go.sum` is committed; there is no `vendor/` (D4, D22).
