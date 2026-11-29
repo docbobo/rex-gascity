@@ -475,9 +475,17 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			// Manual work leaves the city before this step's marker: the
 			// record the step could not convert stays readable in its old
 			// shape and the step retries, instead of the runner recording a
-			// conversion it did not make and skipping the step for good.
+			// conversion it did not make and skipping the step for good. A
+			// step may still have renamed something before it stopped, so
+			// report what it touched.
 			cm.Blocked = step.Name
 			cm.Manual = append(cm.Manual, res.Manual...)
+			applied = append(applied, CityStep{
+				Version: step.Version,
+				Name:    step.Name,
+				Touched: res.Touched,
+				Manual:  res.Manual,
+			})
 			break
 		}
 		if res.Retry {
@@ -662,12 +670,17 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			return res, err
 		}
 		res.Touched = append(res.Touched, src)
-		manual, done := mergeStateDir(src, canonical)
+		manual, done, blocked := mergeStateDir(src, canonical)
 		res.Manual = append(res.Manual, manual...)
 		if !done {
-			// Keep the city's version before this step: the binding records
-			// still in src name the destination, and only a retry that can read
-			// them can finish the merge.
+			// Keep the city's version before this step. An entry the operator
+			// must move is manual work, not a state-read failure; a store that
+			// failed to transfer is a hard error. Both keep the records in the
+			// source so a retry can finish it.
+			if blocked {
+				res.Retry = true
+				return res, nil
+			}
 			err := refuse(fmt.Sprintf(
 				"state dir %s was not fully merged into %s; its binding records stay in the source so a retry can finish it", src, canonical))
 			return res, err
@@ -708,11 +721,13 @@ func stateDirCityNames(dir string) (map[string]bool, int, error) {
 // transferred, so a partial move never strands a store in a source that can no
 // longer be attributed to to. done is false when a store could not transfer;
 // the caller must then keep the city's version before this step so a retry
-// reads the retained records and finishes the merge.
-func mergeStateDir(from, to string) (manual []string, done bool) {
+// reads the retained records and finishes the merge. blocked is true when the
+// source holds an entry only a person can move, which is manual work rather
+// than a state-read failure.
+func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 	entries, err := os.ReadDir(from)
 	if err != nil {
-		return []string{fmt.Sprintf("state dir %s: %v", from, err)}, false
+		return []string{fmt.Sprintf("state dir %s: %v", from, err)}, false, false
 	}
 	// An entry the merge does not know is a manual step. Report it before
 	// moving anything: the binding records stay in the source, so a retry can
@@ -724,7 +739,7 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 			continue
 		}
 		if !entry.IsDir() || (name != "activity" && name != "meta") {
-			return []string{fmt.Sprintf("state dir %s holds %q; move or delete it by hand", from, name)}, false
+			return []string{fmt.Sprintf("state dir %s holds %q; move or delete it by hand", from, name)}, false, true
 		}
 	}
 	done = true
@@ -745,13 +760,13 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 		}
 	}
 	if !done {
-		return manual, false
+		return manual, false, false
 	}
 	if bindings {
 		left, moveManual := moveStoreDir(from, to, "bindings")
 		manual = append(manual, moveManual...)
 		if left {
-			return manual, false
+			return manual, false, false
 		}
 	}
 	// Every store transferred: drop the source's marker so the source does not
@@ -760,7 +775,7 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 		manual = append(manual, fmt.Sprintf("state dir %s: remove version marker: %v", from, err))
 	}
 	removeEmptyDir(from)
-	return manual, true
+	return manual, true, false
 }
 
 // moveStoreDir moves every file of from/name into to/name, creating the

@@ -1127,8 +1127,11 @@ func TestMigrateCitiesManualStepDoesNotAdvanceMarker(t *testing.T) {
 	if len(alpha.Manual) != 1 || !strings.Contains(alpha.Manual[0], "helper (alpha--helper)") {
 		t.Errorf("manual = %v, want the foreign pane report", alpha.Manual)
 	}
-	if len(alpha.Steps) != 1 || alpha.Steps[0].Name != "merge-fallback-state" {
-		t.Errorf("steps = %+v, want only the applied merge step", alpha.Steps)
+	if len(alpha.Steps) != 2 || alpha.Steps[0].Name != "merge-fallback-state" || alpha.Steps[1].Name != "tagged-labels" {
+		t.Errorf("steps = %+v, want the applied merge and the attempted label step", alpha.Steps)
+	}
+	if len(alpha.Steps) == 2 && len(alpha.Steps[1].Touched) != 2 {
+		t.Errorf("label step touched = %v, want the session and tab it renamed", alpha.Steps[1].Touched)
 	}
 	if got, _ := readCityVersion(dir); got != 1 {
 		t.Fatalf("marker on disk = %d, want 1 (before tagged-labels)", got)
@@ -1253,8 +1256,11 @@ func TestMigrateCitiesUnknownEntryKeepsMergeManual(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 	alpha := cityReport(t, rep, "acme")
-	if alpha.To != 0 || !strings.Contains(alpha.Err, "junk") {
-		t.Fatalf("first run = %+v, want the merge refused with the unknown entry", alpha)
+	if alpha.To != 0 || alpha.Blocked != "merge-fallback-state" || alpha.Err != "" {
+		t.Fatalf("first run = %+v, want the merge blocked as manual work", alpha)
+	}
+	if len(alpha.Manual) == 0 || !strings.Contains(strings.Join(alpha.Manual, "; "), "junk") {
+		t.Errorf("manual = %v, want the unknown entry", alpha.Manual)
 	}
 	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
 		t.Errorf("bindings left the source while an unknown entry remains")
@@ -1266,8 +1272,11 @@ func TestMigrateCitiesUnknownEntryKeepsMergeManual(t *testing.T) {
 		t.Fatalf("second migrate: %v", err)
 	}
 	again := cityReport(t, second, "acme")
-	if again.To != 0 || !strings.Contains(again.Err, "junk") {
-		t.Errorf("second run = %+v, want the same refusal", again)
+	if again.To != 0 || again.Blocked != "merge-fallback-state" || again.Err != "" {
+		t.Errorf("second run = %+v, want the same manual blocker", again)
+	}
+	if len(again.Manual) == 0 || !strings.Contains(strings.Join(again.Manual, "; "), "junk") {
+		t.Errorf("second manual = %v, want the same entry", again.Manual)
 	}
 
 	// Removing the entry lets the merge finish.
