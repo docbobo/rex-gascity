@@ -427,6 +427,51 @@ stored aliases and keep resolving by the derived tab label (the town label for
 town-level names, `[rig] <rig>` or the legacy `Rig: <rig>` from the name split
 otherwise) and the pane label.
 
+## State version and the migration
+
+State is versioned per city at `<state base>/<city>/format-version`, and the
+current version is 2. A city at version 2 has no fallback state directory left
+to merge and no session, tab, pane or binding record still carrying a pre-tag
+label.
+
+Builds before the bracketed kind tags (ADR-0022) wrote `gc:<city>` session
+labels, `Rig: <rig>` tab labels and untagged pane labels `<agent> (<identity>)`.
+Some cities also keep their state under a fallback directory name (`default`, or
+the city name a caller inferred from its cwd) instead of the pinned one. Both
+spellings are read, so a pre-tag city keeps working until someone looks.
+
+The provider advances a city one ordered step at a time:
+
+1. **merge fallback state** — a fallback directory that names the city is
+   merged into the city's pinned directory. When both carry a version marker
+   they disagree, so it is reported as a manual step instead of guessed.
+2. **tagged labels** — each binding record whose stored labels are pre-tag is
+   rewritten to the tagged spellings, and the live session, tab and pane labels
+   are renamed to match. A record converts all-or-nothing: with no Rex server
+   the record and its live label are left untouched and the city stays behind. A
+   record whose live window is gone is reported, not rewritten.
+
+After a city's steps succeed the runner writes its `format-version`, so the next
+run skips it. A step is idempotent: a second run finds nothing to do. The walk
+advances each city independently, so a stalled Rex server leaves only that city
+behind; the others reach the current version in the same run.
+
+The provider answers `gc-runtime-rex migrate --doctor [--dry-run]`. The dry run
+is read-only and reports, per city, the step it would apply next and whether it
+can; `--doctor` applies. A manual step goes to stderr and keeps the exit code
+non-zero. The walk trusts a directory name only when it round-trips through the
+state-name encoding, and leaves an empty stray directory (a leftover fake test
+city) alone: writing a marker into it would invent state.
+
+The pack registers this as the `rex-gascity-runtime:rex-state-migrations` doctor
+check (`pack/doctor/rex-state-migrations/`). It is a warning (exit 1) while any
+city is behind or left a manual step, and an error (exit 2) only when the
+provider cannot be resolved or the state cannot be read. `gc doctor --fix`
+advances every city. Nothing migrates automatically, because renaming live
+labels is not something a session start should do. The decision, and why the
+pre-tag readers stay until the city is migrated, is
+[ADR-0030](adr/0030-state-migrates-per-city-through-versioned-steps.md).
+
 ## Sidecar State and Environment Variables
 
 Because RPP invokes `gc-runtime-rex` as a short-lived process per operation, pane bindings, activity observations, and session metadata are stored on disk per city.

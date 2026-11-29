@@ -259,6 +259,9 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	// version reports the build identity for the pack's doctor check. It is
 	// local and needs no city, state dir or Rex server, so it is answered
 	// before the provider is built.
+	if op == "migrate" {
+		return runMigrate(ctx, rest, stdout, stderr, d)
+	}
 	if op == "version" {
 		line, err := json.Marshal(versionReportFrom(currentBuildInfo(), buildVersion))
 		if err != nil {
@@ -500,6 +503,116 @@ func opKillObject(ctx context.Context, p rppProvider, args []string, stdin io.Re
 // signalled.
 func opServerStop(ctx context.Context, p rppProvider, _ []string, _ io.Reader, _ io.Writer) error {
 	return p.ServerStop(ctx)
+}
+
+// runMigrate answers the pack's state-migration row. `--dry-run` plans,
+// `--doctor` renders the pack doctor protocol, and the bare form prints the
+// JSON report. The provider walks every city dir under the state base and
+// advances each one independently, so the pack's run.sh/fix.sh only resolve
+// this binary and pass the mode through.
+//
+// Exit codes: 0 clean, 1 warning (a city is behind, deferred, or has a manual
+// step), 2 usage or an unreadable state.
+func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
+	opts := provider.MigrateOptions{
+		ProviderOptions: append([]provider.Option{provider.WithWarnings(stderr)}, d.providerOptions...),
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch arg {
+		case "--dry-run":
+			opts.DryRun = true
+		case "--doctor":
+			opts.Doctor = true
+		case "--from", "--to":
+			if i+1 >= len(args) {
+				fmt.Fprintf(stderr, "gc-runtime-rex: migrate: %s needs a number\n", arg)
+				return exitUnknown
+			}
+			i++
+			n, err := strconv.Atoi(args[i])
+			if err != nil {
+				fmt.Fprintf(stderr, "gc-runtime-rex: migrate: %s: %q is not a number\n", arg, args[i])
+				return exitUnknown
+			}
+			if arg == "--from" {
+				opts.From = n
+			} else {
+				opts.To = n
+			}
+		default:
+			fmt.Fprintf(stderr, "gc-runtime-rex: migrate: unexpected argument %q\n", arg)
+			return exitUnknown
+		}
+	}
+	rep, err := provider.MigrateCities(ctx, func(string) rex.Client { return d.newClient() }, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: migrate: %v\n", err)
+		return exitUnknown
+	}
+	if opts.Doctor {
+		reportMigrateDoctor(rep, stdout, stderr)
+	} else if err := json.NewEncoder(stdout).Encode(rep); err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: migrate: encode report: %v\n", err)
+		return exitFail
+	}
+	switch {
+	case rep.Failed():
+		return exitUnknown
+	case rep.Pending(), rep.Behind():
+		return exitFail
+	default:
+		return exitOK
+	}
+}
+
+// reportMigrateDoctor renders the pack doctor protocol: one verdict line on
+// stdout, one line per city, and manual steps or errors on stderr. The marker
+// is per city, so a city at the newest version is reported as done while a
+// city behind it keeps the row red.
+func reportMigrateDoctor(rep provider.MigrationReport, stdout, stderr io.Writer) {
+	behind := 0
+	for _, c := range rep.Cities {
+		if c.To < provider.StateVersion || len(c.Manual) > 0 || c.Deferred != "" || c.Err != "" {
+			behind++
+		}
+	}
+	switch {
+	case rep.Failed():
+		fmt.Fprintln(stdout, "the state migration could not read every city")
+	case len(rep.Cities) == 0:
+		fmt.Fprintln(stdout, "no city state to migrate")
+	case rep.DryRun && behind > 0:
+		fmt.Fprintf(stdout, "%d city state(s) need migration\n", behind)
+	case behind > 0:
+		fmt.Fprintf(stdout, "migrated %d of %d city state(s); %d still need attention\n",
+			len(rep.Cities)-behind, len(rep.Cities), behind)
+	default:
+		fmt.Fprintf(stdout, "every city state is at version %d\n", provider.StateVersion)
+	}
+	for _, c := range rep.Cities {
+		line := fmt.Sprintf("city %s: version %d -> %d", c.City, c.From, c.To)
+		if len(c.Steps) > 0 {
+			names := make([]string, 0, len(c.Steps))
+			for _, s := range c.Steps {
+				names = append(names, s.Name)
+			}
+			line += " (" + strings.Join(names, ", ") + ")"
+		}
+		if c.Deferred != "" {
+			line += "; stops before " + c.Deferred + " (Rex server unavailable)"
+		}
+		fmt.Fprintln(stdout, line)
+		if c.Err != "" {
+			fmt.Fprintf(stderr, "city %s: %s\n", c.City, c.Err)
+		}
+		for _, m := range c.Manual {
+			fmt.Fprintf(stderr, "city %s: %s\n", c.City, m)
+		}
+	}
+	if rep.DryRun && behind > 0 {
+		fmt.Fprintln(stdout, "run `gc doctor --fix` to apply the plan")
+	}
 }
 
 // opAttach answers gc's attach call with a hint instead of a pty passthrough.

@@ -33,6 +33,7 @@ rex-gascity/
     install.sh                      release installer, and --from-source
     doctor/rex-binary/              gc doctor check: run.sh, fix.sh, doctor.toml
     doctor/rex-ui/                  gc doctor check for the Gas City UI
+    doctor/rex-state-migrations/    gc doctor check: per-city state version steps
     rex-min-version                 the rex CLI archive CI installs for conformance
     rex-min-api-revision            the oldest rex CLI API revision the pack drives
     release.sh                      the only publisher
@@ -195,6 +196,7 @@ The provider check is `rex-gascity-runtime:rex-binary`. The UI check, `rex-gasci
 | Provider | The cache is cold. The binary is not executable. The handshake is not RPP v0. A determined version differs from `[pack] version`. | The version cannot be determined (a source build, or an older binary with no `version` op). |
 | Shim | `[pack] version`, `bin/_lib.sh` or the cache path is missing. No release asset exists for this platform. | |
 | rex CLI | It is not on `PATH` (or in `GC_REX_BIN`). It is not executable. | It is below `pack/rex-min-api-revision`. The API revision cannot be determined. |
+| State | `gc-runtime-rex` cannot resolve the state, or a step left a manual step it will not take. | A city is behind the current state version, so a merge or a label step is left to do. |
 
 The provider version compares equal after a leading `v` and any `+build-metadata` suffix are stripped. A tagged `v2026.11.06` and a `-ldflags`-stamped `2026.11.06` match. `make build` stamps `[pack] version`.
 
@@ -314,6 +316,7 @@ sh pack/tests/check-docs.sh       # runs the sh fences of the operator docs
 | `check-doc-links.sh` | Every `docs/…md` path a tracked file names exists, every doc is listed in `docs/README.md` or `docs/adr/README.md`, and `docs/` has no subdirectory but `adr/`. |
 | `check-doc-links-selftest.sh` | `check-doc-links.sh` rejects a `docs/` link that does not resolve from its containing document. A bare-filename link still passes. |
 | `check-installer.sh` | `pack/install.sh` works over fake `curl`, `gh` and `uname`, including checksum, platform and destination failures. |
+| `check-state-migrations.sh` | The state-migration doctor row passes `migrate --doctor [--dry-run]` through and keeps the provider's exit code, verdict and fix path. |
 | `check-runtime-shim.sh` | The self-installing shim handles a cache hit, a cache miss, the deadline, a platform rejection and clean stdout. |
 | `check-doctor-rex-version.sh` | The doctor check fails on an older rex CLI and passes on an equal or newer one. |
 | `check-trace-stats.sh` | `scripts/provider-trace-stats.sh` prints the golden table. It skips with no `jq`. |

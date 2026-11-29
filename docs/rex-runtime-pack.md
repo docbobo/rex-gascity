@@ -167,6 +167,34 @@ constraint tracks the major line: `--version '^2026.11.08'` matches later
 2026 releases and not a 2027 release. `gc import upgrade rex` then moves to
 the newest matching tag.
 
+## State migrations
+
+State is versioned per city at `<state base>/<city>/format-version`, and the
+current version is 2. A city at version 2 has no fallback state directory left
+to merge and no session, tab, pane or binding record still carrying a pre-tag
+label.
+
+Builds before the bracketed kind tags wrote `gc:<city>` session labels,
+`Rig: <rig>` tab labels and untagged pane labels, and some cities keep their
+state under a fallback directory name. `gc doctor` reports any city still
+behind as `rex-gascity-runtime:rex-state-migrations` (a warning, exit 1).
+`gc doctor --fix` advances each city one ordered step at a time: it merges a
+fallback state directory into the city's pinned one, then renames the live
+session, tab and pane labels and rewrites each binding record to match, and
+records the version. Each city advances independently, so a stalled Rex server
+leaves only that city behind.
+
+Both scripts only resolve the provider and run
+`gc-runtime-rex migrate --doctor [--dry-run]`; the migration itself is in the
+provider. The dry run is read-only.
+
+Nothing migrates automatically. A record converts all-or-nothing: when Rex is
+unreachable the fix leaves that record and its live label untouched and reports
+the manual step instead of guessing. A record whose live window is gone is
+reported, not rewritten. A second run finds nothing left to do. The decision,
+and why the pre-tag readers stay until the city is migrated, is
+[ADR-0030](adr/0030-state-migrates-per-city-through-versioned-steps.md).
+
 ## Gas City UI
 
 A second check, `rex-gascity-runtime:rex-ui`, covers the Gas City UI, a Rex
