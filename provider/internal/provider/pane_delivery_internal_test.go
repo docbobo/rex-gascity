@@ -145,11 +145,11 @@ func TestStartupNudgeIgnoresAttachedDraft(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{attachBlock: "> half a sentence"}
 	p := startupProvider(attachedViewFake{fake})
 
-	if err := p.Start(context.Background(), activityName, provider.Config{
+	if err := p.StartNew(context.Background(), activityName, provider.Config{
 		Argv:  []string{"claude"},
 		Nudge: "hello agent",
 	}); err != nil {
-		t.Fatalf("Start: %v", err)
+		t.Fatalf("StartNew: %v", err)
 	}
 	if !wroteText(fake) {
 		t.Errorf("block ops = %v, want the startup seed written despite the draft", ops(fake))

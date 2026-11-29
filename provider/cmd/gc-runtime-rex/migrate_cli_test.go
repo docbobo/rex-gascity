@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/docbobo/rex-gascity/internal/provider"
 	"github.com/docbobo/rex-gascity/internal/rex"
 	"github.com/docbobo/rex-gascity/internal/rex/faketest"
 )
@@ -39,10 +40,17 @@ func readFileString(t *testing.T, path string) string {
 // client so the label step never needs a live server.
 func runMigrateCLI(t *testing.T, base string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
+	return runMigrateCLIClient(t, base, func() rex.Client { return faketest.New() }, args...)
+}
+
+// runMigrateCLIClient is runMigrateCLI with a caller-chosen Rex client factory,
+// for the cases that need Rex down or a stale live view.
+func runMigrateCLIClient(t *testing.T, base string, client func() rex.Client, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
 	t.Setenv("GC_EXEC_STATE_DIR", base)
 	t.Setenv("GC_REX_STATE_DIR", "")
 	var out, errOut bytes.Buffer
-	d := deps{newClient: func() rex.Client { return faketest.New() }}
+	d := deps{newClient: client}
 	code = runMigrate(context.Background(), args, &out, &errOut, d)
 	return code, out.String(), errOut.String()
 }
@@ -74,6 +82,97 @@ func TestMigrateCLIDryRunWritesNothingAndMapsExit(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("clean exit = %d, want %d; stdout=%q stderr=%q", code, exitOK, stdout, stderr)
 	}
+}
+
+// TestMigrateCLICompleteMigrationExitsZero proves a run that advances a city
+// from 0 to the newest version is clean: the applied steps are what the run did,
+// not work left over, so the row exits 0 and agrees with its own verdict line.
+// The same plan in a dry run is still a warning because nothing was applied.
+func TestMigrateCLICompleteMigrationExitsZero(t *testing.T) {
+	base := t.TempDir()
+	alpha := writeCityVersion(t, base, "alpha", "0")
+
+	code, stdout, stderr := runMigrateCLI(t, base, "--doctor", "--dry-run")
+	if code != exitFail {
+		t.Fatalf("dry-run exit = %d, want %d (planned work is a warning); stdout=%q stderr=%q", code, exitFail, stdout, stderr)
+	}
+
+	code, stdout, stderr = runMigrateCLI(t, base, "--doctor")
+	if code != exitOK {
+		t.Fatalf("complete migrate exit = %d, want %d; stdout=%q stderr=%q", code, exitOK, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "every city state is at version 2") {
+		t.Fatalf("migrate stdout = %q, want the current-version verdict", stdout)
+	}
+	if got := readFileString(t, alpha); got != "2" {
+		t.Fatalf("alpha marker = %q after migrate, want 2", got)
+	}
+
+	// The bare JSON form maps the same report to the same exit code.
+	code, stdout, stderr = runMigrateCLI(t, base)
+	if code != exitOK {
+		t.Fatalf("second migrate exit = %d, want %d; stdout=%q stderr=%q", code, exitOK, stdout, stderr)
+	}
+}
+
+// TestMigrateCLIWorkLeftOverStaysAWarning proves a real run that applied every
+// step still exits 1 when work is left for the operator: a deferred step (Rex
+// unavailable) and a stale record both stay visible, so exit 0 never hides
+// them.
+func TestMigrateCLIWorkLeftOverStaysAWarning(t *testing.T) {
+	rec := provider.Binding{
+		Name:         provider.SessionName("alpha--worker"),
+		SessionID:    rex.SessionID("session:alpha"),
+		SessionLabel: "gc:alpha",
+		WindowID:     rex.WindowID("window:alpha"),
+		BlockID:      rex.BlockID("block:alpha"),
+		TabLabel:     "Rig: alpha",
+		PaneLabel:    "worker (alpha--worker)",
+	}
+	seed := func(t *testing.T) (string, string) {
+		t.Helper()
+		base := t.TempDir()
+		marker := writeCityVersion(t, base, "alpha", "0")
+		if err := provider.NewFileStore(filepath.Join(base, "alpha", "bindings")).Write(rec.Name, rec); err != nil {
+			t.Fatalf("seed record: %v", err)
+		}
+		return base, marker
+	}
+
+	t.Run("deferred", func(t *testing.T) {
+		base, marker := seed(t)
+		fake := faketest.New()
+		fake.ListSessionsErr = rex.ErrUnavailable
+		code, stdout, stderr := runMigrateCLIClient(t, base, func() rex.Client { return fake }, "--doctor")
+		if code != exitFail {
+			t.Fatalf("deferred exit = %d, want %d; stdout=%q stderr=%q", code, exitFail, stdout, stderr)
+		}
+		if got := readFileString(t, marker); got != "1" {
+			t.Fatalf("marker = %q, want 1 (merge applied, labels deferred)", got)
+		}
+		if !strings.Contains(stdout, "still need attention") {
+			t.Fatalf("stdout = %q, want the attention verdict", stdout)
+		}
+	})
+
+	t.Run("manual", func(t *testing.T) {
+		base, marker := seed(t)
+		fake := faketest.New()
+		fake.SessionViewErr = rex.ErrNotFound // the record's window is gone
+		code, stdout, stderr := runMigrateCLIClient(t, base, func() rex.Client { return fake }, "--doctor")
+		if code != exitFail {
+			t.Fatalf("manual exit = %d, want %d; stdout=%q stderr=%q", code, exitFail, stdout, stderr)
+		}
+		if got := readFileString(t, marker); got != "2" {
+			t.Fatalf("marker = %q, want 2 (both steps ran)", got)
+		}
+		if !strings.Contains(stdout, "still need attention") {
+			t.Fatalf("stdout = %q, want the attention verdict", stdout)
+		}
+		if !strings.Contains(stderr, "is stale") {
+			t.Fatalf("stderr = %q, want the stale-record step", stderr)
+		}
+	})
 }
 
 // TestMigrateCLIRejectsBadRange proves the usage errors keep exit 2 so the
