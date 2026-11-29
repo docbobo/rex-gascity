@@ -31,6 +31,9 @@ for _, name in ipairs({
 	"send",
 	"report",
 	"status",
+	"catalogue",
+	"client",
+	"stopcity",
 	"actions",
 }) do
 	package.loaded["gascity." .. name] = nil
