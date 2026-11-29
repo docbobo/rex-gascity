@@ -491,7 +491,10 @@ is read-only and reports, per city, the step it would apply next and whether it
 can; `--doctor` applies. A manual step goes to stderr and keeps the exit code
 non-zero. The walk trusts a directory name only when it round-trips through the
 state-name encoding, and leaves an empty stray directory (a leftover fake test
-city) alone: writing a marker into it would invent state.
+city) alone: writing a marker into it would invent state. A missing or empty
+`bindings` directory is absence; any other read error (for example, permission
+denied) is reported against that city as a failed entry, so a run that cannot
+inspect a city never looks like an empty success.
 
 The pack registers this as the `rex-gascity-runtime:rex-state-migrations` doctor
 check (`pack/doctor/rex-state-migrations/`). It is a warning (exit 1) while any

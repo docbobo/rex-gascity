@@ -216,3 +216,30 @@ func TestMigrateCLIRejectsBadRange(t *testing.T) {
 		}
 	}
 }
+
+// TestMigrateCLIReportsUnreadableCity proves a city state dir whose bindings
+// cannot be inspected is an error (exit 2) that names the city, not a silent
+// skip that lets an otherwise empty run exit 0. "bindings" being a regular
+// file makes ReadDir fail with a non-absence error, the case a permission
+// denial also hits.
+func TestMigrateCLIReportsUnreadableCity(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "broken-city")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bindings"), []byte("not a dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := runMigrateCLI(t, base, "--doctor")
+	if code != exitUnknown {
+		t.Fatalf("exit = %d, want %d (error); stdout=%q stderr=%q", code, exitUnknown, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "could not read every city") {
+		t.Errorf("stdout = %q, want the unreadable-state verdict", stdout)
+	}
+	if !strings.Contains(stderr, "broken-city") {
+		t.Errorf("stderr = %q, want the affected city named", stderr)
+	}
+}
