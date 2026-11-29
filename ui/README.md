@@ -295,6 +295,11 @@ that matter - the one running the action, with its settings and checkout, and
 the one that owns the panes - and says when they are the same. It also reports
 the pane's directory, the city it is in, the cities gc lists, and the recipient.
 
+When `rex do` targets a host without naming a session, the probe uses that
+host's only session. A host with several sessions has no unambiguous one: the
+report says `no session to probe in` and names them, so run again with `-s` to
+choose.
+
 From the palette or its key it opens a pane with the facts, an icon for each,
 labels in grey and the heading in cyan. A fact that is in trouble, such as a
 missing settings file, stands out in red. The icon and the colour come from the
