@@ -13,12 +13,6 @@ function M.walk_up_city(variable)
 	return shell.city_walk(variable)
 end
 
--- gc's city list, one absolute path per line. Any absolute path counts, so
--- this does not depend on how gc lines its table up.
-function M.cities_awk()
-	return "awk '{ sub(/^[ \\t]+/, \"\"); if ($0 ~ /^\\//) print }'"
-end
-
 -- Reads rows back as one line, since the answer is read off the screen, where
 -- a long line is broken into rows.
 function M.one_line_json()

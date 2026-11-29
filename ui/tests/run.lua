@@ -631,14 +631,6 @@ test("fragments: the walk-up stops at the filesystem root", function()
 	equal(out, "__status=0\n", "nothing, and no loop")
 end)
 
-test("fragments: the awk split keeps only absolute paths", function()
-	local dir = scratch()
-	write_file(dir .. "/rows", "  /cities/one\n/cities/two\nalpha /x\n")
-	local out = run_fragment("cat rows | " .. fragments.cities_awk(), { dir = dir })
-	remove(dir)
-	equal(out, "/cities/one\n/cities/two\n__status=0\n", "the two paths, trimmed")
-end)
-
 test("fragments: the tr strip leaves one JSON line", function()
 	local dir = scratch()
 	write_file(dir .. "/rows", '{"rigs":[\n{"name":"alpha"}\n]}\n')
@@ -1150,7 +1142,7 @@ end)
 
 test("action: a pane inside a city sends there without asking", function()
 	stub.pane_cwd = "/work/one"
-	stub.format = probe_answer({ "@@pane|/work/one", "@@city|/cities/two" })
+	stub.format = probe_answer({ "@@pane|/work/one", '@@cities|{"cities":[{"name":"two","path":"/cities/two"}]}' })
 	local ok, result = run_action({ body = "hello" })
 	truthy(ok, "no error: " .. tostring(result))
 	equal(stub.picks, nil, "did not ask")
@@ -1162,7 +1154,8 @@ end)
 
 test("action: one city on the machine is used without asking", function()
 	stub.pane_cwd = "/work/nowhere"
-	stub.format = probe_answer({ "@@city|/cities/one" })
+	stub.format = probe_answer({ '@@cities|{"cities":[{"name":"one","path":"/cities/one"}]}' })
+	stub.json_value = { cities = { { name = "one", path = "/cities/one" } } }
 	local ok, result = run_action({ body = "hello" })
 	truthy(ok, "no error: " .. tostring(result))
 	equal(stub.picks, nil, "did not ask")
@@ -1171,7 +1164,13 @@ end)
 
 test("action: several cities are offered", function()
 	stub.pane_cwd = "/work/nowhere"
-	stub.format = probe_answer({ "@@city|/cities/one", "@@city|/cities/two" })
+	stub.format = probe_answer({
+		'@@cities|{"cities":[{"name":"one","path":"/cities/one"},{"name":"two","path":"/cities/two"}]}',
+	})
+	stub.json_value = { cities = {
+		{ name = "one", path = "/cities/one" },
+		{ name = "two", path = "/cities/two" },
+	} }
 	stub.picked = "/cities/two"
 	local ok, result = run_action({ body = "hello" })
 	truthy(ok, "no error: " .. tostring(result))
@@ -1188,7 +1187,13 @@ end)
 
 test("action: cancelling the city question sends nothing", function()
 	stub.pane_cwd = "/work/nowhere"
-	stub.format = probe_answer({ "@@city|/cities/one", "@@city|/cities/two" })
+	stub.format = probe_answer({
+		'@@cities|{"cities":[{"name":"one","path":"/cities/one"},{"name":"two","path":"/cities/two"}]}',
+	})
+	stub.json_value = { cities = {
+		{ name = "one", path = "/cities/one" },
+		{ name = "two", path = "/cities/two" },
+	} }
 	stub.picked = nil
 	local ok, result = run_action({ body = "hello" })
 	truthy(ok, "no error")
@@ -1375,13 +1380,38 @@ test("probe: no session at all is the same plain absence", function()
 	equal(#stub.blocks, 0, "no block was made")
 end)
 
-test("machine: reads the name, the pane's city, and the listed cities", function()
+test("machine: reads the name, the pane's city, and gc's JSON city list", function()
+	stub.json_value = { cities = {
+		{ name = "a", path = "/a" },
+		{ name = "b", path = "/b" },
+		{ name = "a", path = "/a" },
+	} }
 	local answer = machine.parse(
-		"@@host|Mac-Mini\n@@pane|/work/city\n@@city|/a\n@@city|/b\n@@city|/a"
+		'@@host|Mac-Mini\n@@pane|/work/city\n@@cities|'
+			.. '{"cities":[{"name":"a","path":"/a"},{"name":"b","path":"/b"},{"name":"a","path":"/a"}]}'
 	)
 	equal(answer.host, "Mac-Mini", "the machine's name")
 	equal(answer.city, "/work/city", "the city the pane is in")
 	same(answer.cities, { "/a", "/b" }, "the listed cities, without repeats")
+end)
+
+test("machine: a two-city table becomes both city paths", function()
+	stub.json_value = { cities = {
+		{ name = "Shady_Sands", path = "/home/admin/Shady_Sands" },
+		{ name = "New_Vegas", path = "/home/admin/New_Vegas" },
+	} }
+	local answer = machine.parse(
+		'@@host|m\n@@cities|'
+			.. '{"cities":[{"name":"Shady_Sands","path":"/home/admin/Shady_Sands"},'
+			.. '{"name":"New_Vegas","path":"/home/admin/New_Vegas"}],"ok":true}'
+	)
+	same(answer.cities, { "/home/admin/Shady_Sands", "/home/admin/New_Vegas" }, "both paths")
+end)
+
+test("machine: an unreadable city list leaves no cities", function()
+	local answer = machine.parse("@@host|m\n@@cities|NAME         PATH")
+	equal(answer.host, "m", "the rest of the answer still reads")
+	equal(#answer.cities, 0, "no cities to offer")
 end)
 
 test("machine: an empty answer has nothing", function()
@@ -1391,12 +1421,20 @@ test("machine: an empty answer has nothing", function()
 	equal(#answer.cities, 0, "no cities")
 end)
 
-test("machine: asks for its name, the pane's city, and gc's list", function()
+local CITY_JSON = '{"cities":[{"name":"one","path":"/cities/one"},{"name":"two","path":"/cities/two"}],"ok":true}'
+
+test("machine: asks for its name, the pane's city, and gc's JSON list", function()
 	local dir = scratch()
 	install(dir .. "/bin", "hostname", "#!/bin/sh\nprintf 'test-machine\\n'\n")
+	-- The table is what `gc cities` prints for a person; the script must read
+	-- the JSON reply, where a path may hold spaces and no column is padded.
 	install(dir .. "/bin", "gc", table.concat({
 		"#!/bin/sh",
-		'case " $* " in *" cities "*) printf "  /cities/one\\n/cities/two\\n" ;; *) exit 9 ;; esac',
+		'case " $* " in',
+		'\t*" cities --json "*) printf \'%s\\n\' ' .. text.quote(CITY_JSON) .. ' ;;',
+		'\t*" cities "*) printf "NAME         PATH\\none           /cities/one\\ntwo           /cities/two\\n" ;;',
+		"\t*) exit 9 ;;",
+		"esac",
 	}, "\n") .. "\n")
 	write_file(dir .. "/city.toml", "")
 	stub.format = probe_answer({})
@@ -1410,19 +1448,22 @@ test("machine: asks for its name, the pane's city, and gc's list", function()
 	local rows = assert(codec.read(out))
 	equal(
 		rows.output,
-		"@@host|test-machine\n@@pane|" .. dir .. "\n@@city|/cities/one\n@@city|/cities/two",
+		"@@host|test-machine\n@@pane|" .. dir .. "\n@@cities|" .. CITY_JSON,
 		"the rows"
 	)
 	equal(rows.status, 0, "the status")
 end)
 
-test("machine: a city path wrapped across rows is recovered", function()
-	local answer = machine.parse("@@city|/srv/very-long/\nGas City\ncity|/other")
-	same(answer.cities, { "/srv/very-long/Gas City", "/other" }, "the wrapped path and the next city")
+test("machine: a city list wrapped across rows is recovered", function()
+	stub.json_value = { cities = { { path = "/srv/very-long/Gas City" } } }
+	local answer = machine.parse('@@cities|{"cities":[{"path":"/srv/very-long/\nGas City"}]}')
+	equal(stub.json_text, '{"cities":[{"path":"/srv/very-long/Gas City"}]}', "the joined JSON")
+	same(answer.cities, { "/srv/very-long/Gas City" }, "the wrapped JSON rejoined")
 end)
 
 test("machine: reads a city path with a space in it", function()
-	local answer = machine.parse("@@city|/srv/Gas City")
+	stub.json_value = { cities = { { path = "/srv/Gas City" } } }
+	local answer = machine.parse('@@cities|{"cities":[{"path":"/srv/Gas City"}]}')
 	equal(answer.cities[1], "/srv/Gas City", "the space is kept")
 end)
 
@@ -1431,9 +1472,13 @@ test("machine: the city list is parsed without splitting on spaces", function()
 	install(dir .. "/bin", "hostname", "#!/bin/sh\nprintf 'm\\n'\n")
 	install(dir .. "/bin", "gc", table.concat({
 		"#!/bin/sh",
-		'case " $* " in *" cities "*) printf "  /srv/Gas City\\n/cities/two\\n" ;; *) exit 9 ;; esac',
+		'case " $* " in *" cities "*) printf \'%s\\n\' ' .. text.quote('{"cities":[{"path":"/srv/Gas City"},{"path":"/cities/two"}]}') .. ' ;; *) exit 9 ;; esac',
 	}, "\n") .. "\n")
 	stub.format = probe_answer({})
+	stub.json_value = { cities = {
+		{ path = "/srv/Gas City" },
+		{ path = "/cities/two" },
+	} }
 	machine.ask(config.resolve(nil), { session_id = "session:1" }, { cwd = dir .. "/work" })
 	local out = run_wrapped(stub.blocks[1].options.command[3], {
 		dir = dir,
@@ -2473,9 +2518,13 @@ end)
 test("status action: without a city argument it asks and uses the chosen city", function()
 	stub.pane_cwd = "/work/nowhere"
 	stub.format = {
-		probe_answer({ "@@city|/cities/one", "@@city|/cities/two" }),
+		probe_answer({ '@@cities|{"cities":[{"name":"one","path":"/cities/one"},{"name":"two","path":"/cities/two"}]}' }),
 		probe_answer({ "@@city|/cities/two", "@@server|/tmp/rex.sock", "@@config|0", "@@import|rex|" .. REX_PACK }),
 	}
+	stub.json_value = { cities = {
+		{ name = "one", path = "/cities/one" },
+		{ name = "two", path = "/cities/two" },
+	} }
 	stub.picked = "/cities/two"
 	local ok, result, sent = run_status({})
 	truthy(ok, "no error: " .. tostring(result))
@@ -3044,7 +3093,13 @@ end)
 
 test("report: lists the cities the pane's machine offers", function()
 	stub.pane_cwd = "/work/nowhere"
-	stub.format = probe_answer({ "@@city|/cities/one", "@@city|/cities/two" })
+	stub.format = probe_answer({
+		'@@cities|{"cities":[{"name":"one","path":"/cities/one"},{"name":"two","path":"/cities/two"}]}',
+	})
+	stub.json_value = { cities = {
+		{ name = "one", path = "/cities/one" },
+		{ name = "two", path = "/cities/two" },
+	} }
 	local output = report.build(app_with({}), "block:1", nil)
 	contains(output, "none above the pane", "no pane city")
 	contains(output, "/cities/one, /cities/two", "both cities")
