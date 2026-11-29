@@ -443,9 +443,12 @@ spellings are read, so a pre-tag city keeps working until someone looks.
 The provider advances a city one ordered step at a time:
 
 1. **merge fallback state** — a fallback directory that names the city is
-   merged into the city's pinned directory. When both directories carry a
-   readable version marker, the merge is refused and reported as a manual step
-   instead of guessed: reconcile the two directories by hand, even when their
+   merged into the city's pinned directory. A record filename present in both
+   directories is a canonical-copy conflict: the destination copy wins and the
+   source entry is retired, so a completed merge leaves no source behind to
+   replay. When both directories carry a readable version marker, the merge is
+   refused and reported as a manual step instead of guessed: reconcile the two
+   directories by hand, even when their
    marker values match. A source whose marker cannot be read is a different
    case: that source is left in place and reported, while other sources may
    already have transferred into the destination; the city stays at the version

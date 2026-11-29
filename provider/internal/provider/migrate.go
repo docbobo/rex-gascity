@@ -714,8 +714,9 @@ func stateDirCityNames(dir string) (map[string]bool, int, error) {
 }
 
 // mergeStateDir moves the sidecar stores of a fallback state dir from into to.
-// A name that exists in both is left in both and reported: the canonical copy
-// wins, and the operator decides about the other. The source's own version
+// A name that exists in both is retired from the source: the canonical copy in
+// the destination wins, and leaving the source entry behind would make a
+// finished merge look pending on every later run. The source's own version
 // marker is discarded, never copied: the destination keeps its version. The
 // directories the merge empties are removed, so a second run finds nothing.
 //
@@ -782,12 +783,13 @@ func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 }
 
 // moveStoreDir moves every file of from/name into to/name, creating the
-// destination store. left is true when a file could neither be moved nor found
-// in the destination, so the store did not fully transfer. A name in both is a
-// collision: the destination copy wins and the source copy is left for the
-// operator; because the destination already holds that record, the store's
-// data is transferred. A directory where a record file must go is an
-// obstruction, not a canonical copy: it leaves the store incomplete.
+// destination store. left is true when a file could neither be moved, retired
+// nor found in the destination, so the store did not fully transfer. A name in
+// both is a collision: the destination copy wins and the source copy is
+// retired; because the destination already holds that record, the store's data
+// is transferred even when the source entry could not be removed. A directory
+// where a record file must go is an obstruction, not a canonical copy: it
+// leaves the store incomplete.
 func moveStoreDir(from, to, name string) (left bool, manual []string) {
 	src := filepath.Join(from, name)
 	dst := filepath.Join(to, name)
@@ -807,7 +809,16 @@ func moveStoreDir(from, to, name string) (left bool, manual []string) {
 				left = true
 				continue
 			}
-			manual = append(manual, fmt.Sprintf("%s/%s exists in both %s and %s; the canonical copy wins", name, file.Name(), from, to))
+			// The destination copy is canonical, so the merge has already decided
+			// this record. Retire the source entry instead of leaving it behind:
+			// a leftover source file keeps the source dir alive, so every later
+			// run re-finds it as a fallback source, lowers the marker and replays
+			// the merge and the Rex-backed tag step for a city that already
+			// finished. An obstruction above still keeps its source for retry.
+			if rerr := os.Remove(s); rerr != nil {
+				manual = append(manual, fmt.Sprintf("%s/%s exists in both %s and %s; the canonical copy wins but the source copy could not be removed: %v", name, file.Name(), from, to, rerr))
+				left = true
+			}
 			continue
 		}
 		if err := os.Rename(s, d); err != nil {
