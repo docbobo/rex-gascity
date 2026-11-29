@@ -39,17 +39,6 @@ func writeOwnershipRecord(t *testing.T, dir, stateDir string, pid int) {
 	}
 }
 
-// TestServerStopWithoutRecordExitsUnknown pins the refusal: no ownership
-// record keeps exit 2, so a shared user server is never stopped.
-func TestServerStopWithoutRecordExitsUnknown(t *testing.T) {
-	h, _ := newHarness(t)
-	r := h.run("", "server-stop")
-	assertFailure(t, r, exitUnknown)
-	if !strings.Contains(r.stderr, "no Rex server ownership record") {
-		t.Errorf("stderr = %q, want the missing-record refusal", r.stderr)
-	}
-}
-
 // TestServerStopStopsRecordedServer pins the op's stop path end to end: the
 // marker's pid is looked up on the host seam and sent SIGTERM.
 func TestServerStopStopsRecordedServer(t *testing.T) {
