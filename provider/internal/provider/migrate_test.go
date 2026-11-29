@@ -636,6 +636,54 @@ func TestMigratePartialMergeKeepsOwnershipForRetry(t *testing.T) {
 	}
 }
 
+// TestMigrateCitiesRetriesSourceWithUnnamedBinding proves a source held back
+// for an unnamed binding does not mark the merge complete: the destination
+// stays at the pre-merge version, and the next run merges once the operator
+// splits the source.
+func TestMigrateCitiesRetriesSourceWithUnnamedBinding(t *testing.T) {
+	base := migrateBase(t)
+	canonical := seedMigrateCity(t, base, "acme", migrateRecord("acme"))
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	unlabeled := migrateRecord("stray")
+	unlabeled.Name = SessionName("stray--worker")
+	unlabeled.SessionLabel = "worker (stray--worker)"
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(unlabeled.Name, unlabeled); err != nil {
+		t.Fatalf("seed unlabeled binding: %v", err)
+	}
+	fake := migrateFake("acme")
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	acme := cityReport(t, rep, "acme")
+	if acme.To != 0 {
+		t.Errorf("acme = %+v, want it held before the merge while the source stays unrepaired", acme)
+	}
+	if len(acme.Manual) == 0 {
+		t.Errorf("acme report has no manual step: %+v", acme)
+	}
+	if fileExists(cityVersionPath(canonical)) {
+		t.Errorf("acme recorded a version while its merge is blocked")
+	}
+	for _, name := range []SessionName{migrateRecord("acme").Name, unlabeled.Name} {
+		if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(name); !ok {
+			t.Errorf("record %q left the source dir despite the manual report", name)
+		}
+	}
+
+	// Once the operator splits the source, the next run plans the merge again
+	// and reaches the newest version.
+	NewFileStore(filepath.Join(legacy, "bindings")).Delete(unlabeled.Name)
+	second, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	if got := cityReport(t, second, "acme"); got.To != StateVersion || got.Err != "" {
+		t.Errorf("acme on retry = %+v, want it to reach %d", got, StateVersion)
+	}
+}
+
 func TestMigrateEffectiveCityFromDefault(t *testing.T) {
 	base := migrateBase(t)
 	dir := filepath.Join(base, "default")
