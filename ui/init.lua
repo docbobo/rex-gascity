@@ -400,7 +400,19 @@ local function open_pane(ctx, spec)
 		options = opts,
 	})
 
-	local result, err = rex.session.new_split({
+	local srv = session_server(ctx)
+	local session_id = ctx and ctx.session_id
+	if session_id == nil or session_id == "" then
+		rex.log("error", "gascity: open pane: no session to open it in")
+		return nil
+	end
+
+	-- The session may live on another server, reached the same way the probe
+	-- reaches it: attach its stream, then call through it.
+	srv.call("session.attach", { session_id = session_id })
+
+	local result, err = srv.session.new_split({
+		session_id = session_id,
 		anchor_id = ctx.block_id,
 		direction = "horizontal",
 		side = "after",
@@ -412,7 +424,13 @@ local function open_pane(ctx, spec)
 		return nil
 	end
 	local ids = result.block_ids
-	return ids and ids[1]
+	local id = ids and ids[1]
+	-- Creating the split focuses it, but the app can leave focus on the pane
+	-- the Control Center opened from, so focus the new pane again.
+	if id ~= nil then
+		srv.session.focus_block({ session_id = session_id, block_id = id })
+	end
+	return id
 end
 
 --#region Control Center
@@ -433,11 +451,25 @@ local function rig_entry(rig)
 	local subtitle = rig.path
 	if rig.running then
 		subtitle = subtitle .. " \194\183 running"
+	elseif rig.suspended then
+		subtitle = subtitle .. " \194\183 suspended"
 	end
+
+	-- One icon per state: headquarters, a live rig, a suspended one.
+	local icon = "gear"
+	if rig.hq then
+		icon = "star"
+	elseif rig.running then
+		icon = "terminal"
+	elseif rig.suspended then
+		icon = "clock"
+	end
+
 	return {
 		id = rig.name,
 		title = rig.name,
 		subtitle = subtitle,
+		icon = icon,
 		run = function(ctx)
 			return open_pane(ctx, { cwd = rig.path })
 		end,
