@@ -352,6 +352,12 @@ func TestWorkspaceNameReadsTOMLStringForms(t *testing.T) {
 		{"basic rejects invalid utf8", "[workspace]\nname = \"Op\xffHub\"\n", ""},
 		{"other table", "[session]\nname = 'Operations'\n", ""},
 		{"unquoted value", "[workspace]\nname = Operations\n", ""},
+		{"unicode escape", "[workspace]\nname = \"Op\\u0041Hub\"\n", "OpAHub"},
+		{"max scalar escape", "[workspace]\nname = \"Op\\U0010FFFFHub\"\n", "Op\U0010FFFFHub"},
+		{"escape above max scalar", "[workspace]\nname = \"Op\\U00110000Hub\"\n", ""},
+		{"surrogate escape", "[workspace]\nname = \"Op\\uD800Hub\"\n", ""},
+		{"oversized escape", "[workspace]\nname = \"Op\\UFFFFFFFFHub\"\n", ""},
+		{"truncated escape", "[workspace]\nname = \"Op\\u01\"\n", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.label, func(t *testing.T) {

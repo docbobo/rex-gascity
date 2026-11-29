@@ -409,10 +409,17 @@ func tomlHexRune(s string, start, n int) (rune, bool) {
 		return 0, false
 	}
 	v, err := strconv.ParseUint(s[start:start+n], 16, 32)
-	if err != nil || !utf8.ValidRune(rune(v)) {
+	if err != nil || v > 0x10FFFF { // 0x10FFFF is the last Unicode scalar value.
 		return 0, false
 	}
-	return rune(v), true
+	// The bound above keeps the conversion in range: rune is int32, and
+	// 0x10FFFF is well below MaxInt32. ValidRune still rejects the
+	// surrogate range, which is not a Unicode scalar value.
+	r := rune(v)
+	if !utf8.ValidRune(r) {
+		return 0, false
+	}
+	return r, true
 }
 
 // stripTOMLComment drops a # comment that is not inside a string. Both TOML
