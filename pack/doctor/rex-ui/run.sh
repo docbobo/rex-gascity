@@ -21,24 +21,15 @@ set -eu
 # pack check is not guaranteed. The script sits at <pack>/doctor/rex-ui/.
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 pack_dir=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
-pack_toml=$pack_dir/pack.toml
 
-# The declared version and the cache helpers come from the pack. A missing
-# helper is pack repair, not a host problem, so it is reported as an error.
+# The declared version and the cache helpers come from the pack, through the
+# shared bin/_lib.sh reader. A missing helper is pack repair, not a host
+# problem, so it is reported as an error.
 declared_version=
-if [ -r "$pack_toml" ]; then
-  declared_version=$(
-    awk -F'"' '
-      /^[[:space:]]*\[pack\][[:space:]]*$/ { in_pack = 1; next }
-      /^[[:space:]]*\[/ { in_pack = 0 }
-      in_pack && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
-    ' "$pack_toml"
-  )
-fi
-
 cache_root=
 if [ -r "$pack_dir/bin/_lib.sh" ]; then
   . "$pack_dir/bin/_lib.sh"
+  declared_version=$(gc_pack_version "$pack_dir")
   cache_root=$(gc_runtime_cache_root 2>/dev/null) || cache_root=
 fi
 

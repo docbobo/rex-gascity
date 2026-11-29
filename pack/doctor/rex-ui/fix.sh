@@ -18,27 +18,17 @@ set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 pack_dir=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
-pack_toml=$pack_dir/pack.toml
 
 die() {
   echo "rex-ui fix: $1" >&2
   exit 1
 }
 
-declared_version=
-if [ -r "$pack_toml" ]; then
-  declared_version=$(
-    awk -F'"' '
-      /^[[:space:]]*\[pack\][[:space:]]*$/ { in_pack = 1; next }
-      /^[[:space:]]*\[/ { in_pack = 0 }
-      in_pack && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
-    ' "$pack_toml"
-  )
-fi
-[ -n "$declared_version" ] || die "pack.toml declares no [pack] version; repair the pack first"
-
 [ -r "$pack_dir/bin/_lib.sh" ] || die "bin/_lib.sh is missing from the pack; repair the pack first"
 . "$pack_dir/bin/_lib.sh"
+declared_version=$(gc_pack_version "$pack_dir")
+[ -n "$declared_version" ] || die "pack.toml declares no [pack] version; repair the pack first"
+
 cache_root=$(gc_runtime_cache_root) || die "the cache root cannot be computed from bin/_lib.sh"
 installed_root=$cache_root/$declared_version/ui
 

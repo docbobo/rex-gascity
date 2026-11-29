@@ -34,7 +34,6 @@ set -eu
 # pack check is not guaranteed. The script sits at <pack>/doctor/rex-binary/.
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 pack_dir=$(CDPATH= cd -- "$script_dir/../.." && pwd -P)
-pack_toml="$pack_dir/pack.toml"
 
 if [ -r "$pack_dir/bin/_lib.sh" ]; then . "$pack_dir/bin/_lib.sh"; fi
 
@@ -47,27 +46,32 @@ normalize_version() {
   printf '%s' "$v"
 }
 
-# The runtime command, the declared version, and the rex CLI minimum. Fall
-# back to the known binary name if pack.toml cannot be read, so the check
-# still reports something useful. A missing declared version skips the
-# provider comparison and a missing minimum skips the CLI comparison.
+# The runtime command and the declared version come from pack.toml through the
+# shared helpers in bin/_lib.sh, so every doctor script parses it the same way.
+# A missing declared version skips the provider comparison, and a missing
+# minimum skips the CLI comparison (below). A pack with no bin/_lib.sh is
+# degraded: read pack.toml directly so the check can still tell a
+# pack-relative shim (whose cache path needs the helper) from another
+# executable, and let the shim branch below report the missing helper.
 command_name=
 declared_version=
-min_version=
-if [ -r "$pack_toml" ]; then
+if [ -r "$pack_dir/bin/_lib.sh" ]; then
+  command_name=$(gc_runtime_command "$pack_dir")
+  declared_version=$(gc_pack_version "$pack_dir")
+else
   command_name=$(
     awk -F'"' '
       /^[[:space:]]*\[runtimes[^]]*rex[^]]*\][[:space:]]*$/ { in_section = 1; next }
       /^[[:space:]]*\[/ { in_section = 0 }
       in_section && /^[[:space:]]*command[[:space:]]*=/ { print $2; exit }
-    ' "$pack_toml"
+    ' "$pack_dir/pack.toml" 2>/dev/null || true
   )
   declared_version=$(
     awk -F'"' '
       /^[[:space:]]*\[pack\][[:space:]]*$/ { in_pack = 1; next }
       /^[[:space:]]*\[/ { in_pack = 0 }
       in_pack && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
-    ' "$pack_toml"
+    ' "$pack_dir/pack.toml" 2>/dev/null || true
   )
 fi
 # The rex CLI API revision floor lives in its own file: gc decodes pack.toml
@@ -96,19 +100,25 @@ phys_path() {
   printf '%s/%s' "$_pdir" "$_pbase"
 }
 
-# Resolve the runtime command. A separator means a path relative to the pack
-# directory (or an absolute path); otherwise gc resolves it through PATH.
-case "$command_name" in
-  */*)
-    case "$command_name" in
-      /*) provider_path=$command_name ;;
-      *) provider_path=$pack_dir/$command_name ;;
-    esac
-    ;;
-  *)
-    provider_path=$(command -v "$command_name" 2>/dev/null || true)
-    ;;
-esac
+# Resolve the runtime command with the shared rules: an absolute path, a path
+# relative to the pack directory, or a bare name through PATH. A pack with no
+# bin/_lib.sh is degraded and keeps a local copy of those rules; the shim
+# branch below reports the missing helper.
+if [ -r "$pack_dir/bin/_lib.sh" ]; then
+  provider_path=$(gc_provider_path "$pack_dir" "$command_name") || provider_path=
+else
+  case "$command_name" in
+    */*)
+      case "$command_name" in
+        /*) provider_path=$command_name ;;
+        *) provider_path=$pack_dir/$command_name ;;
+      esac
+      ;;
+    *)
+      provider_path=$(command -v "$command_name" 2>/dev/null || true)
+      ;;
+  esac
+fi
 
 # Normalize to a physical path BEFORE comparing identities: a config of
 # "./bin/gc-runtime-rex" keeps its "./" and would otherwise string-mismatch the

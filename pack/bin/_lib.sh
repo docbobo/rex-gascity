@@ -1,7 +1,8 @@
 #!/bin/sh
-# Sourced helpers shared by pack/bin/gc-runtime-rex and
-# pack/doctor/rex-binary/fix.sh so both compute the SAME cache path. Sourcing
-# this file only defines functions; it has no side effects. POSIX sh.
+# Sourced helpers shared by pack/bin/gc-runtime-rex and the pack's doctor
+# scripts (rex-binary, rex-ui, rex-pretag-labels) so they all compute the SAME
+# cache path and read pack.toml the same way. Sourcing this file only defines
+# functions; it has no side effects. POSIX sh.
 
 # gc_runtime_cache_root: print the ABSOLUTE cache root. GC_RUNTIME_CACHE_DIR
 # wins; else ${XDG_CACHE_HOME:-$HOME/.cache}/rex-gascity. Returns 1 with the
@@ -55,4 +56,52 @@ gc_runtime_bin_dir() {
   _plat=$(gc_runtime_platform) || return 1
   _root=$(gc_runtime_cache_root) || return 1
   printf '%s/%s/%s' "$_root" "$1" "$_plat"
+}
+
+# --- pack.toml -------------------------------------------------------------
+
+# gc_pack_toml_value <pack_toml> <section-header-regex> <key>: print the first
+# `key = "value"` inside a section whose header line matches the regex. Prints
+# nothing when the file, section or key is absent; never fails. This is the one
+# pack.toml reader the doctor scripts share, so the parse lives in one place.
+gc_pack_toml_value() {
+  [ -r "$1" ] || return 0
+  GC_PACK_SECT=$2 GC_PACK_KEY=$3 awk -F'"' '
+    /^[[:space:]]*\[/ {
+      header = $0
+      gsub(/^[[:space:]]+/, "", header)
+      gsub(/[[:space:]]+$/, "", header)
+      in_sect = (header ~ ENVIRON["GC_PACK_SECT"])
+      next
+    }
+    in_sect && $0 ~ ("^[[:space:]]*" ENVIRON["GC_PACK_KEY"] "[[:space:]]*=") { print $2; exit }
+  ' "$1"
+}
+
+# gc_pack_version <pack_dir>: print the [pack] version, or nothing.
+gc_pack_version() {
+  gc_pack_toml_value "$1/pack.toml" '^\[pack\]$' version
+}
+
+# gc_runtime_command <pack_dir>: print the [runtimes.*rex*] command, or nothing.
+# A pack may name the provider directly (an absolute path or a pack-relative
+# one) or leave it to PATH.
+gc_runtime_command() {
+  gc_pack_toml_value "$1/pack.toml" '^\[runtimes[^]]*rex[^]]*\]$' command
+}
+
+# gc_provider_path <pack_dir> <command>: print the binary a runtime command
+# names: an absolute path as given, a path with a separator relative to the
+# pack dir, or a bare name through PATH. Returns 1, printing nothing, when a
+# bare name does not resolve.
+gc_provider_path() {
+  case $2 in
+    /*) printf '%s' "$2" ;;
+    */*) printf '%s/%s' "$1" "$2" ;;
+    *)
+      _gc_found=$(command -v "$2" 2>/dev/null) || return 1
+      [ -n "$_gc_found" ] || return 1
+      printf '%s' "$_gc_found"
+      ;;
+  esac
 }

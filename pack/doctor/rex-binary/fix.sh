@@ -14,13 +14,7 @@ pack_dir=$(CDPATH= cd -- "$script_dir/../.." && pwd)
 pack_toml=$pack_dir/pack.toml
 . "$pack_dir/bin/_lib.sh"
 
-version=$(
-  awk -F'"' '
-    /^[[:space:]]*\[pack\][[:space:]]*$/ { in_pack = 1; next }
-    /^[[:space:]]*\[/ { in_pack = 0 }
-    in_pack && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
-  ' "$pack_toml" 2>/dev/null || true
-)
+version=$(gc_pack_version "$pack_dir")
 [ -n "$version" ] || { echo "rex-binary fix: $pack_toml declares no [pack] version" >&2; exit 1; }
 
 # --fix warms the provider cache only. The rex CLI ships inside the Rex app, so
