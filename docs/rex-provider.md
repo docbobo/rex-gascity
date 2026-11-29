@@ -39,7 +39,7 @@ The runtime pack lives at `pack/pack.toml`:
 ```toml
 [pack]
 name = "rex-gascity-runtime"
-version = "2026.11.08"
+version = "2026.11.09"
 schema = 2
 description = "Gas City runtime pack for Rex: a native Rex session provider speaking RPP v0."
 
@@ -231,7 +231,7 @@ compares that `version` against the `[pack] version` in
 
 - **Match (exit 0)**: the reported version equals the declared version after a
   leading `v` and any `+build-metadata` suffix are stripped, so a tagged
-  `v2026.11.08` and an `-ldflags`-stamped `2026.11.08` both match `version = "2026.11.08"`.
+  `v2026.11.09` and an `-ldflags`-stamped `2026.11.09` both match `version = "2026.11.09"`.
 - **Mismatch (exit 2)**: a determined version that differs, with a remediation
   naming the pack's version.
 - **Undeterminable (exit 1)**: the provider reports no version or has no
