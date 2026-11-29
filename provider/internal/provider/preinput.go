@@ -15,20 +15,19 @@ import (
 //
 // The order is unchanged from the inline version it replaces: text, pool
 // claim, the Wait-mode busy gate, the secret guard, the draft gate (and the
-// post-settle secret re-check); after the first write, only the secret guard
-// runs again before the key.
+// post-settle secret re-check, which runs only when the gate waited); after
+// the first write, only the secret guard runs again before the key.
 
-// inputPoint names where in the ladder a check sequence runs. The pre-write
-// and pre-submit points feed deliverPaneTextOnce; pre-resend is the resend
-// loop's check before the clear key (late-turn read, then dialog, then
-// secret).
+// inputPoint names where in the ladder a check sequence runs. Pre-write feeds
+// deliverPaneTextOnce; pre-resend is the resend loop's check before the clear
+// key (late-turn read, then secret, then dialog). There is no point between
+// the write and the submit key: #239 keeps that step's behavior, and a table
+// entry for it would be a second source of policy rather than a refactor.
 type inputPoint int
 
 const (
 	// inputPreWrite is before the text is typed into the pane.
 	inputPreWrite inputPoint = iota + 1
-	// inputPreSubmit is between the write and the submit key.
-	inputPreSubmit
 	// inputPreResend is before the clear key of a resend.
 	inputPreResend
 )
@@ -38,8 +37,6 @@ func (p inputPoint) String() string {
 	switch p {
 	case inputPreWrite:
 		return "pre-write"
-	case inputPreSubmit:
-		return "pre-submit"
 	case inputPreResend:
 		return "pre-resend"
 	default:
@@ -83,10 +80,9 @@ type preInputContext struct {
 	readCtx context.Context
 	// waitMode runs the Wait-mode busy gate (working/blocked).
 	waitMode bool
-	// guardDraft runs the attached-only composer-draft gate; draftSettled
-	// makes it re-run the secret guard after its settle window (REQ-011).
-	guardDraft   bool
-	draftSettled bool
+	// guardDraft runs the attached-only composer-draft gate. Its outcome
+	// decides whether the check after it re-runs the secret guard (REQ-011).
+	guardDraft bool
 	// poolClaim gates the text check: a claim nudge is refused before it is
 	// typed.
 	poolClaim bool
@@ -106,6 +102,30 @@ func (p *Provider) preInputChecks(c preInputContext) []inputCheck {
 		}
 		return fmt.Errorf("%w: %s (input_mode canonical, echo off)", ErrSecretRead, c.name)
 	}
+	// The draft gate runs inside the sequence, after the first secret check,
+	// and keeps its outcome so the check after it knows whether the gate
+	// waited a settle window. Both closures share the one outcome, so the
+	// screen is sampled once (REQ-002, REQ-011).
+	var draft draftGateOutcome
+	draftGate := func(context.Context) error {
+		draft = p.guardComposerDraft(c.readCtx, c.binding)
+		if draft.Reason != "" {
+			p.recordDraftGate(c.binding, draft.Reason)
+		}
+		if draft.Refused {
+			return draftRefusalError{}
+		}
+		return nil
+	}
+	// A gate that waited a settle window re-runs the secret guard, so a
+	// password prompt that appeared during the pause still withholds the text
+	// (REQ-011). A gate that answered at once keeps its single check.
+	postSettleSecret := func(ctx context.Context) error {
+		if !draft.Waited {
+			return nil
+		}
+		return secret(ctx)
+	}
 	switch c.point {
 	case inputPreWrite:
 		// The UTF-8 check runs for every caller: startup delivery enters
@@ -124,32 +144,23 @@ func (p *Provider) preInputChecks(c preInputContext) []inputCheck {
 		}
 		checks = append(checks, inputCheck{name: checkSecret, run: secret})
 		if c.guardDraft {
-			// The gate outcome is computed by the caller, which must return its
-			// refusal before the table runs, so this step carries the name and
-			// the post-settle secret re-check that follows it (REQ-011).
-			checks = append(checks, inputCheck{name: checkDraftGate})
-			if c.draftSettled {
-				// The gate may have waited a settle window; re-run the secret
-				// guard so a password prompt that appeared during the pause
-				// still withholds the text (REQ-011).
-				checks = append(checks, inputCheck{name: checkSecret, run: secret})
-			}
+			checks = append(checks, inputCheck{name: checkDraftGate, run: draftGate})
+			checks = append(checks, inputCheck{name: checkSecret, run: postSettleSecret})
 		}
 		return checks
-	case inputPreSubmit:
-		// After the write the pool is owned and the turn is expected busy:
-		// only the secret guard runs again before the submit key.
-		return []inputCheck{{name: checkSecret, run: secret}}
 	case inputPreResend:
-		// The caller's dialog check runs first, then the secret guard before
-		// the clear key (#48, REQ-001).
-		checks := make([]inputCheck, 0, 2)
+		// The existing order is the secret guard and then the dialog check
+		// before the clear key (#48, REQ-001); the late-turn read ran before.
+		checks := []inputCheck{{name: checkSecret, run: secret}}
 		if c.gate != nil {
 			checks = append(checks, inputCheck{name: checkDialog, run: func(ctx context.Context) error {
-				return c.gate.check(ctx, gatePreResend, c.typed)
+				if stop := c.gate.check(ctx, gatePreResend, c.typed); stop != nil {
+					return stop
+				}
+				return nil
 			}})
 		}
-		return append(checks, inputCheck{name: checkSecret, run: secret})
+		return checks
 	default:
 		return nil
 	}

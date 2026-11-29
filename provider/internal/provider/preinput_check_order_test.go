@@ -61,28 +61,22 @@ func TestPreInputCheckOrder(t *testing.T) {
 			checkDraftGate,
 			checkSecret,
 		}},
-		// After a write the pool is owned by this delivery and the turn is
-		// expected busy; only the secret guard runs again before the key.
-		{inputPreSubmit, []string{
-			checkSecret,
-		}},
 		// Before a resend's clear key: the late-turn read has already run, then
-		// the dialog gate, then the secret guard (#48, REQ-001).
+		// the secret guard, then the dialog gate (#48, REQ-001).
 		{inputPreResend, []string{
-			checkDialog,
 			checkSecret,
+			checkDialog,
 		}},
 	}
 
 	for _, c := range cases {
 		t.Run(c.point.String(), func(t *testing.T) {
 			equalNames(t, names(p, preInputContext{
-				point:        c.point,
-				waitMode:     true,
-				guardDraft:   true,
-				draftSettled: true,
-				poolClaim:    true,
-				gate:         stubGate{},
+				point:      c.point,
+				waitMode:   true,
+				guardDraft: true,
+				poolClaim:  true,
+				gate:       stubGate{},
 			}), c.want)
 		})
 	}
@@ -97,9 +91,8 @@ func TestPreInputCheckSecretRunsAfterDraftSettle(t *testing.T) {
 	var secretAt []int
 	draftAt := -1
 	for i, check := range p.preInputChecks(preInputContext{
-		point:        inputPreWrite,
-		guardDraft:   true,
-		draftSettled: true,
+		point:      inputPreWrite,
+		guardDraft: true,
 	}) {
 		switch check.name {
 		case checkSecret:
@@ -126,7 +119,7 @@ func TestPreInputCheckSkipsWhatThePointDoesNotNeed(t *testing.T) {
 	// An ordinary nudge with the draft guard: no claim, no Wait gate, no
 	// dialog gate.
 	equalNames(t, names(p, preInputContext{point: inputPreWrite, guardDraft: true}),
-		[]string{checkText, checkSecret, checkDraftGate})
+		[]string{checkText, checkSecret, checkDraftGate, checkSecret})
 	// Without the draft guard: text and the secret guard only.
 	equalNames(t, names(p, preInputContext{point: inputPreWrite}),
 		[]string{checkText, checkSecret})

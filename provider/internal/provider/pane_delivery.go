@@ -102,25 +102,36 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 				res.LateTurn = true
 				return res
 			}
-			// ctrl+u is VKILL in a cooked read: pressed into a password prompt
-			// it would erase what a person is typing. Read the mode before the
-			// clear and stop resending on a secret read (#48). A failed read
-			// fails open.
-			if p.readingSecret(ctx, req.Binding) {
-				res.Withheld = true
-				return res
-			}
-			// A startup dialog that appears during the backoff must not get the
-			// clear key or a second seed: Enter would press its selected option
-			// (REQ-001). The first pre-resend check reads the screen tail right
-			// before the clear, under ctx: the hard stop bounds the pre-write
-			// gate only, so a dialog seen and cleared before the first seed
-			// still allows the lost-Enter rescue.
-			if req.Gate != nil {
-				if stop := req.Gate.check(ctx, gatePreResend, true); stop != nil {
+			// The resend checks, in the table's published order (#239): the
+			// secret guard, then the startup dialog gate. ctrl+u is VKILL in a
+			// cooked read: pressed into a password prompt it would erase what a
+			// person is typing, so a secret read stops the ladder (#48), and a
+			// failed read fails open. A startup dialog that appears during the
+			// backoff must not get the clear key or a second seed: Enter would
+			// press its selected option (REQ-001). The first pre-resend check
+			// reads the screen tail right before the clear, under ctx: the
+			// hard stop bounds the pre-write gate only, so a dialog seen and
+			// cleared before the first seed still allows the lost-Enter rescue.
+			err = p.runInputChecks(ctx, p.preInputChecks(preInputContext{
+				point:   inputPreResend,
+				name:    string(req.Binding.Name),
+				binding: req.Binding,
+				readCtx: ctx,
+				gate:    req.Gate,
+				typed:   true,
+			}))
+			if err != nil {
+				if errors.Is(err, ErrSecretRead) {
+					res.Withheld = true
+					return res
+				}
+				var stop *startupGateStop
+				if errors.As(err, &stop) {
 					res.GateStop = stop
 					return res
 				}
+				res.Err = err
+				return res
 			}
 			if req.ClearKey != "" {
 				if err := p.client.SendKeys(ctx, req.Binding.SessionID, req.Binding.BlockID, req.ClearKey); err != nil {
@@ -219,30 +230,22 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 	}
 
 	// The pre-write checks, in the one published order (#239): the secret
-	// guard and the attached-only composer-draft gate. The busy/blocked
-	// checks above keep their own returns (a blocked pane reports its kind).
-	// A pane reading a secret must not receive the text: it would be
-	// submitted as a password attempt (#48); the check runs right before the
-	// baseline read and the write, to keep the check-then-write window short,
-	// and a failed read fails open. The draft gate samples the rendered screen
-	// even when a program_status record exists (REQ-002); an unknown reading
-	// never refuses (REQ-012); a non-attached pane skips it (REQ-003); and
-	// after a settle window the secret guard runs again (REQ-011).
-	draftGate := p.guardComposerDraft(readCtx, binding)
-	if draftGate.Reason != "" {
-		p.recordDraftGate(binding, draftGate.Reason)
-	}
-	if draftGate.Refused {
-		return NudgeReport{State: baseline.State, Kind: baseline.Kind},
-			classifyInput(inputNudge, stageGate, draftRefusalError{})
-	}
+	// guard, then the attached-only composer-draft gate, then the post-settle
+	// secret re-check. The busy/blocked checks above keep their own returns
+	// (a blocked pane reports its kind). A pane reading a secret must not
+	// receive the text: it would be submitted as a password attempt (#48);
+	// the guard runs right before the baseline read and the write, to keep the
+	// check-then-write window short, and a failed read fails open. The draft
+	// gate samples the rendered screen even when a program_status record
+	// exists (REQ-002); an unknown reading never refuses (REQ-012); a
+	// non-attached pane skips it (REQ-003); and after a settle window the
+	// secret guard runs again (REQ-011).
 	if err := p.runInputChecks(readCtx, p.preInputChecks(preInputContext{
-		point:        inputPreWrite,
-		name:         name,
-		binding:      binding,
-		readCtx:      readCtx,
-		guardDraft:   guardComposerDraft,
-		draftSettled: draftGate.Waited,
+		point:      inputPreWrite,
+		name:       name,
+		binding:    binding,
+		readCtx:    readCtx,
+		guardDraft: guardComposerDraft,
 	})); err != nil {
 		return NudgeReport{State: baseline.State, Kind: baseline.Kind},
 			classifyInput(inputNudge, stageGate, err)
@@ -319,7 +322,8 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 	// The pre-submit gate runs under the submit key's own context: a parent
 	// cancel after the write neither fails the read nor blocks the key, and
 	// the submit deadline bounds both. A read cut off by that deadline is a
-	// failed read (REQ-001).
+	// failed read (REQ-001). The ladder runs no table check between the write
+	// and the key: #239 keeps that behavior, so there is no pre-submit point.
 	if gate != nil {
 		if stop := gate.check(enterCtx, gatePreSubmit, true); stop != nil {
 			return NudgeReport{State: baseline.State, Kind: baseline.Kind, Write: writeDur}, stop

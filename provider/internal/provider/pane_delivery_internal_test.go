@@ -112,6 +112,50 @@ func TestNudgeDeliversToEmptyStableComposer(t *testing.T) {
 	}
 }
 
+// attachedViewFake reports every window's blocks as owned by the app client and
+// the first window as active, so IsAttached answers true from launch time. The
+// startup seed is delivered before a test can call markAttached, so the
+// attachment must be visible while Start runs.
+type attachedViewFake struct{ *faketest.Fake }
+
+func (a attachedViewFake) SessionView(ctx context.Context, sid rex.SessionID) (rex.SessionView, error) {
+	view, err := a.Fake.SessionView(ctx, sid)
+	if err != nil {
+		return view, err
+	}
+	for i := range view.Windows {
+		for j := range view.Windows[i].Blocks {
+			view.Windows[i].Blocks[j].Owner = attachApp.ID
+		}
+	}
+	if len(view.Windows) > 0 {
+		view.ActiveWindowID = view.Windows[0].ID
+	}
+	return view, nil
+}
+
+// TestStartupNudgeIgnoresAttachedDraft pins the startup ladder to its own
+// behavior: startup delivery leaves GuardComposerDraft zero, so an attached
+// pane holding a draft still receives the seed. The draft gate belongs to an
+// ordinary nudge (ADR-0022), and the pre-write table must not run it for a
+// delivery that did not ask for it.
+func TestStartupNudgeIgnoresAttachedDraft(t *testing.T) {
+	fake := faketest.New()
+	fake.Clients = []rex.ClientInfo{attachApp}
+	fake.Formats = map[rex.BlockID]string{attachBlock: "> half a sentence"}
+	p := startupProvider(attachedViewFake{fake})
+
+	if err := p.Start(context.Background(), activityName, provider.Config{
+		Argv:  []string{"claude"},
+		Nudge: "hello agent",
+	}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !wroteText(fake) {
+		t.Errorf("block ops = %v, want the startup seed written despite the draft", ops(fake))
+	}
+}
+
 // TestNudgeNonAttachedPaneIgnoresDraft proves REQ-003: a non-attached pane is
 // not gated, so a draft-looking screen does not refuse and no clear key is
 // sent.
