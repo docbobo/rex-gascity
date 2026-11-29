@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -308,24 +309,113 @@ func workspaceName(toml string) string {
 		if !ok || strings.TrimSpace(key) != "name" {
 			continue
 		}
-		if name, err := strconv.Unquote(strings.TrimSpace(value)); err == nil {
+		if name, ok := tomlString(strings.TrimSpace(value)); ok {
 			return name
 		}
 	}
 	return ""
 }
 
-// stripTOMLComment drops a # comment that is not inside a double-quoted string.
-func stripTOMLComment(line string) string {
-	inQuote := false
-	for i := 0; i < len(line); i++ {
-		switch line[i] {
-		case '"':
-			inQuote = !inQuote
-		case '#':
-			if !inQuote {
-				return line[:i]
+// tomlString decodes a single-line TOML string value: a basic string in
+// double quotes or a literal string in single quotes. TOML permits both for
+// `name`, and a literal string takes no escapes. It reports false when v is
+// not a well-formed single-line TOML string.
+func tomlString(v string) (string, bool) {
+	if len(v) < 2 || v[0] != v[len(v)-1] {
+		return "", false
+	}
+	switch v[0] {
+	case '\'':
+		body := v[1 : len(v)-1]
+		for i := 0; i < len(body); i++ {
+			if body[i] == '\'' {
+				return "", false
 			}
+		}
+		return body, true
+	case '"':
+		return tomlBasicString(v[1 : len(v)-1])
+	}
+	return "", false
+}
+
+// tomlBasicString decodes the body of a TOML basic string. The escape set is
+// the TOML one: \b \t \n \f \r \" \\ \uXXXX \UXXXXXXXX. A raw quote or
+// control character is invalid.
+func tomlBasicString(body string) (string, bool) {
+	var b strings.Builder
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c == '"' || (c < 0x20 && c != '\t') {
+			return "", false
+		}
+		if c != '\\' {
+			b.WriteByte(c)
+			continue
+		}
+		i++
+		if i == len(body) {
+			return "", false
+		}
+		switch body[i] {
+		case 'b':
+			b.WriteByte('\b')
+		case 't':
+			b.WriteByte('\t')
+		case 'n':
+			b.WriteByte('\n')
+		case 'f':
+			b.WriteByte('\f')
+		case 'r':
+			b.WriteByte('\r')
+		case '"':
+			b.WriteByte('"')
+		case '\\':
+			b.WriteByte('\\')
+		case 'u', 'U':
+			n := 4
+			if body[i] == 'U' {
+				n = 8
+			}
+			r, ok := tomlHexRune(body, i+1, n)
+			if !ok {
+				return "", false
+			}
+			b.WriteRune(r)
+			i += n
+		default:
+			return "", false
+		}
+	}
+	return b.String(), true
+}
+
+// tomlHexRune decodes n hex digits at start as a Unicode scalar value.
+func tomlHexRune(s string, start, n int) (rune, bool) {
+	if start+n > len(s) {
+		return 0, false
+	}
+	v, err := strconv.ParseUint(s[start:start+n], 16, 32)
+	if err != nil || !utf8.ValidRune(rune(v)) {
+		return 0, false
+	}
+	return rune(v), true
+}
+
+// stripTOMLComment drops a # comment that is not inside a string. Both TOML
+// string forms count, and an escape inside a basic string hides its quote.
+func stripTOMLComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		switch {
+		case quote == 0 && (line[i] == '"' || line[i] == '\''):
+			quote = line[i]
+		case quote == '"' && line[i] == '\\':
+			i++ // skip the escaped byte
+		case quote != 0 && line[i] == quote:
+			quote = 0
+		case quote == 0 && line[i] == '#':
+			return line[:i]
 		}
 	}
 	return line

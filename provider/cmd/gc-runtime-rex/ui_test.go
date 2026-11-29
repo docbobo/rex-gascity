@@ -320,3 +320,38 @@ func TestUIProtocolAndActionsMakeNoGCCall(t *testing.T) {
 		t.Fatalf("protocol/actions called gc (marker %v)", err)
 	}
 }
+
+// TestWorkspaceNameReadsTOMLSingleQuotedLiteral is the regression for the
+// CodeRabbit report on PR #257: a TOML literal string in single quotes is
+// valid, but strconv.Unquote treated it as a Go rune literal and failed.
+func TestWorkspaceNameReadsTOMLSingleQuotedLiteral(t *testing.T) {
+	got := workspaceName("[workspace]\nname = 'Operations'\n")
+	if got != "Operations" {
+		t.Fatalf("workspaceName = %q, want %q", got, "Operations")
+	}
+}
+
+func TestWorkspaceNameReadsTOMLStringForms(t *testing.T) {
+	tests := []struct {
+		label string
+		doc   string
+		want  string
+	}{
+		{"double quoted", "[workspace]\nname = \"Operations\"\n", "Operations"},
+		{"single quoted", "[workspace]\nname = 'Operations'\n", "Operations"},
+		{"basic escapes", "[workspace]\nname = \"Op\\tHub\"\n", "Op\tHub"},
+		{"literal keeps backslash", "[workspace]\nname = 'Op\\tHub'\n", `Op\tHub`},
+		{"comment after value", "[workspace]\nname = 'Operations' # city\n", "Operations"},
+		{"hash inside literal", "[workspace]\nname = 'Op # Hub'\n", "Op # Hub"},
+		{"hash inside basic", "[workspace]\nname = \"Op # Hub\"\n", "Op # Hub"},
+		{"other table", "[session]\nname = 'Operations'\n", ""},
+		{"unquoted value", "[workspace]\nname = Operations\n", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			if got := workspaceName(tt.doc); got != tt.want {
+				t.Errorf("workspaceName = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
