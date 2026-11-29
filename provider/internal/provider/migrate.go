@@ -415,6 +415,13 @@ func writeCityVersion(dir string, generation int) error {
 // the source, leaving one surviving marker.
 func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) {
 	var res StepResult
+	// refuse records a manual item and returns it as the step's error: a
+	// refusal that needs a person must leave the city's version where it was,
+	// so the merge runs again once the operator has split the source.
+	refuse := func(msg string) error {
+		res.Manual = append(res.Manual, msg)
+		return fmt.Errorf("migrate: %s", strings.Join(res.Manual, "; "))
+	}
 	canonical := p.ns.CanonicalDir()
 	if canonical == "" {
 		return res, nil
@@ -445,19 +452,16 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			continue
 		}
 		if len(names) > 1 {
-			res.Manual = append(res.Manual, fmt.Sprintf(
+			return res, refuse(fmt.Sprintf(
 				"state dir %s holds records for more than one city; split it by hand before migrating %q", src, p.city))
-			continue
 		}
 		if unnamed > 0 {
-			res.Manual = append(res.Manual, fmt.Sprintf(
+			return res, refuse(fmt.Sprintf(
 				"state dir %s holds %d binding record(s) with no city label; split it by hand before migrating %q", src, unnamed, p.city))
-			continue
 		}
 		if canonicalMarked && fileExists(cityVersionPath(src)) {
-			res.Manual = append(res.Manual, fmt.Sprintf(
+			return res, refuse(fmt.Sprintf(
 				"state dirs %s and %s both carry a version and both name city %q; merge them by hand", src, canonical, p.city))
-			continue
 		}
 		res.Touched = append(res.Touched, src)
 		manual, done := mergeStateDir(src, canonical)
@@ -466,13 +470,8 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			// Keep the city's version before this step: the binding records
 			// still in src name the destination, and only a retry that can read
 			// them can finish the merge.
-			err := fmt.Errorf(
-				"migrate: state dir %s was not fully merged into %s; its binding records stay in the source so a retry can finish it",
-				src, canonical)
-			if len(res.Manual) > 0 {
-				err = fmt.Errorf("%w: %s", err, strings.Join(res.Manual, "; "))
-			}
-			return res, err
+			return res, refuse(fmt.Sprintf(
+				"state dir %s was not fully merged into %s; its binding records stay in the source so a retry can finish it", src, canonical))
 		}
 	}
 	return res, nil
@@ -561,7 +560,8 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 // in the destination, so the store did not fully transfer. A name in both is a
 // collision: the destination copy wins and the source copy is left for the
 // operator; because the destination already holds that record, the store's
-// data is transferred.
+// data is transferred. A directory where a record file must go is an
+// obstruction, not a canonical copy: it leaves the store incomplete.
 func moveStoreDir(from, to, name string) (left bool, manual []string) {
 	src := filepath.Join(from, name)
 	dst := filepath.Join(to, name)
@@ -574,7 +574,12 @@ func moveStoreDir(from, to, name string) (left bool, manual []string) {
 	}
 	for _, file := range files {
 		s, d := filepath.Join(src, file.Name()), filepath.Join(dst, file.Name())
-		if _, err := os.Lstat(d); err == nil {
+		if info, err := os.Lstat(d); err == nil {
+			if info.IsDir() {
+				manual = append(manual, fmt.Sprintf("%s/%s is a directory in %s; move it by hand before the merge", name, file.Name(), to))
+				left = true
+				continue
+			}
 			manual = append(manual, fmt.Sprintf("%s/%s exists in both %s and %s; the canonical copy wins", name, file.Name(), from, to))
 			continue
 		}
