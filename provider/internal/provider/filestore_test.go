@@ -21,34 +21,6 @@ func fullBinding(name SessionName) Binding {
 	}
 }
 
-// TestFileStoreLegacyRecordFallsBackToNameLabels writes a record in the shape
-// produced before TabLabel, PaneLabel and Aliases existed and checks it still
-// loads with the new fields empty, so callers fall back to name-derived labels.
-func TestFileStoreLegacyRecordFallsBackToNameLabels(t *testing.T) {
-	dir := t.TempDir()
-	name := SessionName("Indigo--dog-1")
-	raw := `{"gc_name":"Indigo--dog-1","rex_session_id":"session:acme",` +
-		`"rex_session_label":"[city] acme","window_id":"window:Indigo",` +
-		`"block_id":"block:dog-1","launch_mode":"window"}`
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, nameKey(name)+".json"), []byte(raw), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	got, ok := NewFileStore(dir).Load(name)
-	if !ok {
-		t.Fatal("legacy record did not load")
-	}
-	if got.TabLabel != "" || got.PaneLabel != "" || got.Aliases != nil {
-		t.Errorf("legacy record decoded new fields = %q/%q/%v, want empty", got.TabLabel, got.PaneLabel, got.Aliases)
-	}
-	if got.tabLabel("Acme") != "[rig] Indigo" || got.paneLabel() != "dog-1" {
-		t.Errorf("legacy labels = %q/%q, want \"[rig] Indigo\"/dog-1", got.tabLabel("Acme"), got.paneLabel())
-	}
-}
-
 // TestFileStoreEmptyAliasesLoadAsNil writes a record with an explicit empty
 // aliases list (a shape an older or hand-written file could have) and checks it
 // loads as nil. The record is cast to a Binding, which leaves an empty non-nil

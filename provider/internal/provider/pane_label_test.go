@@ -563,7 +563,7 @@ func TestRecordlessRigPaneNotAttributedThroughTownTab(t *testing.T) {
 		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:town",
-			Label:  "[town] my-city",
+			Label:  "[city] my-city",
 			Blocks: []rex.Block{{ID: ownBlock, Label: townLabel}},
 		}}}
 		f.Processes = map[rex.BlockID]rex.ProcessInfo{
@@ -595,7 +595,7 @@ func TestRecordlessRigPaneNotAttributedThroughTownTab(t *testing.T) {
 }
 
 // TestRecordlessTownRigNameCollision guards cross-tab attribution when the city
-// pin equals the rig name: the town pane sits in "[town] <pin>", not in a tab
+// pin equals the rig name: the town pane sits in "[city] <pin>", not in a tab
 // the rig name derives. The rig name must not adopt the town pane, while the
 // town name still resolves it.
 func TestRecordlessTownRigNameCollision(t *testing.T) {
@@ -615,7 +615,7 @@ func TestRecordlessTownRigNameCollision(t *testing.T) {
 		// The town tab carries the canonical town label.
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:town",
-			Label:  "[town] " + pin,
+			Label:  "[city] " + pin,
 			Blocks: []rex.Block{{ID: townBlock, Label: townLabel}},
 		}}}
 		f.Processes = map[rex.BlockID]rex.ProcessInfo{

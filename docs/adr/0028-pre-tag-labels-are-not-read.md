@@ -13,8 +13,11 @@ on read: session `gc:<city>`, tab `Rig: <rig>` / `__town` / bare rig, pane
 the `start` tab-selection path: a record with no stored tab label, or a scan
 that found no derived label, fell back to the old spellings.
 
-Nothing needs those paths. A city restart recreates sessions, tabs and panes in
-the current format, and the pack has essentially one user. The fallbacks cost
+Nothing needs those paths, and the pack has essentially one user. We expect a
+city restart to recreate sessions, tabs and panes in the current format, but the
+pinned gc source reading for that restart is `unverified` here (see
+"Verification of the restart claim"), so this ADR does not state the restart
+behavior as fact. The fallbacks cost
 more than they save: they let `start` split a pre-tag `Rig: <rig>` window, let a
 record without a tab label settle on a bare or legacy tab, and force every
 reader to keep a second grammar for each level. They also let a stale record
