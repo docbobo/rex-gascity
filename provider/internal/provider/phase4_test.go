@@ -31,7 +31,7 @@ func TestPeekLines(t *testing.T) {
 			t.Errorf("PeekLines(%d) = %q, %v; want %q", tc.lines, got, err, tc.want)
 		}
 	}
-	if got, _ := p.Peek(ctx, teardownDog); got != "a\nb\nc\nd\n" {
+	if got, _ := p.PeekLines(ctx, teardownDog, 0); got != "a\nb\nc\nd\n" {
 		t.Errorf("Peek = %q", got)
 	}
 }
@@ -232,7 +232,7 @@ func TestStartWithSharedStateDirLock(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := pr.Start(context.Background(), name, teardownCfg); err != nil {
+			if err := pr.StartNew(context.Background(), name, teardownCfg); err != nil {
 				t.Errorf("Start %s: %v", name, err)
 			}
 		}()

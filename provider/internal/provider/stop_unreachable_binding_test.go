@@ -18,7 +18,7 @@ func TestStopUnreachableAliasBindingKeepsError(t *testing.T) {
 	const primary, alias = SessionName("Indigo--dog-1"), SessionName("rig/dog-1")
 	fake := faketest.New()
 	p := New("acme", fake)
-	if err := p.Start(context.Background(), string(primary), Config{Argv: []string{"/usr/local/bin/claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), string(primary), Config{Argv: []string{"/usr/local/bin/claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	b, ok := mustBinding(t)(p.bindings.Read(primary))

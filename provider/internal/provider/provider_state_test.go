@@ -16,7 +16,7 @@ func TestBindingSurvivesNewProvider(t *testing.T) {
 	ctx := context.Background()
 
 	first := provider.New("acme", faketest.New(), provider.WithNamespace(provider.NewNamespaceForDirs(dir)))
-	if err := first.Start(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := first.StartNew(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	want, ok := mustBinding(t)(first.Binding("Indigo--dog-1"))
@@ -42,7 +42,7 @@ func TestBindingSurvivesNewProvider(t *testing.T) {
 func TestDefaultProviderKeepsStateInMemory(t *testing.T) {
 	ctx := context.Background()
 	p := provider.New("acme", faketest.New())
-	if err := p.Start(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if _, ok := mustBinding(t)(p.Binding("Indigo--dog-1")); !ok {
@@ -56,7 +56,7 @@ func TestDefaultProviderKeepsStateInMemory(t *testing.T) {
 func TestWithBindingStoreOverridesDefault(t *testing.T) {
 	store := provider.NewMemoryStore()
 	p := provider.New("acme", faketest.New(), provider.WithBindingStore(store))
-	if err := p.Start(context.Background(), "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if _, ok := store.Load("Indigo--dog-1"); !ok {

@@ -58,7 +58,7 @@ func drainStartedWith(t *testing.T, client rex.Client, workDir, stateDir string)
 		opts = append(opts, provider.WithNamespace(provider.NewNamespaceForDirs(stateDir)))
 	}
 	p := provider.New("acme", client, opts...)
-	err := p.Start(context.Background(), "Indigo--dog-1", provider.Config{
+	err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{
 		Argv:    []string{"claude"},
 		WorkDir: workDir,
 		Env:     map[string]string{"GC_SESSION_ID": "bead1", "GC_TEMPLATE": "Indigo/dog"},

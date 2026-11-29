@@ -16,7 +16,7 @@ func TestStartCreatesCitySessionRigTabAndAgentPane(t *testing.T) {
 	p := provider.New("acme", fake)
 
 	workDir := t.TempDir()
-	err := p.Start(context.Background(), "Indigo--dog-1", provider.Config{
+	err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{
 		Argv:    []string{"claude", "--flag"},
 		WorkDir: workDir,
 	})
@@ -50,7 +50,7 @@ func TestStartAppliesEnvToLaunchCommand(t *testing.T) {
 	p := provider.New("acme", fake)
 
 	argv := []string{"sleep", "300"}
-	err := p.Start(context.Background(), "Indigo--dog-1", provider.Config{
+	err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{
 		Argv: argv,
 		// B keeps a space, '=' and a quote to prove the wrapper leaves each
 		// mapping as one argv element.
@@ -75,7 +75,7 @@ func TestStartWithoutEnvLeavesLaunchCommand(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 
-	err := p.Start(context.Background(), "Indigo--dog-1", provider.Config{Argv: []string{"sleep", "300"}})
+	err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{Argv: []string{"sleep", "300"}})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestStartJoinsExistingRigTab(t *testing.T) {
 	}
 	p := provider.New("acme", fake)
 
-	err := p.Start(context.Background(), "Indigo--dog-2", provider.Config{
+	err := p.StartNew(context.Background(), "Indigo--dog-2", provider.Config{
 		Argv:    []string{"claude"},
 		WorkDir: t.TempDir(),
 	})
@@ -228,7 +228,7 @@ func TestPeekReturnsAgentOutput(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{"block:dog-1": "hello from dog-1\n"}
 	p := provider.New("acme", fake)
 
-	out, err := p.Peek(context.Background(), "Indigo--dog-1")
+	out, err := p.PeekLines(context.Background(), "Indigo--dog-1", 0)
 	if err != nil {
 		t.Fatalf("Peek: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestPeekNoScreenWhenNoPane(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 
-	out, err := p.Peek(context.Background(), "Indigo--ghost")
+	out, err := p.PeekLines(context.Background(), "Indigo--ghost", 0)
 	if !errors.Is(err, provider.ErrNoScreen) {
 		t.Fatalf("Peek err = %v, want ErrNoScreen for a missing pane", err)
 	}
@@ -271,14 +271,14 @@ func TestPeekDeadBoxWithScreen(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	block := rex.BlockID("block:dog-1")
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{block: {LastExit: &rex.ExitStatus{}}}
 	fake.Formats = map[rex.BlockID]string{block: "fatal: rate limit\nretry later\n"}
 
-	out, err := p.Peek(context.Background(), name)
+	out, err := p.PeekLines(context.Background(), name, 0)
 	if err != nil {
 		t.Fatalf("Peek: %v", err)
 	}
@@ -294,14 +294,14 @@ func TestPeekDeadBoxEmptyCaptureIsAFailure(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	block := rex.BlockID("block:dog-1")
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{block: {LastExit: &rex.ExitStatus{}}}
 	fake.Formats = map[rex.BlockID]string{block: ""}
 
-	out, err := p.Peek(context.Background(), name)
+	out, err := p.PeekLines(context.Background(), name, 0)
 	if err == nil {
 		t.Fatalf("Peek = %q, want a failure for a dead box's empty capture", out)
 	}
@@ -318,7 +318,7 @@ func TestPeekEmptyCaptureAfterExitIsAFailure(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	exited := false
@@ -334,7 +334,7 @@ func TestPeekEmptyCaptureAfterExitIsAFailure(t *testing.T) {
 		return rex.ProcessInfo{}
 	}
 
-	out, err := p.Peek(context.Background(), name)
+	out, err := p.PeekLines(context.Background(), name, 0)
 	if err == nil {
 		t.Fatalf("Peek = %q, want a failure for a box that died during the capture", out)
 	}
@@ -350,12 +350,12 @@ func TestPeekRunningBlankScreenSucceeds(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.Formats = map[rex.BlockID]string{"block:dog-1": ""}
 
-	out, err := p.Peek(context.Background(), name)
+	out, err := p.PeekLines(context.Background(), name, 0)
 	if err != nil {
 		t.Fatalf("Peek: %v", err)
 	}
@@ -380,7 +380,7 @@ func TestStopUsesRecordedBindingWithoutScan(t *testing.T) {
 	ctx := context.Background()
 	fake := faketest.New()
 	p := provider.New("acme", fake)
-	if err := p.Start(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"x"}}); err != nil {
+	if err := p.StartNew(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"x"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.ListSessionsCalls, fake.SessionViewCalls = 0, 0

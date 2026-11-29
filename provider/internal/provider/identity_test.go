@@ -70,7 +70,7 @@ func TestStartSeedsIdentityBeforeLaunch(t *testing.T) {
 	cfg := provider.Config{Argv: []string{"pi"}, Env: identityEnv()}
 
 	done := make(chan error, 1)
-	go func() { done <- p.Start(context.Background(), name, cfg) }()
+	go func() { done <- p.StartNew(context.Background(), name, cfg) }()
 
 	select {
 	case <-gate.entered:
@@ -132,7 +132,7 @@ func TestStartClearsStaleIdentityWhenEnvHasEmptyValues(t *testing.T) {
 		"GC_INSTANCE_TOKEN": "",
 		"GC_RUNTIME_EPOCH":  "",
 	}}
-	if err := p.Start(ctx, name, cfg); err != nil {
+	if err := p.StartNew(ctx, name, cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -155,7 +155,7 @@ func TestStartDropsTheRetiredIdentityWhenTheRelaunchFails(t *testing.T) {
 	ctx := context.Background()
 	fake := faketest.New()
 	p := provider.New("acme", fake)
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Env: identityEnv()}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Env: identityEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	bd, ok := mustBinding(t)(p.Binding(name))
@@ -172,7 +172,7 @@ func TestStartDropsTheRetiredIdentityWhenTheRelaunchFails(t *testing.T) {
 
 	// The relaunch fails after the dead pane is closed and before it seeds.
 	cfg := provider.Config{Argv: []string{"pi"}, Env: identityEnv(), WorkDir: filepath.Join(t.TempDir(), "missing")}
-	if err := p.Start(ctx, name, cfg); err == nil {
+	if err := p.StartNew(ctx, name, cfg); err == nil {
 		t.Fatal("Start with a missing work_dir succeeded")
 	}
 	if got, _ := p.GetMeta(ctx, name, "GC_SESSION_ID"); got != "" {
@@ -184,7 +184,7 @@ func TestStopClearsSeededIdentity(t *testing.T) {
 	const name = "pi-mc-wisp-abc"
 	ctx := context.Background()
 	p := provider.New("acme", faketest.New())
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Env: identityEnv()}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Env: identityEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	for _, key := range []string{"GC_SESSION_ID", "GC_INSTANCE_TOKEN", "GC_RUNTIME_EPOCH"} {
@@ -212,7 +212,7 @@ func TestStartFailureClearsSeededIdentityAndProvisionalBinding(t *testing.T) {
 	boom := errors.New("launch failed")
 	p := provider.New("acme", &failingNewWindow{Fake: faketest.New(), err: boom})
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Env: identityEnv()}); !errors.Is(err, boom) {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Env: identityEnv()}); !errors.Is(err, boom) {
 		t.Fatalf("Start = %v, want %v", err, boom)
 	}
 	for _, key := range []string{"GC_SESSION_ID", "GC_INSTANCE_TOKEN", "GC_RUNTIME_EPOCH"} {
@@ -244,7 +244,7 @@ func TestStartupNudgeDeliveredAfterLaunch(t *testing.T) {
 	fake := faketest.New()
 	p := startupProvider(fake)
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"claude"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -316,7 +316,7 @@ func TestStartupNudgeWaitsForIdleBeforeDelivering(t *testing.T) {
 	}
 	p := startupProvider(fake)
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"pi"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -370,7 +370,7 @@ func TestStartupNudgeDeliveredAfterNonIdleWindow(t *testing.T) {
 	p := startupProvider(fake, provider.WithStartupReadiness(60*time.Millisecond, 10*time.Millisecond))
 
 	start := time.Now()
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"pi"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -399,7 +399,7 @@ func TestStartupNudgeDeliveredAfterReadinessTimeout(t *testing.T) {
 	fake := faketest.New()
 	p := startupProvider(fake)
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"claude"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -446,7 +446,7 @@ func TestStartupNudgeReadinessHonoursContext(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"pi"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -464,7 +464,7 @@ func TestStartupNudgeNotDeliveredOnLaunchFailure(t *testing.T) {
 	fake := &failingNewWindow{Fake: faketest.New(), err: boom}
 	p := provider.New("acme", fake)
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"claude"},
 		Nudge: "hello agent",
 	}); !errors.Is(err, boom) {
@@ -474,35 +474,6 @@ func TestStartupNudgeNotDeliveredOnLaunchFailure(t *testing.T) {
 	for _, c := range fake.BlockCalls {
 		if c.Op == "write" || c.Op == "send-key" {
 			t.Errorf("nudge delivered on failed launch: op=%s", c.Op)
-		}
-	}
-}
-
-func TestStartupNudgeNotDeliveredOnAlreadyAlive(t *testing.T) {
-	const name = "Indigo--dog-1"
-	ctx := context.Background()
-	fake := faketest.New()
-	p := provider.New("acme", fake)
-
-	// First start: no nudge, just set up a live pane.
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"claude"}}); err != nil {
-		t.Fatalf("first Start: %v", err)
-	}
-	callCount := len(fake.BlockCalls)
-
-	// Second start: same name, now with a nudge. The pane is already alive so
-	// start is idempotent — no new launch, no nudge (the liveness probe does
-	// call process, but no write or send-key should appear).
-	if err := p.Start(ctx, name, provider.Config{
-		Argv:  []string{"claude"},
-		Nudge: "hello again",
-	}); err != nil {
-		t.Fatalf("second Start: %v", err)
-	}
-
-	for _, c := range fake.BlockCalls[callCount:] {
-		if c.Op == "write" || c.Op == "send-key" {
-			t.Errorf("nudge delivered on idempotent start: op=%s", c.Op)
 		}
 	}
 }
@@ -546,7 +517,7 @@ func TestStartupNudgeEmptyIsNoOp(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"claude"},
 		Nudge: "",
 	}); err != nil {
@@ -577,7 +548,7 @@ func TestStartupNudgeDeliveryFailureKeepsPane(t *testing.T) {
 			fake := faketest.New()
 			tc.set(fake)
 			p := startupProvider(fake)
-			err := p.Start(ctx, name, provider.Config{
+			err := p.StartNew(ctx, name, provider.Config{
 				Argv:  []string{"pi"},
 				Env:   identityEnv(),
 				Nudge: "hi",
@@ -608,7 +579,7 @@ func TestStartupNudgeUnconfirmedRecordsMarker(t *testing.T) {
 	fake := faketest.New()
 	p := startupProvider(fake)
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"pi"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -655,7 +626,7 @@ func TestStartupNudgeConfirmedClearsMarker(t *testing.T) {
 		t.Fatalf("SetMeta: %v", err)
 	}
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"pi"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -690,7 +661,7 @@ func TestStartupNudgeResendsUnconfirmedSubmit(t *testing.T) {
 	}
 	p := startupProvider(fake, provider.WithStartupNudgeRetries([]time.Duration{5 * time.Millisecond}))
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"pi"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -733,7 +704,7 @@ func TestStartupTimingDiagnosticRecordsBoundReadiness(t *testing.T) {
 		provider.WithStartupReadiness(80*time.Millisecond, 10*time.Millisecond),
 	)
 
-	if err := p.Start(context.Background(), name, provider.Config{
+	if err := p.StartNew(context.Background(), name, provider.Config{
 		Argv:  []string{"pi"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -775,7 +746,7 @@ func TestStartupTimingRecordsEndedReadiness(t *testing.T) {
 		provider.WithStartupReadiness(80*time.Millisecond, 10*time.Millisecond),
 	)
 
-	err := p.Start(context.Background(), name, provider.Config{
+	err := p.StartNew(context.Background(), name, provider.Config{
 		Argv:  []string{"pi"},
 		Nudge: "hello agent",
 	})
@@ -802,7 +773,7 @@ func TestStartupTimingRecordsEachRetryAttempt(t *testing.T) {
 		provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond, time.Millisecond}),
 	)
 
-	if err := p.Start(context.Background(), name, provider.Config{
+	if err := p.StartNew(context.Background(), name, provider.Config{
 		Argv:  []string{"pi"},
 		Nudge: "hello agent",
 	}); err != nil {
@@ -859,7 +830,7 @@ func TestStartSeedsProcessNames(t *testing.T) {
 			env := identityEnv()
 			env["GT_PROCESS_NAMES"] = "pi|node"
 			const name = "pi-mc-wisp-abc"
-			if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Env: env}); err != nil {
+			if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Env: env}); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
 			got, err := p.GetMeta(ctx, name, "GT_PROCESS_NAMES")
@@ -886,7 +857,7 @@ func TestStartupNudgeRejectsInvalidUTF8(t *testing.T) {
 	}
 	p := startupProvider(fake, provider.WithStartupNudgeRetries([]time.Duration{5 * time.Millisecond}))
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "\xff"}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "\xff"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -947,7 +918,7 @@ func TestStartupResendStopsWhenClearKeyFails(t *testing.T) {
 	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { writes++ }
 	p := startupProvider(fake, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond, time.Millisecond}))
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if writes != 1 {

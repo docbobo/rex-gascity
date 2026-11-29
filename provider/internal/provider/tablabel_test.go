@@ -24,7 +24,7 @@ func TestStartTownPaneUsesCityPinLabel(t *testing.T) {
 	fake := faketest.New()
 	p := New("acme", fake)
 
-	if err := p.Start(context.Background(), "mayor", Config{Argv: []string{"pi"}}); err != nil {
+	if err := p.StartNew(context.Background(), "mayor", Config{Argv: []string{"pi"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if len(fake.CreatedWindows) != 1 {
@@ -49,7 +49,7 @@ func TestStartRigPaneUsesRigPrefix(t *testing.T) {
 	fake := faketest.New()
 	p := New("acme", fake)
 
-	if err := p.Start(context.Background(), "Indigo--dog-1", Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), "Indigo--dog-1", Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := fake.CreatedWindows[0].Label; got != "[rig] Indigo" {
@@ -67,7 +67,7 @@ func TestResolveFreshRediscoversPaneUnderPinLabel(t *testing.T) {
 	p := New("acme", fake, WithBindingStore(store))
 	ctx := context.Background()
 
-	if err := p.Start(ctx, "mayor", Config{Argv: []string{"pi"}}); err != nil {
+	if err := p.StartNew(ctx, "mayor", Config{Argv: []string{"pi"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if err := store.Drop("mayor"); err != nil {
@@ -92,7 +92,7 @@ func TestResolveFreshRediscoversPaneUnderRigLabel(t *testing.T) {
 	p := New("acme", fake, WithBindingStore(store))
 	ctx := context.Background()
 
-	if err := p.Start(ctx, "Indigo--dog-1", Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, "Indigo--dog-1", Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if err := store.Drop("Indigo--dog-1"); err != nil {

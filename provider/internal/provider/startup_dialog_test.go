@@ -25,7 +25,7 @@ func TestStartupDialogMatchRecorded(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{dogBlock: filler + trustDialogScreen}
 	p := startupProvider(fake, provider.WithNamespace(provider.NewNamespaceForDirs(stateDir)), provider.WithStartupDialogClear(50*time.Millisecond))
 
-	if err := p.Start(context.Background(), dogName, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
+	if err := p.StartNew(context.Background(), dogName, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -73,7 +73,7 @@ func TestStartupSeedDeliveredOnceAfterDialogClears(t *testing.T) {
 			return plainEditor
 		}
 		p := clearProvider(fake, stateDir)
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		assertDeliveredOnceAfterClear(t, fake, log, p, stateDir)
@@ -102,7 +102,7 @@ func TestStartupSeedDeliveredOnceAfterDialogClears(t *testing.T) {
 		p := clearProvider(fake, stateDir)
 		cfg := seedConfig
 		cfg.ReadyPromptPrefix = "❯ "
-		if err := p.Start(context.Background(), dogName, cfg); err != nil {
+		if err := p.StartNew(context.Background(), dogName, cfg); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		assertDeliveredOnceAfterClear(t, fake, log, p, stateDir)
@@ -162,7 +162,7 @@ func TestStartupSeedWithheldWhenDialogPersists(t *testing.T) {
 				return trustDialogScreen
 			}
 			p := clearProvider(fake, stateDir)
-			if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+			if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 				t.Fatalf("Start: %v (a withheld seed must not fail the start)", err)
 			}
 			if n, k := writeCount(fake), keyCount(fake, "enter"); n != 0 || k != 0 {
@@ -202,7 +202,7 @@ func TestStartupSeedUndeliveredWhenClearButNotReady(t *testing.T) {
 		fake := faketest.New()
 		setup(fake)
 		p := clearProvider(fake, stateDir, provider.WithStartupReadiness(50*time.Millisecond, 10*time.Millisecond))
-		if err := p.Start(context.Background(), dogName, cfg); err != nil {
+		if err := p.StartNew(context.Background(), dogName, cfg); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n, k := writeCount(fake), keyCount(fake, "enter"); n != 0 || k != 0 {
@@ -275,7 +275,7 @@ func TestStartupDialogClearWaitCanceledOrEnded(t *testing.T) {
 			return trustDialogScreen
 		}
 		p := clearProvider(fake, stateDir)
-		_ = p.Start(ctx, dogName, seedConfig) // the cancel's own error is not under test
+		_ = p.StartNew(ctx, dogName, seedConfig) // the cancel's own error is not under test
 		if n := writeCount(fake); n != 0 {
 			t.Errorf("writes %d after a cancel, want 0", n)
 		}
@@ -299,7 +299,7 @@ func TestStartupDialogClearWaitCanceledOrEnded(t *testing.T) {
 			return rex.ProcessInfo{}
 		}
 		p := clearProvider(fake, stateDir)
-		err := p.Start(context.Background(), dogName, seedConfig)
+		err := p.StartNew(context.Background(), dogName, seedConfig)
 		if err == nil || !strings.Contains(err.Error(), "before its first turn") {
 			t.Fatalf("Start error = %v, want before-its-first-turn", err)
 		}
@@ -327,7 +327,7 @@ func TestStartupDialogIgnoredAboveScreenTail(t *testing.T) {
 		turnStarts(fake)
 		fake.Formats = map[rex.BlockID]string{dogBlock: screen(199)}
 		p := clearProvider(fake, t.TempDir())
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n := writesOf(fake, "hello agent"); n != 1 {
@@ -342,7 +342,7 @@ func TestStartupDialogIgnoredAboveScreenTail(t *testing.T) {
 		fake.ProgramStatuses = idleProgramStatuses()
 		fake.Formats = map[rex.BlockID]string{dogBlock: screen(100)}
 		p := clearProvider(fake, t.TempDir())
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n := writeCount(fake); n != 0 {

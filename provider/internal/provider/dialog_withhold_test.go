@@ -33,7 +33,7 @@ func TestStartupNudgeWithheldOnStartupDialog(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{"block:dog-1": trustDialogScreen}
 	p := startupProvider(fake, provider.WithStartupDialogClear(50*time.Millisecond))
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -68,7 +68,7 @@ func TestStartupNudgeWithheldOnStartupDialogWithPromptPrefix(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{"block:dog-1": trustDialogScreen}
 	p := startupProvider(fake, provider.WithStartupDialogClear(50*time.Millisecond))
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:              []string{"pi"},
 		Nudge:             "hello agent",
 		ReadyPromptPrefix: "❯ ",
@@ -99,7 +99,7 @@ func TestStartupNudgeDeliveredWhenDialogGone(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{"block:dog-1": "booting\n❯ "}
 	p := startupProvider(fake)
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	wrote := false

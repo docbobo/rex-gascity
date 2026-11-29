@@ -48,7 +48,7 @@ func TestStartWithholdsStartupNudgeDuringSecretRead(t *testing.T) {
 	fake.InputModes = map[rex.BlockID]rex.InputMode{startupBlock: secretReadMode}
 	p := startupProvider(fake)
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if wroteText(fake) || len(fake.SentKeys) != 0 {
@@ -78,7 +78,7 @@ func TestStartupResendSkipsClearKeyDuringSecretRead(t *testing.T) {
 	}
 	p := startupProvider(fake, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond, time.Millisecond}))
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if n := clearKeyPresses(fake); n != 0 {
@@ -128,7 +128,7 @@ func TestStartupResendWithholdsWhenNudgeProbeSeesSecretRead(t *testing.T) {
 	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { writes++ }
 	p := startupProvider(fake, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond, time.Millisecond}))
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if writes != 1 {

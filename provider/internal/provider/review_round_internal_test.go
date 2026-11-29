@@ -169,7 +169,7 @@ func TestKillObjectKeepsAReplacementThatLandsBeforeTheClose(t *testing.T) {
 	client := &swapViewClient{Fake: fake}
 	p = New("acme", client)
 	p.nudge = defaultNudgeConfig()
-	if err := p.Start(ctx, "Indigo--dog-1", Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, "Indigo--dog-1", Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	// Arm the replacement only now: Start reads the view too.
@@ -362,7 +362,7 @@ func TestStopSurvivorWriteFailureFailsTheStop(t *testing.T) {
 	}}
 	store := &gatedBindingStore{MemoryStore: NewMemoryStore()}
 	p := New("acme", fake, WithProcessHost(host), WithBindingStore(store))
-	if err := p.Start(ctx, reapDog, Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, reapDog, Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{"block:dog-1": liveTree}
@@ -433,7 +433,7 @@ func TestStartClearsTheRetiredAliasIdentity(t *testing.T) {
 	ctx := context.Background()
 	fake := faketest.New()
 	p := New("acme", fake)
-	if err := p.Start(ctx, canonical, Config{Argv: []string{"pi"}, Env: env}); err != nil {
+	if err := p.StartNew(ctx, canonical, Config{Argv: []string{"pi"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	bd, ok := mustBinding(t)(p.Binding(canonical))
@@ -445,7 +445,7 @@ func TestStartClearsTheRetiredAliasIdentity(t *testing.T) {
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{bd.BlockID: {LastExit: &rex.ExitStatus{}}}
 
 	cfg := Config{Argv: []string{"pi"}, Env: env, WorkDir: t.TempDir() + "/missing"}
-	if err := p.Start(ctx, alias, cfg); err == nil {
+	if err := p.StartNew(ctx, alias, cfg); err == nil {
 		t.Fatal("Start with a missing work_dir succeeded")
 	}
 	if got, _ := p.GetMeta(ctx, canonical, "GC_SESSION_ID"); got != "" {

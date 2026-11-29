@@ -52,7 +52,7 @@ func TestE2EAgentLifecycle(t *testing.T) {
 		e2eKillCity(ctx, client, city)
 	}()
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:    []string{"/bin/sh", "-c", script},
 		WorkDir: os.TempDir(),
 	}); err != nil {
@@ -90,7 +90,7 @@ func TestE2EAgentLifecycle(t *testing.T) {
 	// A stopped pane has no screen: peek answers ErrNoScreen, never an empty
 	// screen (provider.go PeekLines, dispatch_test.go
 	// TestObserveV1PeekNoScreenAfterStop).
-	if out, err = p.Peek(ctx, name); !errors.Is(err, provider.ErrNoScreen) || out != "" {
+	if out, err = p.PeekLines(ctx, name, 0); !errors.Is(err, provider.ErrNoScreen) || out != "" {
 		t.Errorf("Peek after Stop = %q, %v; want empty, ErrNoScreen", out, err)
 	}
 }
@@ -102,7 +102,7 @@ func waitForSentinel(ctx context.Context, t *testing.T, p *provider.Provider, na
 	var out string
 	var err error
 	for time.Now().Before(deadline) {
-		if out, err = p.Peek(ctx, name); err != nil {
+		if out, err = p.PeekLines(ctx, name, 0); err != nil {
 			return "", err
 		}
 		if strings.Contains(out, sentinel) {
@@ -137,7 +137,7 @@ func TestE2EInputPath(t *testing.T) {
 		e2eKillCity(ctx, client, city)
 	}()
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:    []string{"/bin/sh"},
 		WorkDir: os.TempDir(),
 	}); err != nil {
@@ -153,7 +153,7 @@ func TestE2EInputPath(t *testing.T) {
 
 	// Start a long foreground command and wait until it really holds the
 	// terminal, so the interrupt has something to interrupt.
-	if err := p.Nudge(ctx, name, "sleep 300"); err != nil {
+	if _, err := p.NudgeReport(ctx, name, "sleep 300", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge sleep: %v", err)
 	}
 	waitForForeground(ctx, t, client, "gc:"+city, "sleep")
@@ -219,11 +219,11 @@ func nudgeUntilOutput(ctx context.Context, t *testing.T, p *provider.Provider, n
 	deadline := time.Now().Add(60 * time.Second)
 	var last string
 	for time.Now().Before(deadline) {
-		if err := p.Nudge(ctx, name, text); err != nil {
+		if _, err := p.NudgeReport(ctx, name, text, provider.NudgeModeWait); err != nil {
 			t.Fatalf("Nudge %q: %v", text, err)
 		}
 		for i := 0; i < 10; i++ {
-			out, err := p.Peek(ctx, name)
+			out, err := p.PeekLines(ctx, name, 0)
 			if err != nil {
 				t.Fatalf("Peek: %v", err)
 			}
@@ -263,7 +263,7 @@ func TestE2EIdentityActivityAttachment(t *testing.T) {
 	// The shell prints one line so the pane has a screen to read on both
 	// servers: a live block always renders its launch, the fake renders only
 	// what the program writes.
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:    []string{"/bin/sh", "-c", "echo PHASE3-READY; exec sleep 120"},
 		WorkDir: os.TempDir(),
 	}); err != nil {
@@ -290,7 +290,7 @@ func TestE2EIdentityActivityAttachment(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		var err error
-		if out, err = p2.Peek(ctx, name); err == nil && out != "" {
+		if out, err = p2.PeekLines(ctx, name, 0); err == nil && out != "" {
 			break
 		}
 		time.Sleep(500 * time.Millisecond)
@@ -310,7 +310,7 @@ func TestE2EIdentityActivityAttachment(t *testing.T) {
 	if first.Source == provider.ActivityNone || first.At.IsZero() {
 		t.Fatalf("first activity = %+v, want a source and non-zero time", first)
 	}
-	if err := p.Nudge(ctx, name, "echo PHASE3-ACTIVE"); err != nil {
+	if _, err := p.NudgeReport(ctx, name, "echo PHASE3-ACTIVE", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge: %v", err)
 	}
 	second := first
@@ -390,7 +390,7 @@ func TestE2EIdentityActivityAttachment(t *testing.T) {
 	if running, err := p.IsRunning(ctx, name); err != nil || running {
 		t.Errorf("IsRunning after Stop = %v, %v; want false, nil", running, err)
 	}
-	if out, err := p.Peek(ctx, name); !errors.Is(err, provider.ErrNoScreen) || out != "" {
+	if out, err := p.PeekLines(ctx, name, 0); !errors.Is(err, provider.ErrNoScreen) || out != "" {
 		t.Errorf("Peek after Stop = %q, %v; want empty, ErrNoScreen", out, err)
 	}
 	e2eExpectSessionGoneAfterStop(ctx, t, client, city)
@@ -494,7 +494,7 @@ func TestE2EAgentExitLiveness(t *testing.T) {
 		e2eKillCity(ctx, client, city)
 	}()
 
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:    []string{"/bin/sh", "-c", "echo EXIT-MARK; sleep 1; exit 4"},
 		WorkDir: os.TempDir(),
 	}); err != nil {
@@ -525,7 +525,7 @@ func TestE2EAgentExitLiveness(t *testing.T) {
 	// fake-rex records the program's exit but keeps the block; only real Rex
 	// closes the pane, so this vanished-pane assertion needs the live server.
 	if live {
-		if out, err := p.Peek(ctx, name); !errors.Is(err, provider.ErrNoScreen) || out != "" {
+		if out, err := p.PeekLines(ctx, name, 0); !errors.Is(err, provider.ErrNoScreen) || out != "" {
 			t.Errorf("Peek after exit = %q, %v; want empty, ErrNoScreen", out, err)
 		}
 	}
@@ -592,7 +592,7 @@ func TestE2EParallelStarts(t *testing.T) {
 	results := make(chan startResult, agents)
 	for _, name := range names {
 		go func() {
-			results <- startResult{name, p.Start(ctx, name, provider.Config{
+			results <- startResult{name, p.StartNew(ctx, name, provider.Config{
 				Argv:    []string{"/bin/sh"},
 				WorkDir: os.TempDir(),
 			})}

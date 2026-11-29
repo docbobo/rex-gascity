@@ -37,7 +37,7 @@ func TestStopRefusesRecycledPID(t *testing.T) {
 	ctx := context.Background()
 	fake := faketest.New()
 	p := provider.New("acme", fake, provider.WithProcessHost(host))
-	if err := p.Start(ctx, reapStopDog, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, reapStopDog, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	stored, ok := mustBinding(t)(p.Binding(reapStopDog))
@@ -127,7 +127,7 @@ func reapStartDog(t *testing.T, host *prochost.Fake, tree rex.ProcessInfo) (*fak
 	t.Helper()
 	fake := faketest.New()
 	p := provider.New("acme", fake, provider.WithProcessHost(host))
-	if err := p.Start(context.Background(), reapStopDog, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), reapStopDog, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	stored, ok := mustBinding(t)(p.Binding(reapStopDog))

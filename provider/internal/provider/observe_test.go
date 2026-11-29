@@ -46,7 +46,7 @@ func TestObserveRunningCarriesObjectAndIdentity(t *testing.T) {
 		"GC_SESSION_ID":     "sid-1",
 		"GC_INSTANCE_TOKEN": "tok-1",
 	}
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}, Env: env}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -77,7 +77,7 @@ func TestObserveVisiblePaneDuringStart(t *testing.T) {
 		Argv: []string{"sleep", "300"},
 		Env:  map[string]string{"GC_SESSION_ID": "sid-1"},
 	}
-	if err := p.Start(ctx, name, cfg); err != nil {
+	if err := p.StartNew(ctx, name, cfg); err != nil {
 		t.Fatal(err)
 	}
 	final, ok := mustBinding(t)(p.Binding(name))
@@ -109,7 +109,7 @@ func TestKillObjectGoneForUnknownObject(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -137,7 +137,7 @@ func TestKillObjectCorpseLeavesRunningBox(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	ans, err := p.Observe(ctx, name, nil)
@@ -164,7 +164,7 @@ func TestKillObjectCorpseRemovesDeadBox(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	ans, err := p.Observe(ctx, name, nil)
@@ -201,7 +201,7 @@ func TestKillObjectZombieAnswersChanged(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	ans, err := p.Observe(ctx, name, nil)
@@ -250,7 +250,7 @@ func TestKillObjectRejectsUnknownMode(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	ans, err := p.Observe(ctx, name, nil)
@@ -276,10 +276,10 @@ func TestInventoryReportsStateAndSkipsStopped(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	live, stopped := "Indigo--dog-1", "Indigo--cat-2"
-	if err := p.Start(ctx, live, provider.Config{Argv: []string{"sleep", "300"}, Env: map[string]string{"GC_SESSION_ID": "sid-1"}}); err != nil {
+	if err := p.StartNew(ctx, live, provider.Config{Argv: []string{"sleep", "300"}, Env: map[string]string{"GC_SESSION_ID": "sid-1"}}); err != nil {
 		t.Fatalf("Start %s: %v", live, err)
 	}
-	if err := p.Start(ctx, stopped, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, stopped, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start %s: %v", stopped, err)
 	}
 	if err := p.Stop(ctx, stopped); err != nil {
@@ -322,7 +322,7 @@ func TestInventoryCompleteIgnoresUnlistedPane(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	// The pane's label names a session no binding lists.
@@ -436,7 +436,7 @@ func TestObserveAnswersForPaneRestoredUnderName(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(context.Background(), name, provider.Config{
+	if err := p.StartNew(context.Background(), name, provider.Config{
 		Argv: []string{"sleep", "300"},
 		Env:  map[string]string{"GC_SESSION_ID": "sid-1"},
 	}); err != nil {
@@ -529,7 +529,7 @@ func TestKillObjectGoneForRestoredPane(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	first, err := p.Observe(ctx, name, nil)
@@ -562,7 +562,7 @@ func TestObserveAbsentLeavesIncarnationStateAlone(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	name := "Indigo--dog-1"
-	if err := p.Start(context.Background(), name, provider.Config{
+	if err := p.StartNew(context.Background(), name, provider.Config{
 		Argv: []string{"sleep", "300"},
 		Env:  map[string]string{"GC_SESSION_ID": "sid-1"},
 	}); err != nil {
@@ -679,7 +679,7 @@ func TestObserveObjectStableAndNewPerBox(t *testing.T) {
 	name := "Indigo--dog-1"
 	start := func() {
 		t.Helper()
-		if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+		if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 	}
@@ -739,7 +739,7 @@ func TestObserveAnswersUnknownWithinBound(t *testing.T) {
 	client := &observeStalled{Fake: faketest.New()}
 	p := provider.New("acme", client)
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	client.stall = true
@@ -774,7 +774,7 @@ func TestObserveEmptyWideIsUnknown(t *testing.T) {
 	}
 	p := provider.New("acme", fake, provider.WithProcessHost(prochost.NewPSHost(runner)))
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{
@@ -829,7 +829,7 @@ func TestObserveAgentFromProcessSnapshot(t *testing.T) {
 	}
 	p := provider.New("acme", fake, provider.WithProcessHost(host))
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{
@@ -875,7 +875,7 @@ func TestObserveIdentityIsGetMetaIdentity(t *testing.T) {
 		"GC_INSTANCE_TOKEN": "tok-1",
 		"GT_PROCESS_NAMES":  "sleep",
 	}
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}, Env: env}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	ans, err := p.Observe(ctx, name, nil)
@@ -911,7 +911,7 @@ func TestObserveAbsentAfterStop(t *testing.T) {
 	p := provider.New("acme", faketest.New())
 	const name = "Indigo--dog-1"
 	env := map[string]string{"GC_SESSION_ID": "sid-1", "GC_INSTANCE_TOKEN": "tok-1"}
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}, Env: env}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if err := p.Stop(ctx, name); err != nil {
@@ -939,7 +939,7 @@ func TestInventoryLastActivityFromStore(t *testing.T) {
 	p := provider.New("acme", fake)
 	polled, fresh := "Indigo--dog-1", "Indigo--fox-2"
 	for _, n := range []string{polled, fresh} {
-		if err := p.Start(ctx, n, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+		if err := p.StartNew(ctx, n, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 			t.Fatalf("Start %s: %v", n, err)
 		}
 	}
@@ -1075,7 +1075,7 @@ func TestObserveUsesOneProcessRead(t *testing.T) {
 	}
 	p := provider.New("acme", fake, provider.WithProcessHost(host))
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.ProcessFunc = sequencedProcess(

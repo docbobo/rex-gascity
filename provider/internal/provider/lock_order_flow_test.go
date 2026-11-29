@@ -18,7 +18,7 @@ func TestLockOrderHoldsAcrossStartAndStop(t *testing.T) {
 	ctx := context.Background()
 	p := New("acme", faketest.New(), WithNamespace(NewNamespaceForDirs(t.TempDir())))
 
-	if err := p.Start(ctx, "Indigo--a", Config{Argv: []string{"pi"}}); err != nil {
+	if err := p.StartNew(ctx, "Indigo--a", Config{Argv: []string{"pi"}}); err != nil {
 		t.Fatalf("Start under the guard: %v", err)
 	}
 	if err := p.Stop(ctx, "Indigo--a"); err != nil {
@@ -34,7 +34,7 @@ func TestLockOrderHoldsAcrossStartAndStartNew(t *testing.T) {
 	ctx := context.Background()
 	p := New("acme", faketest.New(), WithNamespace(NewNamespaceForDirs(t.TempDir())))
 
-	if err := p.Start(ctx, "Indigo--a", Config{Argv: []string{"pi"}}); err != nil {
+	if err := p.StartNew(ctx, "Indigo--a", Config{Argv: []string{"pi"}}); err != nil {
 		t.Fatalf("Start under the guard: %v", err)
 	}
 	if err := p.StartNew(ctx, "Violet--b", Config{Argv: []string{"pi"}}); err != nil {

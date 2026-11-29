@@ -18,7 +18,7 @@ func started(t *testing.T) (*faketest.Fake, *provider.Provider) {
 	t.Helper()
 	fake := faketest.New()
 	p := provider.New("acme", fake)
-	if err := p.Start(context.Background(), "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	// Start now performs a post-launch liveness read; these tests measure the
@@ -51,7 +51,7 @@ func TestNudgeWritesTextThenSubmits(t *testing.T) {
 	fake := faketest.New()
 	p := nudgeStarted(t, fake)
 
-	if err := p.Nudge(context.Background(), "Indigo--dog-1", "hello agent"); err != nil {
+	if _, err := p.NudgeReport(context.Background(), "Indigo--dog-1", "hello agent", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge: %v", err)
 	}
 
@@ -77,7 +77,7 @@ func TestNudgeFailsWhenSubmitIsNotDelivered(t *testing.T) {
 	p := nudgeStarted(t, fake)
 	fake.SendKeysErr = errors.New("pane vanished")
 
-	err := p.Nudge(context.Background(), "Indigo--dog-1", "hello")
+	_, err := p.NudgeReport(context.Background(), "Indigo--dog-1", "hello", provider.NudgeModeWait)
 	if err == nil {
 		t.Fatal("Nudge = nil, want an error when the submit key is not delivered")
 	}
@@ -95,7 +95,7 @@ func TestNudgeTypingFailureSkipsSubmit(t *testing.T) {
 	p := nudgeStarted(t, fake)
 	fake.WriteErr = errors.New("write failed")
 
-	err := p.Nudge(context.Background(), "Indigo--dog-1", "hello")
+	_, err := p.NudgeReport(context.Background(), "Indigo--dog-1", "hello", provider.NudgeModeWait)
 	if err == nil {
 		t.Fatal("Nudge = nil, want an error when typing fails")
 	}
@@ -110,7 +110,7 @@ func TestNudgeProcessErrorPassesThrough(t *testing.T) {
 	fake, p := started(t)
 	fake.ProcessErr = errors.New("rex unreachable")
 
-	err := p.Nudge(context.Background(), "Indigo--dog-1", "hello")
+	_, err := p.NudgeReport(context.Background(), "Indigo--dog-1", "hello", provider.NudgeModeWait)
 	if err == nil {
 		t.Fatal("Nudge = nil, want the observation error")
 	}
@@ -127,7 +127,7 @@ func TestNudgeProcessErrorPassesThrough(t *testing.T) {
 func TestNudgeEmptyTextIsANoOp(t *testing.T) {
 	fake, p := started(t)
 
-	if err := p.Nudge(context.Background(), "Indigo--dog-1", ""); err != nil {
+	if _, err := p.NudgeReport(context.Background(), "Indigo--dog-1", "", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge: %v", err)
 	}
 	// Nothing to deliver: no liveness probe, no text, no submit.
@@ -142,7 +142,7 @@ func TestNudgeExitedPaneFails(t *testing.T) {
 		"block:dog-1": {LastExit: &rex.ExitStatus{ExitCode: 0}},
 	}
 
-	err := p.Nudge(context.Background(), "Indigo--dog-1", "hello")
+	_, err := p.NudgeReport(context.Background(), "Indigo--dog-1", "hello", provider.NudgeModeWait)
 	if !errors.Is(err, provider.ErrSessionNotFound) {
 		t.Fatalf("Nudge error = %v, want ErrSessionNotFound", err)
 	}
@@ -155,7 +155,7 @@ func TestNudgeUnknownSessionFails(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 
-	err := p.Nudge(context.Background(), "Indigo--ghost", "hello")
+	_, err := p.NudgeReport(context.Background(), "Indigo--ghost", "hello", provider.NudgeModeWait)
 	if !errors.Is(err, provider.ErrSessionNotFound) {
 		t.Fatalf("Nudge error = %v, want ErrSessionNotFound", err)
 	}
@@ -167,7 +167,7 @@ func TestNudgeClosedPaneFails(t *testing.T) {
 		t.Fatalf("Stop: %v", err)
 	}
 
-	err := p.Nudge(context.Background(), "Indigo--dog-1", "hello")
+	_, err := p.NudgeReport(context.Background(), "Indigo--dog-1", "hello", provider.NudgeModeWait)
 	if !errors.Is(err, provider.ErrSessionNotFound) {
 		t.Fatalf("Nudge error = %v, want ErrSessionNotFound after the pane closed", err)
 	}
@@ -177,7 +177,7 @@ func TestSendKeysRecordsInputFloor(t *testing.T) {
 	fake := faketest.New()
 	store := provider.NewMemoryActivityStore()
 	p := provider.New("acme", fake, provider.WithActivityStore(store))
-	if err := p.Start(context.Background(), activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -561,7 +561,7 @@ func TestSendKeysBadKeyIsRejectedOutcome(t *testing.T) {
 func TestNudgeMissingPaneIsGoneOutcome(t *testing.T) {
 	t.Run("unknown name", func(t *testing.T) {
 		p := provider.New("acme", faketest.New())
-		err := p.Nudge(context.Background(), "Indigo--ghost", "hello")
+		_, err := p.NudgeReport(context.Background(), "Indigo--ghost", "hello", provider.NudgeModeWait)
 		if got := outcomeOf(t, err); got.Outcome != "gone" {
 			t.Errorf("outcome = %q, want gone (detail %q)", got.Outcome, got.Detail)
 		}
@@ -574,7 +574,7 @@ func TestNudgeMissingPaneIsGoneOutcome(t *testing.T) {
 		fake.Processes = map[rex.BlockID]rex.ProcessInfo{
 			"block:dog-1": {LastExit: &rex.ExitStatus{ExitCode: 0}},
 		}
-		err := p.Nudge(context.Background(), "Indigo--dog-1", "hello")
+		_, err := p.NudgeReport(context.Background(), "Indigo--dog-1", "hello", provider.NudgeModeWait)
 		if got := outcomeOf(t, err); got.Outcome != "gone" {
 			t.Errorf("outcome = %q, want gone (detail %q)", got.Outcome, got.Detail)
 		}
@@ -584,20 +584,18 @@ func TestNudgeMissingPaneIsGoneOutcome(t *testing.T) {
 	})
 }
 
-// TestNudgeRejectsInvalidUTF8BeforeRex (#43 REQ-003, E1): every in-process
+// TestNudgeRejectsInvalidUTF8BeforeRex (#43 REQ-003, E1): the in-process
 // nudge entry point rejects non-UTF-8 text with a typed "rejected" before any
-// Rex call, so no pane receives U+FFFD-corrupted text.
+// Rex call, in either mode, so no pane receives U+FFFD-corrupted text.
 func TestNudgeRejectsInvalidUTF8BeforeRex(t *testing.T) {
 	const text = "prompt \xff\xfe bytes"
 	calls := map[string]func(*provider.Provider) error{
-		"Nudge": func(p *provider.Provider) error {
-			return p.Nudge(context.Background(), "Indigo--dog-1", text)
-		},
-		"NudgeImmediate": func(p *provider.Provider) error {
-			return p.NudgeImmediate(context.Background(), "Indigo--dog-1", text)
-		},
-		"NudgeReport": func(p *provider.Provider) error {
+		"NudgeModeWait": func(p *provider.Provider) error {
 			_, err := p.NudgeReport(context.Background(), "Indigo--dog-1", text, provider.NudgeModeWait)
+			return err
+		},
+		"NudgeModeImmediate": func(p *provider.Provider) error {
+			_, err := p.NudgeReport(context.Background(), "Indigo--dog-1", text, provider.NudgeModeImmediate)
 			return err
 		},
 	}

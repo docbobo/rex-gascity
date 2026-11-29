@@ -69,7 +69,7 @@ func TestKillObjectUsesTheBindingReadUnderTheLock(t *testing.T) {
 		return reapTable([4]string{"300", "1", "S", "bun"}), nil
 	}}
 	p = New("acme", client, WithProcessHost(host))
-	if err := p.Start(ctx, "Indigo--dog-1", Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, "Indigo--dog-1", Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	bd, ok := mustBinding(t)(p.Binding("Indigo--dog-1"))
@@ -171,7 +171,7 @@ func TestStartRetiresThePaneWhoseRecordFailed(t *testing.T) {
 			store := &failOnceRecordStore{MemoryStore: NewMemoryStore()}
 			p := New("acme", fake, WithBindingStore(store))
 
-			err := p.Start(ctx, reapDog, Config{Argv: []string{"claude"}})
+			err := p.StartNew(ctx, reapDog, Config{Argv: []string{"claude"}})
 			if !errors.Is(err, errStoreWrite) {
 				t.Fatalf("Start = %v, want the record write error", err)
 			}
@@ -262,7 +262,7 @@ func TestStartRecordFailureDoesNotRetryAsVanishedSession(t *testing.T) {
 		}
 	}
 
-	err := p.Start(ctx, reapDog, Config{Argv: []string{"claude"}, Env: map[string]string{
+	err := p.StartNew(ctx, reapDog, Config{Argv: []string{"claude"}, Env: map[string]string{
 		"GC_SESSION_ID": sessionID, "GC_INSTANCE_TOKEN": token,
 	}})
 

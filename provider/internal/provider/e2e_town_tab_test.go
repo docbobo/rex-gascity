@@ -36,10 +36,10 @@ func TestE2ETownTabFirst(t *testing.T) {
 	}()
 
 	cfg := provider.Config{Argv: []string{"/bin/sh"}, WorkDir: os.TempDir()}
-	if err := p.Start(ctx, rig, cfg); err != nil {
+	if err := p.StartNew(ctx, rig, cfg); err != nil {
 		t.Fatalf("Start %s: %v", rig, err)
 	}
-	if err := p.Start(ctx, town, cfg); err != nil {
+	if err := p.StartNew(ctx, town, cfg); err != nil {
 		t.Fatalf("Start %s: %v", town, err)
 	}
 

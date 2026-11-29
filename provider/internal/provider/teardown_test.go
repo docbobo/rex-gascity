@@ -31,7 +31,7 @@ func teardownStarted(t *testing.T, name string) (*faketest.Fake, *provider.Provi
 
 func teardownStart(t *testing.T, p *provider.Provider, name string) {
 	t.Helper()
-	if err := p.Start(context.Background(), name, teardownCfg); err != nil {
+	if err := p.StartNew(context.Background(), name, teardownCfg); err != nil {
 		t.Fatalf("Start %s: %v", name, err)
 	}
 }
@@ -57,7 +57,9 @@ func TestStartTwiceCreatesNoDuplicatePane(t *testing.T) {
 	fake, p := teardownStarted(t, teardownDog)
 	first, _ := mustBinding(t)(p.Binding(teardownDog))
 
-	teardownStart(t, p, teardownDog)
+	if err := p.StartNew(context.Background(), teardownDog, teardownCfg); !errors.Is(err, provider.ErrAlreadyRunning) {
+		t.Fatalf("second StartNew = %v, want ErrAlreadyRunning", err)
+	}
 
 	if len(fake.CreatedWindows) != 1 || len(fake.CreatedSplits) != 0 {
 		t.Errorf("windows=%d splits=%d, want 1 and 0", len(fake.CreatedWindows), len(fake.CreatedSplits))
@@ -413,7 +415,7 @@ func TestStartRetryKeepsSeededIdentity(t *testing.T) {
 		Env:  map[string]string{"GC_SESSION_ID": sessionID, "GC_INSTANCE_TOKEN": token},
 	}
 
-	if err := p.Start(ctx, teardownDog, cfg); err != nil {
+	if err := p.StartNew(ctx, teardownDog, cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -555,7 +557,7 @@ func TestStopDoesNotDestroySessionDuringLaunch(t *testing.T) {
 
 	fake.gate.Store(true)
 	started := make(chan error, 1)
-	go func() { started <- starter.Start(context.Background(), teardownCat, teardownCfg) }()
+	go func() { started <- starter.StartNew(context.Background(), teardownCat, teardownCfg) }()
 	t.Cleanup(func() { fake.releaseOnce.Do(func() { close(fake.release) }) })
 	<-fake.entered
 

@@ -10,11 +10,11 @@ import (
 // TestStartWithoutEnvResolvesStaleRecordToLivePane pins the nil-env start path.
 // A start config may omit env (the exec-session-provider contract calls it
 // optional and omitted when empty), and launch.Project keeps a nil map nil.
-// Start must still resolve a fresh start against the labels the name implies:
-// when it resolves without a start env, it rescans under the stale record's
-// labels instead, misses a live pane whose labels differ, and launches a
-// duplicate. With the empty env normalized, the second start finds the pane and
-// is idempotent.
+// StartNew must still resolve a fresh start against the labels the name
+// implies: when it resolves without a start env, it rescans under the stale
+// record's labels instead, misses a live pane whose labels differ, and launches
+// a duplicate. With the empty env normalized, the second start's fresh resolve
+// finds the live pane and adopts it.
 func TestStartWithoutEnvResolvesStaleRecordToLivePane(t *testing.T) {
 	pinCity(t, "")
 	fake := faketest.New()
@@ -23,8 +23,8 @@ func TestStartWithoutEnvResolvesStaleRecordToLivePane(t *testing.T) {
 	ctx := context.Background()
 	const name = "Indigo--dog-1"
 
-	if err := p.Start(ctx, name, Config{Argv: []string{"claude"}}); err != nil {
-		t.Fatalf("first Start: %v", err)
+	if err := p.StartNew(ctx, name, Config{Argv: []string{"claude"}}); err != nil {
+		t.Fatalf("first StartNew: %v", err)
 	}
 	launched, ok := mustBinding(t)(p.Binding(name))
 	if !ok {
@@ -43,8 +43,11 @@ func TestStartWithoutEnvResolvesStaleRecordToLivePane(t *testing.T) {
 	stale.TabLabel = "Rig: Wrong"
 	store.Save(stale)
 
-	if err := p.Start(ctx, name, Config{Argv: []string{"claude"}}); err != nil {
-		t.Fatalf("second Start: %v", err)
+	// The liveness gate cannot see the live pane through the stale address, so
+	// the start resolves fresh under the labels the name implies and adopts it
+	// instead of launching a duplicate.
+	if err := p.StartNew(ctx, name, Config{Argv: []string{"claude"}}); err != nil {
+		t.Fatalf("second StartNew: %v", err)
 	}
 	if len(fake.CreatedWindows) != 1 || len(fake.CreatedSplits) != 0 {
 		t.Fatalf("launches after second start = %d windows, %d splits; want 1 and 0 (no duplicate)",

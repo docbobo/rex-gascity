@@ -106,7 +106,7 @@ func retireSetupIn(t *testing.T, host *prochost.Fake, workDir string, opts ...Op
 	c := &retireClient{Fake: faketest.New(), failProcess: map[int]error{}}
 	p := New("acme", c, append([]Option{WithProcessHost(host)}, opts...)...)
 	ctx := context.Background()
-	if err := p.Start(ctx, reapDog, Config{Argv: []string{"claude"}, WorkDir: workDir}); err != nil {
+	if err := p.StartNew(ctx, reapDog, Config{Argv: []string{"claude"}, WorkDir: workDir}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if err := p.SetMeta(ctx, reapDog, "suspended", "yes"); err != nil {

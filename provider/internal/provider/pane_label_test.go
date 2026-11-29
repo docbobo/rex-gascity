@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -377,7 +378,7 @@ func TestPaneLabelRediscovery(t *testing.T) {
 
 	fake := faketest.New()
 	p := New("acme", fake)
-	if err := p.Start(ctx, start, Config{Argv: []string{"pi"}, Env: env}); err != nil {
+	if err := p.StartNew(ctx, start, Config{Argv: []string{"pi"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	stored, ok := mustBinding(t)(p.Binding(start))
@@ -391,9 +392,10 @@ func TestPaneLabelRediscovery(t *testing.T) {
 		t.Fatalf("launched pane label = %q, want %q", got, want)
 	}
 
-	// Sidecar record present: a resumed start keeps the live block.
-	if err := p.Start(ctx, start, Config{Argv: []string{"pi"}, Env: env}); err != nil {
-		t.Fatalf("Start with record present: %v", err)
+	// Sidecar record present: the live block is already running, so a start
+	// refuses it and launches nothing.
+	if err := p.StartNew(ctx, start, Config{Argv: []string{"pi"}, Env: env}); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("Start with record present = %v, want ErrAlreadyRunning", err)
 	}
 	if len(fake.CreatedWindows) != 1 || len(fake.CreatedSplits) != 0 {
 		t.Fatalf("record-present resume relaunched a pane: windows=%d splits=%d",
@@ -405,7 +407,7 @@ func TestPaneLabelRediscovery(t *testing.T) {
 	rebuilt := faketest.New()
 	rebuilt.Sessions = fake.Sessions
 	rebuilt.View = fake.View
-	if err := New("acme", rebuilt).Start(ctx, start, Config{Argv: []string{"pi"}, Env: env}); err != nil {
+	if err := New("acme", rebuilt).StartNew(ctx, start, Config{Argv: []string{"pi"}, Env: env}); err != nil {
 		t.Fatalf("Start with record lost: %v", err)
 	}
 	if len(rebuilt.CreatedWindows) != 0 || len(rebuilt.CreatedSplits) != 0 {
@@ -440,7 +442,7 @@ func TestPaneLabelRediscoveryAfterTemplateChange(t *testing.T) {
 	}
 
 	fake := faketest.New()
-	if err := New("acme", fake).Start(ctx, start, Config{Argv: []string{"pi"}, Env: oldEnv}); err != nil {
+	if err := New("acme", fake).StartNew(ctx, start, Config{Argv: []string{"pi"}, Env: oldEnv}); err != nil {
 		t.Fatalf("Start (old label): %v", err)
 	}
 	if len(fake.CreatedWindows) != 1 || fake.CreatedWindows[0].Spec.Label != oldLabel {
@@ -452,7 +454,7 @@ func TestPaneLabelRediscoveryAfterTemplateChange(t *testing.T) {
 	rebuilt := faketest.New()
 	rebuilt.Sessions = fake.Sessions
 	rebuilt.View = fake.View
-	if err := New("acme", rebuilt).Start(ctx, start, Config{Argv: []string{"pi"}, Env: env}); err != nil {
+	if err := New("acme", rebuilt).StartNew(ctx, start, Config{Argv: []string{"pi"}, Env: env}); err != nil {
 		t.Fatalf("Start with record lost: %v", err)
 	}
 	if len(rebuilt.CreatedWindows) != 0 || len(rebuilt.CreatedSplits) != 0 {
@@ -677,7 +679,7 @@ func TestHashLeadingNameIsNotThePoolForm(t *testing.T) {
 
 	fake := faketest.New()
 	p := New("acme", fake)
-	if err := p.Start(ctx, string(name), Config{Argv: []string{"pi"}, Env: env}); err != nil {
+	if err := p.StartNew(ctx, string(name), Config{Argv: []string{"pi"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if len(fake.CreatedWindows) != 1 {
@@ -724,7 +726,7 @@ func TestRecordlessHashLeadingRigSessionFindsItsPane(t *testing.T) {
 
 	fake := faketest.New()
 	p := New("acme", fake)
-	if err := p.Start(ctx, string(name), Config{Argv: []string{"pi"}, Env: env}); err != nil {
+	if err := p.StartNew(ctx, string(name), Config{Argv: []string{"pi"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if len(fake.CreatedWindows) != 1 {
@@ -952,7 +954,7 @@ func TestBareLabelPaneFoundWithAttribution(t *testing.T) {
 
 		fake := faketest.New()
 		p := New("acme", fake)
-		if err := p.Start(ctx, session, Config{Argv: []string{"pi"}, Env: env}); err != nil {
+		if err := p.StartNew(ctx, session, Config{Argv: []string{"pi"}, Env: env}); err != nil {
 			t.Fatalf("len=%d: Start: %v", n, err)
 		}
 		if got := fake.CreatedWindows[0].Spec.Label; got != session {
@@ -962,9 +964,10 @@ func TestBareLabelPaneFoundWithAttribution(t *testing.T) {
 			t.Fatalf("len=%d: Binding = false after Start", n)
 		}
 
-		// Record present: a resumed start keeps the live block.
-		if err := p.Start(ctx, session, Config{Argv: []string{"pi"}, Env: env}); err != nil {
-			t.Fatalf("len=%d: Start with record present: %v", n, err)
+		// Record present: the live block is already running, so a start refuses
+		// it and launches nothing.
+		if err := p.StartNew(ctx, session, Config{Argv: []string{"pi"}, Env: env}); !errors.Is(err, ErrAlreadyRunning) {
+			t.Fatalf("len=%d: Start with record present = %v, want ErrAlreadyRunning", n, err)
 		}
 		if len(fake.CreatedWindows) != 1 || len(fake.CreatedSplits) != 0 {
 			t.Fatalf("len=%d: record-present resume relaunched a pane: windows=%d splits=%d",
@@ -972,12 +975,13 @@ func TestBareLabelPaneFoundWithAttribution(t *testing.T) {
 		}
 
 		// Record lost: the env-derived hint carries the bare label, so a fresh
-		// provider finds the live block instead of launching again.
+		// provider's liveness gate finds the live block and refuses the start
+		// instead of launching again.
 		rebuilt := faketest.New()
 		rebuilt.Sessions = fake.Sessions
 		rebuilt.View = fake.View
-		if err := New("acme", rebuilt).Start(ctx, session, Config{Argv: []string{"pi"}, Env: env}); err != nil {
-			t.Fatalf("len=%d: Start with record lost: %v", n, err)
+		if err := New("acme", rebuilt).StartNew(ctx, session, Config{Argv: []string{"pi"}, Env: env}); !errors.Is(err, ErrAlreadyRunning) {
+			t.Fatalf("len=%d: Start with record lost = %v, want ErrAlreadyRunning", n, err)
 		}
 		if len(rebuilt.CreatedWindows) != 0 || len(rebuilt.CreatedSplits) != 0 {
 			t.Fatalf("len=%d: lost-record resume relaunched a pane: windows=%d splits=%d",

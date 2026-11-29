@@ -45,7 +45,7 @@ func zombieStarted(t *testing.T, host prochost.Host, env map[string]string) (*fa
 	fake := faketest.New()
 	p := provider.New("acme", fake, provider.WithProcessHost(host))
 	name := "Indigo--dog-1"
-	if err := p.Start(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}, Env: env}); err != nil {
+	if err := p.StartNew(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{
@@ -273,7 +273,7 @@ func TestKillObjectZombieChangedForAdoptedPane(t *testing.T) {
 		provider.WithBindingStore(store),
 		provider.WithProcessHost(zombieSnapshot(nil, zombieRow(100, 1, "sleep", "sleep 300"))))
 	name := "Indigo--dog-1"
-	if err := p.Start(ctx, name, provider.Config{
+	if err := p.StartNew(ctx, name, provider.Config{
 		Argv: []string{"sleep", "300"},
 		Env:  map[string]string{"GT_PROCESS_NAMES": "gc-rpp-no-such-process"},
 	}); err != nil {
