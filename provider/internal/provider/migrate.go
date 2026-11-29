@@ -164,8 +164,10 @@ func (r MigrationReport) Failed() bool {
 
 // MigrateCities walks every city dir under the state base and advances each one
 // independently. A per-city failure is reported in the city's entry, not
-// returned: one stalled city must not hold the others back. An unreadable base
-// is returned as an error.
+// returned: one stalled city must not hold the others back. That includes a
+// city dir whose bindings cannot be inspected: the walk reports it as a failed
+// city instead of letting it disappear from the report. An unreadable base is
+// returned as an error.
 func MigrateCities(ctx context.Context, newClient func(city string) rex.Client, opts MigrateOptions) (MigrationReport, error) {
 	if opts.To == 0 {
 		opts.To = StateVersion
@@ -184,12 +186,13 @@ func MigrateCities(ctx context.Context, newClient func(city string) rex.Client, 
 	if err != nil {
 		return MigrationReport{}, err
 	}
-	dirs, err := cityStateDirs(base)
+	dirs, unreadable, err := cityStateDirs(base)
 	if err != nil {
 		return MigrationReport{}, err
 	}
 
-	rep := MigrationReport{DryRun: opts.DryRun, Cities: make([]CityMigration, 0, len(dirs))}
+	rep := MigrationReport{DryRun: opts.DryRun, Cities: make([]CityMigration, 0, len(dirs)+len(unreadable))}
+	rep.Cities = append(rep.Cities, unreadable...)
 	for _, dir := range dirs {
 		cm, err := migrateCity(ctx, newClient, dir, opts)
 		if err != nil {
@@ -216,16 +219,20 @@ func MigrateCities(ctx context.Context, newClient func(city string) rex.Client, 
 // city: the pinned dir safeName(city) is canonical, and "default" is a source
 // the merge step drains into it. Resolving that here keeps the walk from
 // treating "default" as canonical and merging the real city into it.
-func cityStateDirs(base string) ([]string, error) {
+// It returns the city dirs worth walking and a report entry for every city dir
+// whose state could not be read, so a walk that cannot inspect a city says so
+// instead of reporting an empty run.
+func cityStateDirs(base string) ([]string, []CityMigration, error) {
 	entries, err := os.ReadDir(base)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("migrate: read state base %s: %w", base, err)
+		return nil, nil, fmt.Errorf("migrate: read state base %s: %w", base, err)
 	}
 	seen := map[string]bool{}
 	var dirs []string
+	var unreadable []CityMigration
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -237,14 +244,45 @@ func cityStateDirs(base string) ([]string, error) {
 		}
 		dir := filepath.Join(base, name)
 		canonical := dir
+		reportCity := city
 		if owner := fallbackOwner(dir, city); owner != "" {
 			canonical = filepath.Join(base, safeName(owner))
+			reportCity = owner
 		}
 		if seen[canonical] {
 			continue
 		}
-		if name != "default" && !cityDirHasState(canonical) && !cityDirHasState(dir) {
-			continue
+		if name != "default" {
+			// A fallback source dir is not the canonical dir, so state in
+			// either one keeps the city. Read the canonical dir first: a
+			// marker or binding there settles it without touching the
+			// source. Only an unreadable dir with no state found so far is
+			// a failure, because that is when the city would disappear.
+			hasState := false
+			var readErr error
+			for _, checkDir := range []string{canonical, dir} {
+				ok, err := cityDirHasState(checkDir)
+				if err != nil {
+					readErr = fmt.Errorf("read bindings in %s: %v", checkDir, err)
+					break
+				}
+				if ok {
+					hasState = true
+					break
+				}
+			}
+			if readErr != nil {
+				seen[canonical] = true
+				unreadable = append(unreadable, CityMigration{
+					City: reportCity,
+					Dir:  canonical,
+					Err:  readErr.Error(),
+				})
+				continue
+			}
+			if !hasState {
+				continue
+			}
 		}
 		seen[canonical] = true
 		dirs = append(dirs, canonical)
@@ -257,7 +295,7 @@ func cityStateDirs(base string) ([]string, error) {
 		}
 		return dirs[i] < dirs[j]
 	})
-	return dirs, nil
+	return dirs, unreadable, nil
 }
 
 // fallbackOwner names the city a state dir belongs to when the dir is a
@@ -286,13 +324,22 @@ func fallbackOwner(dir, decoded string) string {
 }
 
 // cityDirHasState reports whether dir already holds city state worth walking:
-// a version marker or at least one binding record.
-func cityDirHasState(dir string) bool {
+// a version marker or at least one binding record. A missing bindings dir is
+// absence, and an empty one holds no state; any other read error is returned
+// so the walk can report it against the city rather than treating the city as
+// absent.
+func cityDirHasState(dir string) (bool, error) {
 	if fileExists(cityVersionPath(dir)) {
-		return true
+		return true, nil
 	}
 	entries, err := os.ReadDir(filepath.Join(dir, "bindings"))
-	return err == nil && len(entries) > 0
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return len(entries) > 0, nil
 }
 
 // hasFallbackSource reports whether a sibling dir holds binding records naming
