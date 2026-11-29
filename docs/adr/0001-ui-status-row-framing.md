@@ -1,6 +1,6 @@
 # 0001. The UI keeps a second row format for the status probe
 
-- Status: Accepted
+- Status: Superseded by ADR-0033
 - Date: 2026-11-26 (backfilled; the decision predates it)
 
 ## Context

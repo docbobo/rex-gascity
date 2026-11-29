@@ -3,8 +3,8 @@
 How to install the Gas City UI, a Rex extension, and what
 `gc doctor --check rex-gascity-runtime:rex-ui` reports. The UI is optional:
 Rex and the provider run without it. [`rex-runtime-pack.md`](rex-runtime-pack.md)
-is the provider quickstart. [`ui/README.md`](../ui/README.md) covers using the
-extension.
+is the provider quickstart. [`ui/AGENTS.md`](../ui/AGENTS.md) is the
+extension's code guide.
 
 ## What gets installed
 
@@ -14,11 +14,11 @@ work on both paths below. It writes:
 
 | Path | Content |
 |---|---|
-| `${GC_RUNTIME_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/rex-gascity}/<version>/ui/` | the extension |
+| `${GC_RUNTIME_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/rex-gascity}/<version>/ui/` | the extension: `init.lua`, its `version`, and the installer |
 | `~/.config/rex/gascity-ui.lua` (or `$REX_GASCITY_UI`) | the load stub |
 | `${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}` | one marked block that loads the stub |
 
-It never edits `~/.config/rex/gascity.lua` (the extension's settings) and never
+It never edits `~/.config/rex/gascity.lua` (a user's settings file) and never
 edits a file that `init.lua` loads. The `rex` CLI must be on `PATH`: the
 installer asks `rex config check --json` what the config already loads, and
 stops before the first write without it.
@@ -142,42 +142,20 @@ then delete the stub. To reclaim the space, remove the cache copy:
 rm -rf "${GC_RUNTIME_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/rex-gascity}/<version>/ui"
 ```
 
-## Ask the mayor for a status update
+## The Control Center
 
-**Gas City: Ask the Mayor for a Status Update…** mails the mayor one
-instruction: print the template with `gc <binding> status-update --template`,
-fill it in, and pipe it to `gc <binding> status-update` with this session's
-server, session id, and display. The mayor's command then opens the update in
-a floating pane of this session. The action itself renders nothing and does
-not wait for the reply.
+**Gas City: Control Center** is the extension's one action,
+`gascity_control_center`. It lists the rigs of the city the session runs in,
+titled by the city name. Picking a rig offers its actions: **Open Terminal**
+opens a shell in the rig's directory, and **Resume rig** or **Suspend rig**
+lets the reconciler start or skip the rig's agents. A **Commands** entry lists
+the Gas City commands the city makes available, such as
+`gc <binding> status-update`, and runs the chosen one in a floating pane.
 
-Before it sends anything, the action asks the pane's machine two things:
-
-- The binding: the key under which `gc config show --json` lists this pack in
-  the city's top-level imports. Rig-level imports do not count. Both source
-  spellings match: `https://github.com/docbobo/rex-gascity//pack` and
-  `https://github.com/docbobo/rex-gascity/tree/<ref>/pack`.
-- The server, in this order: `$REX_SERVER` when it is set and owns the
-  session; otherwise `rex home --json`'s `home.endpoint` when
-  `home.this_machine` is true; otherwise the endpoint `rex whoami --json`
-  reports on the pane's machine, the legacy fallback for older clients. A
-  read-only check then shows that the chosen endpoint owns this session. The
-  check runs `rex … --autostart=false`, so it never starts a server. A server
-  process can start without `REX_SERVER` in its environment, so the fallback
-  is what makes a pane on a remote server work. A `home` endpoint on another
-  machine is never used silently: `this_machine:false` falls through to
-  `whoami`, and the error names every candidate tried and why it failed.
-
-If any of these fail, the action raises an error and sends no mail: `gc` is
-missing, `gc config show` fails, the city does not import the pack, or the
-server cannot be confirmed.
-
-Two settings in `~/.config/rex/gascity.lua` change it:
-
-| Setting | Default | Meaning |
-|---|---|---|
-| `pack_binding` | none | The binding to use. Set it when the city imports the pack from a local path. With it set, the import lookup is skipped. |
-| `status_display` | `text` | The `--display` the mail asks for. The action's `display` argument wins over it. |
+The action runs `gc` through the session's owning server, not the machine that
+loaded the extension, so a session owned by another host still runs its
+commands on that host. The action renders nothing itself and opens the pane it
+needs.
 
 ## Settings and overrides
 
@@ -188,8 +166,7 @@ Two settings in `~/.config/rex/gascity.lua` change it:
 | `REX_CONFIG` | The Rex config file to wire, and the file `rex config check` reads. |
 | `GC_RUNTIME_CACHE_DIR`, `XDG_CACHE_HOME` | Move the cache root, as for the provider. |
 
-Extension settings (`recipient`, `city`, `gc_bin` and others) live in
-`~/.config/rex/gascity.lua`. [`ui/README.md`](../ui/README.md) lists them.
+The extension reads no settings file of its own; it uses the variables above.
 
 ## Tests
 

@@ -90,7 +90,8 @@ fi
 
 # Collect the `source` of every action a gascity_* name registered, and keep
 # the first. The path before ":<line>" is the file that registered it; the
-# directory above lua/gascity/ is the copy that is loaded.
+# directory above it (init.lua, or lua/gascity/*.lua in a tree written by the
+# multi-file extension) is the copy that is loaded.
 sources=$(
   printf '%s\n' "$probe_json" | awk '
     /"name"[[:space:]]*:/ {
@@ -110,8 +111,16 @@ sources=$(
 live_path=$(printf '%s\n' "$sources" | awk -F'\t' 'NF { print $2; exit }')
 live_root=
 if [ -n "$live_path" ]; then
-  live_root=${live_path%%/lua/gascity/*}
-  [ "$live_root" != "$live_path" ] || live_root=
+  # The extension is one file, init.lua, so the loaded copy is the directory
+  # that holds it. A cache tree written by the multi-file extension registered
+  # its actions from lua/gascity/*.lua instead; keep reading that shape,
+  # because those records outlive this build.
+  case "$live_path" in
+    */init.lua)      live_root=${live_path%/init.lua} ;;
+    */init.lua:*)    live_root=${live_path%/init.lua:*} ;;
+    */lua/gascity/*) live_root=${live_path%%/lua/gascity/*} ;;
+    *)               live_root= ;;
+  esac
 fi
 
 if [ -z "$live_root" ]; then

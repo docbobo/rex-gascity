@@ -107,8 +107,7 @@ gc doctor --check rex-gascity-runtime:rex-ui
 The check is read-only without `--fix`. It warns (exit 1) when the UI is not
 installed or the Rex config does not load it, and errors (exit 2) when the
 config fails to load or `rex` is missing. The UI also installs alone, without
-the provider. See [`docs/rex-gascity-ui.md`](docs/rex-gascity-ui.md) and
-[`ui/README.md`](ui/README.md).
+the provider. See [`docs/rex-gascity-ui.md`](docs/rex-gascity-ui.md).
 
 ### Upgrade and roll back
 

@@ -1,6 +1,6 @@
 # 0008. dashboard JSON output ignores --scope
 
-- Status: Accepted
+- Status: Superseded by ADR-0032
 - Date: 2026-11-26
 
 ## Context

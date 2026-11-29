@@ -3,9 +3,12 @@
 #
 # Runs the installer against a fake `rex` that emulates the one thing the
 # installer reads: `rex config check --json`, which reports each action's
-# `source`. The fake resolves what the config actually loads (the managed block,
-# then the stub, then the root the stub names), so detection is tested for real
-# without a Rex server or a Lua interpreter.
+# `source`. The extension is one file, so the fake reports the action from
+# `<root>/init.lua`; with FAKE_REX_LEGACY_LAYOUT=1 it reports the multi-file
+# shape (`<root>/lua/gascity/actions.lua`) that a pre-existing cache tree wrote.
+# The fake resolves what the config actually loads (the managed block, then the
+# stub, then the root the stub names), so detection is tested for real without a
+# Rex server or a Lua interpreter.
 #
 # No network: the fetch cases serve a local tarball through a fake curl.
 #
@@ -96,7 +99,11 @@ if [ -n "$json" ]; then
   if [ -n "$root" ]; then
     printf '{"path":"%s","exists":true,"bindings":1,"removals":0,"modes":0,"actions":[\n' "$cfg"
     printf '{"name":"other","kind":"lua","source":"init.lua:1"},\n'
-    printf '{"name":"gascity_mail_mayor","kind":"lua","source":"%s/lua/gascity/actions.lua:296"}\n' "$root"
+    if [ -n "${FAKE_REX_LEGACY_LAYOUT:-}" ]; then
+      printf '{"name":"gascity_mail_mayor","kind":"lua","source":"%s/lua/gascity/actions.lua:296"}\n' "$root"
+    else
+      printf '{"name":"gascity_mail_mayor","kind":"lua","source":"%s/init.lua:296"}\n' "$root"
+    fi
     printf ']}\n'
   else
     printf '{"path":"%s","exists":true,"bindings":1,"removals":0,"modes":0,"actions":[\n' "$cfg"
@@ -543,5 +550,19 @@ expect_ok
 expected_mode=$(printf '%o' $(( 0666 & ~0$(umask) )))
 mode=$(stat -c '%a' "$stub" 2>/dev/null || stat -f '%Lp' "$stub" 2>/dev/null)
 [ "$mode" = "$expected_mode" ] || fail "$name: the stub mode is $mode, expected $expected_mode"
+
+# --- case 24: a cache tree from the multi-file extension is still detected --
+
+new_case legacy-layout
+printf '%s\n' '-- existing config' > "$cfg"
+expect_ok
+# Same installed root, but the actions are reported from lua/gascity/*.lua,
+# the shape the multi-file extension wrote before this build.
+env -i HOME="$home" PATH="$work/tools:$tool_path" TMPDIR="$tmpdir" \
+  FAKE_RELEASES="$work/releases" FAKE_REX_LEGACY_LAYOUT=1 \
+  sh "$installer" --from-source > "$work/out.txt" 2>&1 ||
+  { cat "$work/out.txt" >&2; fail "$name: the installer failed on a legacy tree"; }
+grep -q 'refreshing it from source' "$work/out.txt" ||
+  fail "$name: the legacy cache layout was not detected as a loaded copy"
 
 echo "check-ui-installer: ok ($case_no cases)"
