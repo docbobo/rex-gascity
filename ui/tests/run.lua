@@ -3040,12 +3040,12 @@ local function stop_reply(output)
 end
 
 local function protocol_reply()
-	return { pack = "rex-gascity-runtime", protocols = { 1 } }
+	return { pack = "rex-gascity-runtime", protocols = { catalogue.protocol } }
 end
 
 test("catalogue: the snapshot declares pack and protocol", function()
 	equal(catalogue.pack, "rex-gascity-runtime", "pack")
-	equal(catalogue.protocol, 1, "protocol")
+	equal(catalogue.protocol, 2, "protocol")
 	equal(#catalogue.actions, 1, "one action in this slice")
 	equal(catalogue.actions[1].id, "stop_city", "the action id")
 end)
@@ -3105,11 +3105,12 @@ test("client: a foreign pack is refused before dispatch", function()
 end)
 
 test("client: a missing protocol is refused with both numbers named", function()
-	queue({ result = exec_ok(""), json = { pack = "rex-gascity-runtime", protocols = { 2 } } })
+	local other = catalogue.protocol + 1
+	queue({ result = exec_ok(""), json = { pack = "rex-gascity-runtime", protocols = { other } } })
 	local ok, err = client.protocol("/tmp/pane", "/tmp/city")
 	falsy(ok, "refused")
-	contains(err, "speaks ui protocol 1", "the protocol this UI speaks")
-	contains(err, "[2]", "the protocol the pack speaks")
+	contains(err, "speaks ui protocol " .. catalogue.protocol, "the protocol this UI speaks")
+	contains(err, "[" .. other .. "]", "the protocol the pack speaks")
 end)
 
 test("client: a non-JSON reply is reported at the boundary", function()
@@ -3147,7 +3148,7 @@ test("stop city: the pane city is pinned and its name and root shown", function(
 	equal(stub.picks.confirm, "Stop city", "the confirm button")
 	same(
 		stub.execs[4].argv,
-		client.words("/work/city", "/work/city", { "run", "stop_city", "--json" }),
+		client.words("/work/city", "/work/city", { "run", "stop_city", "--expect-name", "Alpha", "--json" }),
 		"dispatched to the pinned root"
 	)
 end)
@@ -3213,7 +3214,7 @@ test("stop city: confirmation dispatches the pinned root exactly once", function
 	equal(#stub.execs, 4, "one protocol call, one identity recheck and one dispatch")
 	same(
 		stub.execs[4].argv,
-		client.words("/cities/b", "/cities/b", { "run", "stop_city", "--json" }),
+		client.words("/cities/b", "/cities/b", { "run", "stop_city", "--expect-name", "Beta", "--json" }),
 		"the pinned root"
 	)
 end)
@@ -3348,7 +3349,7 @@ test("stop city: choosing Beta in the picker pins Beta's root for the check and 
 	)
 	same(
 		stub.execs[6].argv,
-		client.words("/cities/b", "/cities/b", { "run", "stop_city", "--json" }),
+		client.words("/cities/b", "/cities/b", { "run", "stop_city", "--expect-name", "Beta", "--json" }),
 		"the single stop used Beta's root"
 	)
 end)
@@ -3381,6 +3382,28 @@ test("stop city: a recheck that cannot read the city refuses before dispatch", f
 	contains(err, "Alpha", "names the confirmed city")
 	contains(err, "/cities/a", "names the root")
 	equal(#stub.execs, 3, "no dispatch")
+end)
+
+test("stop city: a city replaced between the recheck and the dispatch is refused by the backend", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{
+			result = exec_error(1, ""),
+			json = {
+				ok = false,
+				error = 'refusing to stop /cities/a: it was confirmed as "Alpha", but the city at that path is now "Impostor"',
+			},
+		}
+	)
+	stub.picked = "/cities/a"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	falsy(result, "refused")
+	contains(err, "Alpha", "names the confirmed city")
+	contains(err, "Impostor", "names the city now at the root")
+	equal(stub.execs[4].argv[#stub.execs[4].argv - 2], "--expect-name", "the stop carried the confirmed name")
 end)
 
 test("stop city: a failed stop is raised from the action callback, not dropped", function()

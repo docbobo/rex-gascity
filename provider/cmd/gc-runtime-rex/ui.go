@@ -24,7 +24,7 @@ const (
 	// uiProtocol is the one contract value between this backend and the Lua
 	// tree. Any change to the ids, arguments, surfaces, argv or reply shapes
 	// bumps it.
-	uiProtocol = 1
+	uiProtocol = 2
 )
 
 // uiSurface says how Lua dispatches a catalogue action. It is a closed set: a
@@ -183,13 +183,14 @@ func runUI(args []string, stdout, stderr io.Writer) int {
 			return uiUsage(stderr, "run needs an action id")
 		}
 		id, flags := rest[0], rest[1:]
-		if !onlyJSON(flags) {
-			return uiUsage(stderr, "run "+id+" takes only --json")
-		}
 		if id != "stop_city" {
 			return uiUsage(stderr, "unknown action "+strconv.Quote(id))
 		}
-		return runUIStopCity(stdout, stderr)
+		parsed, err := parseStopCityFlags(flags)
+		if err != nil {
+			return uiUsage(stderr, "run "+id+": "+err.Error())
+		}
+		return runUIStopCity(stdout, stderr, parsed)
 	default:
 		return uiUsage(stderr, "unknown subcommand "+strconv.Quote(sub))
 	}
@@ -204,6 +205,40 @@ func onlyJSON(args []string) bool {
 		}
 	}
 	return true
+}
+
+// stopCityFlags is the argument set `ui run stop_city` accepts.
+type stopCityFlags struct {
+	expectName string
+}
+
+// parseStopCityFlags reads the words after the action id. `--json` is a no-op
+// because every reply is JSON. `--expect-name` names the city the caller
+// confirmed at the pinned root, and it is required: a stop dispatched without
+// it would reopen the recheck-to-dispatch window this op exists to close.
+func parseStopCityFlags(args []string) (stopCityFlags, error) {
+	var f stopCityFlags
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--json":
+			// No-op: absent, present and repeated are all fine.
+		case "--expect-name":
+			if i+1 >= len(args) {
+				return f, errors.New("--expect-name needs a city name")
+			}
+			i++
+			if strings.TrimSpace(args[i]) == "" {
+				return f, errors.New("--expect-name needs a non-empty city name")
+			}
+			f.expectName = args[i]
+		default:
+			return f, fmt.Errorf("unknown argument %s", strconv.Quote(args[i]))
+		}
+	}
+	if f.expectName == "" {
+		return f, errors.New("--expect-name is required: the stop is refused without the name it was confirmed for")
+	}
+	return f, nil
 }
 
 // uiUsage writes one usage line to stderr and returns the usage exit code.
@@ -346,13 +381,24 @@ func gcProgram() string {
 }
 
 // runUIStopCity stops the selected city by delegating to core `gc stop`. The
-// argv is exactly ["stop", <root>]: no flags, no --force, no retry. Any nonzero
-// gc exit becomes this protocol's exit 1 with gc's own code kept as data, so a
-// gc usage exit never reads as "needs input".
-func runUIStopCity(stdout, stderr io.Writer) int {
+// argv is exactly ["stop", <root>]: no flags, no --force, no retry. Before it
+// runs, the city's name is read from the root again and compared with the name
+// the caller confirmed: a city replaced between the caller's recheck and this
+// call is refused, not stopped. Any nonzero gc exit becomes this protocol's
+// exit 1 with gc's own code kept as data, so a gc usage exit never reads as
+// "needs input".
+func runUIStopCity(stdout, stderr io.Writer, flags stopCityFlags) int {
 	root, err := parseCityRoot()
 	if err != nil {
 		return writeUIResult(stdout, stderr, "run", uiFailure{Error: err.Error()})
+	}
+	// The identity check happens at the moment of the stop, after any recheck
+	// the caller did. A mismatch is a refusal: not one gc process runs.
+	if current := cityName(root); current != flags.expectName {
+		return writeUIResult(stdout, stderr, "run", uiFailure{Error: fmt.Sprintf(
+			"refusing to stop %s: it was confirmed as %q, but the city at that path is now %q",
+			root, flags.expectName, current,
+		)})
 	}
 	prog := gcProgram()
 	cmd := exec.Command(prog, "stop", root)

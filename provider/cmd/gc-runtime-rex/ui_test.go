@@ -59,7 +59,7 @@ func TestUIProtocolReportsPackAndProtocol(t *testing.T) {
 	if r.code != exitOK {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", r.code, r.stderr)
 	}
-	want := `{"pack":"rex-gascity-runtime","protocols":[1]}` + "\n"
+	want := `{"pack":"rex-gascity-runtime","protocols":[2]}` + "\n"
 	if r.stdout != want {
 		t.Fatalf("stdout = %q, want %q", r.stdout, want)
 	}
@@ -142,7 +142,7 @@ func TestUIReservedWordIsNotAnRPPOp(t *testing.T) {
 
 func TestCatalogueSurfacesAndIconsAreClosedSets(t *testing.T) {
 	c := catalogue()
-	if c.Pack != "rex-gascity-runtime" || c.Protocol != 1 {
+	if c.Pack != "rex-gascity-runtime" || c.Protocol != 2 {
 		t.Errorf("catalogue = %q/protocol %d", c.Pack, c.Protocol)
 	}
 	if len(c.Actions) == 0 {
@@ -262,7 +262,7 @@ func TestUIRunStopCityUsesTheExactArgv(t *testing.T) {
 	t.Setenv("GC_CITY_PATH", root)
 	t.Setenv("GC_BIN", fakeGC(t, argvFile, ""))
 
-	r := uiStep(t, "ui", "run", "stop_city", "--json")
+	r := uiStep(t, "ui", "run", "stop_city", "--expect-name", filepath.Base(root), "--json")
 	if r.code != exitOK {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", r.code, r.stderr)
 	}
@@ -291,7 +291,7 @@ func TestUIRunStopCityPropagatesAFailure(t *testing.T) {
 	t.Setenv("GC_BIN", fakeGC(t, filepath.Join(t.TempDir(), "argv"), ""))
 	t.Setenv("GC_FAKE_EXIT", "5")
 
-	r := uiStep(t, "ui", "run", "stop_city", "--json")
+	r := uiStep(t, "ui", "run", "stop_city", "--expect-name", filepath.Base(root), "--json")
 	if r.code != exitFail {
 		t.Fatalf("exit = %d, want %d; gc's own code must not pass through", r.code, exitFail)
 	}
@@ -311,6 +311,60 @@ func TestUIRunStopCityPropagatesAFailure(t *testing.T) {
 	}
 	if got, _ := reply.Data["exit_code"].(float64); got != 5 {
 		t.Errorf("data.exit_code = %v, want 5", reply.Data["exit_code"])
+	}
+}
+
+func TestUIRunStopCityRefusesAChangedCityName(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "city.toml"), []byte("[workspace]\nname = \"Impostor\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "called")
+	t.Setenv("GC_CITY_PATH", root)
+	t.Setenv("GC_BIN", fakeGC(t, filepath.Join(t.TempDir(), "argv"), marker))
+
+	r := uiStep(t, "ui", "run", "stop_city", "--expect-name", "Alpha", "--json")
+	if r.code != exitFail {
+		t.Fatalf("exit = %d, want %d (stdout %q)", r.code, exitFail, r.stdout)
+	}
+	var reply struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &reply); err != nil {
+		t.Fatalf("reply is not JSON: %v (%q)", err, r.stdout)
+	}
+	if reply.OK {
+		t.Error("refused stop reported ok:true")
+	}
+	for _, want := range []string{"Alpha", "Impostor", root} {
+		if !strings.Contains(reply.Error, want) {
+			t.Errorf("error = %q, want %q named", reply.Error, want)
+		}
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("refused stop ran gc (marker %v)", err)
+	}
+}
+
+func TestUIRunStopCityRequiresTheExpectedName(t *testing.T) {
+	root := t.TempDir()
+	marker := filepath.Join(t.TempDir(), "called")
+	t.Setenv("GC_CITY_PATH", root)
+	t.Setenv("GC_BIN", fakeGC(t, filepath.Join(t.TempDir(), "argv"), marker))
+
+	r := uiStep(t, "ui", "run", "stop_city", "--json")
+	if r.code != exitUnknown {
+		t.Fatalf("exit = %d, want %d (stderr %q)", r.code, exitUnknown, r.stderr)
+	}
+	if !strings.Contains(r.stderr, "expect-name") {
+		t.Errorf("stderr = %q, want expect-name named", r.stderr)
+	}
+	if r.stdout != "" {
+		t.Errorf("stdout = %q, want empty", r.stdout)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a stop without identity ran gc (marker %v)", err)
 	}
 }
 

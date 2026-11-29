@@ -164,6 +164,9 @@ function M.run(app, ctx, args, ask)
 	-- The confirmation showed one name at one root. Read that root again so a
 	-- city replaced while the prompt was open cannot be stopped in its place.
 	-- A lookup that fails is a refusal, not a reason to dispatch the stop.
+	-- The name also travels with the stop and the backend compares it at the
+	-- moment of the stop, so a city replaced between this recheck and the
+	-- dispatch is refused too.
 	local current, cerr = client.whereami(pin.root, pin.root)
 	if current == nil then
 		return nil,
@@ -185,7 +188,7 @@ function M.run(app, ctx, args, ask)
 				.. "."
 	end
 
-	local reply, rerr = client.run(pin, "stop_city", {})
+	local reply, rerr = client.run(pin, "stop_city", { ["expect-name"] = pin.name })
 	if reply == nil then
 		return nil, "Stop City…: " .. rerr
 	end

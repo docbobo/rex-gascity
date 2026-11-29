@@ -325,7 +325,10 @@ subsequent calls to that root with `gc --city <resolved> rex ui …`. Choices
 and execution therefore address the same city, even after a prompt. Before a
 destructive action dispatches, Lua reads the city at the confirmed root again
 and refuses to dispatch when the name there changed, so a replaced city is
-never stopped in the confirmed one's place. `city` is an action input, not a
+never stopped in the confirmed one's place. The confirmed name also travels
+with the stop as `--expect-name`, and the backend compares it with the city at
+the root at the moment of the stop, so a city replaced between that recheck and
+the dispatch is refused too. `city` is an action input, not a
 flag forwarded to `ui run`.
 
 ### 3.3 Settings Lua still owns
@@ -353,14 +356,14 @@ expand it itself before it builds `gc --city`.
 
 ### 3.4 Handshake, and what a failure says
 
-`gc rex ui protocol --json` answers `{"pack":"rex-gascity-runtime","protocols":[1]}`.
+`gc rex ui protocol --json` answers `{"pack":"rex-gascity-runtime","protocols":[2]}`.
 The Lua tree speaks exactly one UI protocol, a constant in the generated
 snapshot. Before dispatch, Lua checks the response's `pack` and refuses a
 foreign backend. It also refuses when its protocol is absent from the list
 (D17):
 
 ```
-this UI speaks ui protocol 1; the city's `rex` pack speaks [2]. Update the pack or the UI.
+this UI speaks ui protocol 2; the city's `rex` pack speaks [3]. Update the pack or the UI.
 ```
 
 Release versions are never compared at run time. `ui/version` still equals
@@ -372,7 +375,7 @@ catalogue's IDs, arguments and surfaces, the command and JSON interfaces,
 and the exit codes. Adding an action bumps it too: otherwise the snapshot would
 offer an action the city's pack lacks. Advertising multiple versions would
 require a way to select and honor a version for later calls; this proposal
-defines only protocol 1.
+defines only protocol 2.
 
 A failing action names the step that failed and its fix:
 

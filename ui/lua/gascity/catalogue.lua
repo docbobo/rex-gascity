@@ -2,7 +2,7 @@
 
 return {
 	pack = "rex-gascity-runtime",
-	protocol = 1,
+	protocol = 2,
 	actions = {
 		{
 			id = "stop_city",
