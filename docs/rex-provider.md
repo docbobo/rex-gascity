@@ -446,7 +446,19 @@ The provider advances a city one ordered step at a time:
    merged into the city's pinned directory. A record filename present in both
    directories is a canonical-copy conflict: the destination copy wins and the
    source entry is retired, so a completed merge leaves no source behind to
-   replay. When both directories carry a readable version marker, the merge is
+   replay. Only a regular file that decodes to a record naming its identity is
+   a destination copy: a binding must name its session, window, bound pane and
+   session label and match its filename, an activity record must name its pane
+   incarnation, and a
+   metadata entry is a session-keyed directory, so a plain file there is never
+   a copy. A symbolic link, a directory, a FIFO, an unreadable entry, or one
+   that decodes to an empty record is an obstruction, so the step blocks and
+   the source stays for a retry. A zero-byte, truncated or bare `null` record
+   opens fine, so the readable check is not enough on its own. A destination
+   store directory that links to the source store is an obstruction too,
+   because the two paths then name one store and retiring a leaf would delete
+   the shared file. When both directories carry a readable version marker, the
+   merge is
    refused and reported as a manual step instead of guessed: reconcile the two
    directories by hand, even when their
    marker values match. A source whose marker cannot be read is a different

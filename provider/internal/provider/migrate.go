@@ -793,6 +793,25 @@ func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 func moveStoreDir(from, to, name string) (left bool, manual []string) {
 	src := filepath.Join(from, name)
 	dst := filepath.Join(to, name)
+	// A destination store that is a link may name the source store itself, and
+	// its leaf files then read as regular copies reached through the link. The
+	// merge must not retire a shared file, so a linked (or otherwise aliased)
+	// store dir is an obstruction before any collision is processed.
+	if info, err := os.Lstat(dst); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true, []string{fmt.Sprintf("state dir %s: %s is a symbolic link; replace it with a real directory by hand before the merge", to, name)}
+		}
+		if !info.IsDir() {
+			return true, []string{fmt.Sprintf("state dir %s: %s is not a directory; move it by hand before the merge", to, name)}
+		}
+		if sinfo, serr := os.Stat(src); serr == nil {
+			if dinfo, derr := os.Stat(dst); derr == nil && os.SameFile(sinfo, dinfo) {
+				return true, []string{fmt.Sprintf("state dir %s: %s and %s are the same store; separate them by hand before the merge", from, src, dst)}
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return true, []string{fmt.Sprintf("state dir %s: %v", to, err)}
+	}
 	if err := os.MkdirAll(dst, 0o755); err != nil {
 		return true, []string{fmt.Sprintf("state dir %s: %v", from, err)}
 	}
@@ -804,8 +823,24 @@ func moveStoreDir(from, to, name string) (left bool, manual []string) {
 		s, d := filepath.Join(src, file.Name()), filepath.Join(dst, file.Name())
 		if info, err := os.Lstat(d); err == nil {
 			target, serr := os.Stat(d)
-			if info.IsDir() || serr != nil || target.IsDir() {
-				manual = append(manual, fmt.Sprintf("%s/%s is a directory or unreadable entry in %s; move it by hand before the merge", name, file.Name(), to))
+			if info.Mode()&os.ModeSymlink != 0 {
+				// A link is not a copy: the merge cannot tell what it points at,
+				// and it may point at the very source file a canonical-copy win
+				// would retire.
+				manual = append(manual, fmt.Sprintf("%s/%s is a symbolic link in %s; replace it with a regular file by hand before the merge", name, file.Name(), to))
+				left = true
+				continue
+			}
+			if !info.Mode().IsRegular() || serr != nil || !target.Mode().IsRegular() {
+				manual = append(manual, fmt.Sprintf("%s/%s is not a regular file in %s; move it by hand before the merge", name, file.Name(), to))
+				left = true
+				continue
+			}
+			// The destination copy wins only when it decodes. A zero-byte or
+			// truncated record opens successfully, and retiring the source for
+			// it would complete the merge with no usable record for the name.
+			if derr := destinationDecodes(name, d); derr != nil {
+				manual = append(manual, fmt.Sprintf("%s/%s in %s cannot be decoded; keep the source copy and fix it by hand: %v", name, file.Name(), to, derr))
 				left = true
 				continue
 			}
@@ -828,6 +863,70 @@ func moveStoreDir(from, to, name string) (left bool, manual []string) {
 	}
 	removeEmptyDir(src)
 	return left, manual
+}
+
+// destinationDecodes reports whether the destination record at path holds a
+// usable record of the named store. The merge treats a same-name destination as
+// canonical only when it can use it: a file that opens but does not decode, or
+// decodes to an empty record (a bare null or {}), would make the retired source
+// the only usable copy, so the merge keeps the source and reports the
+// obstruction instead. The required field is each store's identity: a binding
+// must name its session, window and bound pane and its session label, and must
+// match its filename, an
+// activity record names the pane incarnation it measured, and a metadata entry
+// is never a plain file.
+func destinationDecodes(store, path string) error {
+	switch store {
+	case "bindings":
+		var rec bindingRecord
+		if err := decodeRecord(path, &rec); err != nil {
+			return err
+		}
+		if rec.Name == "" {
+			return fmt.Errorf("record names no session")
+		}
+		if rec.SessionID == "" || rec.WindowID == "" || rec.BlockID == "" {
+			return fmt.Errorf("record names no bound session, window and pane")
+		}
+		if rec.SessionLabel == "" {
+			// The Binder refuses a record with no session label, so it would
+			// never use this copy and the source may hold the only usable one.
+			return fmt.Errorf("record names no session label")
+		}
+		if got, want := filepath.Base(path), nameKey(rec.Name)+".json"; got != want {
+			return fmt.Errorf("record names %q but the file is %s", rec.Name, got)
+		}
+		return nil
+	case "activity":
+		var rec activityRecord
+		if err := decodeRecord(path, &rec); err != nil {
+			return err
+		}
+		if rec.Identity == "" {
+			return fmt.Errorf("record names no pane identity")
+		}
+		return nil
+	case "meta":
+		// A metadata entry lives in a directory keyed by session name, in a
+		// file whose name hashes that name and the key. Without the session
+		// name this step cannot tell a valid entry from a foreign one, and a
+		// regular file where the session directory belongs is not the store's
+		// layout at all: refuse it rather than retire the source for it.
+		return fmt.Errorf("a metadata entry is a session-keyed directory, not a file")
+	}
+	return fmt.Errorf("unknown store %q", store)
+}
+
+// decodeRecord decodes one record at path and reports a file that is absent.
+func decodeRecord(path string, v any) error {
+	ok, err := readJSON(path, v)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("record is missing")
+	}
+	return nil
 }
 
 // stepTaggedLabels rewrites the pre-tag label spellings ADR-0022 replaced: the
