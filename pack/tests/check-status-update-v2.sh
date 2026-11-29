@@ -61,11 +61,11 @@ case $sub in
     if [ "$n" -lt "${THREAD_REPLY_AFTER:-1}" ]; then
       printf '%s\n' '{"schema_version":"1","ok":true,"thread_id":"msg-1","messages":[{"id":"msg-1","from":"human","to":"mayor","subject":"Status update requested","body":"request","created_at":"2026-01-01T00:00:00Z","read":true,"thread_id":"msg-1"}]}'
     else
-      printf '%s\n' '{"schema_version":"1","ok":true,"thread_id":"msg-1","messages":[{"id":"msg-1","from":"human","to":"mayor","subject":"Status update requested","body":"request","created_at":"2026-01-01T00:00:00Z","read":true,"thread_id":"msg-1"},{"id":"msg-2","from":"mayor","to":"human","subject":"Re: Status update requested","body":"# Status update — alpha\n## Done\n- shipped **it**\n## Blocked\n- waiting on `ci`\n## Summary\n- the quick brown fox jumps over the lazy dog while the mayor keeps reviewing the plan and the convoy stays green","created_at":"2026-01-01T00:00:01Z","read":false,"thread_id":"msg-1","reply_to":"msg-1"}]}' | sed "s/\"from\":\"mayor\"/\"from\":\"${REPLY_FROM:-mayor}\"/"
+      printf '%s\n' '{"schema_version":"1","ok":true,"thread_id":"msg-1","messages":[{"id":"msg-1","from":"human","to":"mayor","subject":"Status update requested","body":"request","created_at":"2026-01-01T00:00:00Z","read":true,"thread_id":"msg-1"},{"id":"msg-2","from":"mayor","to":"human","subject":"Re: Status update requested","body":"# Status update — alpha\n## Done\n- shipped **it** (#270, 1a2b3c4) (#270, 1a2b3c4)\n## Blocked\n- waiting on `ci`\n## Summary\n- the quick brown fox jumps over the lazy dog while the mayor keeps reviewing the plan and the convoy stays green","created_at":"2026-01-01T00:00:01Z","read":false,"thread_id":"msg-1","reply_to":"msg-1"}]}' | sed "s/\"from\":\"mayor\"/\"from\":\"${REPLY_FROM:-mayor}\"/"
     fi
     ;;
   read)
-    printf '%s\n' '{"schema_version":"1","ok":true,"message":{"id":"msg-2","from":"mayor","to":"human","subject":"Re: Status update requested","body":"# Status update — alpha\n## Done\n- shipped **it**\n## Blocked\n- waiting on `ci`\n## Summary\n- the quick brown fox jumps over the lazy dog while the mayor keeps reviewing the plan and the convoy stays green","created_at":"2026-01-01T00:00:01Z","read":true,"thread_id":"msg-1","reply_to":"msg-1"}}'
+    printf '%s\n' '{"schema_version":"1","ok":true,"message":{"id":"msg-2","from":"mayor","to":"human","subject":"Re: Status update requested","body":"# Status update — alpha\n## Done\n- shipped **it** (#270, 1a2b3c4) (#270, 1a2b3c4)\n## Blocked\n- waiting on `ci`\n## Summary\n- the quick brown fox jumps over the lazy dog while the mayor keeps reviewing the plan and the convoy stays green","created_at":"2026-01-01T00:00:01Z","read":true,"thread_id":"msg-1","reply_to":"msg-1"}}'
     ;;
   inbox)
     printf '%s\n' '{"schema_version":"1","ok":true,"recipients":["human"],"messages":[]}'
@@ -81,6 +81,7 @@ run() {
   rm -f "$log.argv" "$log.message" "$log.polls"
   code=0
   PATH="$tools:$PATH" GC_FAKE_LOG=$log GC_BIN= GC_PACK_DIR= \
+    GC_STATUS_REPO_URL=https://github.com/acme/repo \
     sh "$cmd" "$@" > "$work/out" 2> "$work/err" < /dev/null || code=$?
 }
 
@@ -147,7 +148,13 @@ has "$work/out" "Status update from mayor." "footer"
 has "$work/out" "$(printf '\033')[1;38;5;81mGas City" "title color"
 has "$work/out" "$(printf '\033')[1mit$(printf '\033')[0m" "bold span"
 has "$work/out" "$(printf '\033')[38;5;203mwaiting on $(printf '\033')[38;5;81mci$(printf '\033')[0m$(printf '\033')[38;5;203m" "red Blocked item with code"
+has "$work/out" "#270" "PR reference text"
+has "$work/out" "1a2b3c4" "commit reference text"
+lacks "$work/out" "]8;;" "no OSC 8 when stdout is not a terminal"
+lacks "$work/out" "github.com/acme" "the URL is hidden when links are off"
 lacks "$work/out" "Opened" "no pane chatter on stdout"
+lacks "$work/out" "]7501" "no program status when stdout is not a terminal"
+lacks "$work/err" "]7501" "no program status when stderr is not a terminal"
 
 # --no-wait never asks for a key, and a non-terminal stdin never waits.
 run --no-wait --timeout 10 --poll 0.05
@@ -187,6 +194,43 @@ if LC_ALL=C grep -q "$(printf '\033')" "$work/out"; then fail "--no-color: stdou
 REPLY_FROM=boss run --to boss --city /tmp/city --timeout 10 --poll 0.05
 code_is 0 "--to and --city"
 has "$log.argv" "--city /tmp/city mail send boss" "--city and --to"
+
+# --- link qualification and alignment -----------------------------------------
+
+# A qualified reference carries its own repository; a bare one has none unless
+# GC_STATUS_REPO_URL names it. A section's text starts under its name.
+check_links() {
+	python3 - "$script" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("status_update_v2", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+def render(line: str, repo: str = "") -> str:
+    return module.inline(True, line, "", True, repo)
+
+
+out = render("acme/widget#270")
+assert "\x1b]8;;https://github.com/acme/widget/pull/270" in out, repr(out)
+out = render("acme/widget@1a2b3c4")
+assert "\x1b]8;;https://github.com/acme/widget/commit/1a2b3c4" in out, repr(out)
+out = render("#270 and 1a2b3c4")
+assert "\x1b]8;;" not in out, repr(out)
+out = render("#270", "https://github.com/acme/repo")
+assert "https://github.com/acme/repo/pull/270" in out, repr(out)
+out = render("1a2b3c4", "https://github.com/acme/repo")
+assert "https://github.com/acme/repo/commit/1a2b3c4" in out, repr(out)
+
+page = module.render("# Status update — x\n## Summary\nplain\n- item\n", False, "footer", 80)
+assert "\n  \U0001f4cb  Summary" in page, page
+assert "\n      plain" in page, page
+assert "\n      \u2022 item" in page, page
+PY
+}
+check_links || fail "link qualification"
 
 # --- waiting -----------------------------------------------------------------
 
@@ -287,19 +331,31 @@ has "$work/err" "gc is not on PATH" "no gc"
 # On a terminal the report stays up, reflows on resize, and closes on q.
 cat > "$tools/gc" <<'FAKE'
 #!/bin/sh
+printf '%s\n' "$*" >> "$GC_FAKE_LOG.argv"
 case " $* " in
   *" send "*) printf '%s\n' '{"ok":true,"id":"msg-1","message":{"id":"msg-1","thread_id":"msg-1"}}' ;;
-  *" thread "*) printf '%s\n' '{"ok":true,"thread_id":"msg-1","messages":[{"id":"msg-2","from":"mayor","to":"human","subject":"Re: x","body":"# Status update — alpha\n## Done\n- shipped **it**","created_at":"2026-01-01T00:00:01Z","read":false,"thread_id":"msg-1"}]}' ;;
-  *" read "*) printf '%s\n' '{"ok":true,"message":{"id":"msg-2","from":"mayor","body":"# Status update — alpha\n## Done\n- shipped **it**"}}' ;;
+  *" thread "*)
+    n=0
+    [ -f "$GC_FAKE_LOG.polls" ] && n=$(cat "$GC_FAKE_LOG.polls")
+    n=$((n + 1))
+    printf '%s' "$n" > "$GC_FAKE_LOG.polls"
+    # The first reply is instant; a re-request keeps the old report up long
+    # enough for the driver to see the waiting status line.
+    [ "$n" -ge 2 ] && sleep 0.5
+    printf '%s\n' '{"ok":true,"thread_id":"msg-1","messages":[{"id":"msg-2","from":"mayor","to":"human","subject":"Re: x","body":"# Status update — alpha\n## Done\n- shipped **it** (#270, 1a2b3c4)","created_at":"2026-01-01T00:00:01Z","read":false,"thread_id":"msg-1"}]}' ;;
+  *" read "*) printf '%s\n' '{"ok":true,"message":{"id":"msg-2","from":"mayor","body":"# Status update — alpha\n## Done\n- shipped **it** (#270, 1a2b3c4) (#270, 1a2b3c4)"}}' ;;
 esac
 FAKE
 chmod +x "$tools/gc"
 ptyout=$work/pty
 PATH="$tools:$PATH" GC_FAKE_LOG=$work/gcpty GC_BIN= GC_PACK_DIR= \
+  GC_STATUS_REPO_URL=https://github.com/acme/repo \
   python3 - "$cmd" "$ptyout" <<'PY'
+import base64
 import fcntl
 import os
 import pty
+import re
 import select
 import signal
 import struct
@@ -314,7 +370,7 @@ if pid == 0:
 
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 60, 0, 0))
 buffer = b""
-saw_wide = saw_narrow = False
+saw_wide = saw_narrow = saw_waiting = asked = False
 deadline = time.time() + 20
 try:
     while time.time() < deadline:
@@ -327,24 +383,47 @@ try:
             if not chunk:
                 break
             buffer += chunk
-            if not saw_wide and b"Gas City" in buffer:
+            if not saw_wide and b"\x1b[2J" in buffer:
                 saw_wide = True
                 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 40, 0, 0))
                 os.kill(pid, signal.SIGWINCH)
-            elif saw_wide and not saw_narrow and buffer.count(b"Gas City") >= 2:
-                saw_narrow = True
-                os.write(fd, b"q")
+                os.write(fd, b"r")
+                asked = True
+            elif saw_wide and not saw_narrow and b"Waiting for a reply from mayor" in buffer:
+                saw_waiting = True
+                if buffer.count(b"\x1b[2J") >= 2:
+                    saw_narrow = True
+                    # The re-request runs on a worker thread. Let it reach the
+                    # fake gc before closing, or q can end the process first.
+                    log = os.path.join(os.path.dirname(out), "gcpty.argv")
+                    deadline2 = time.time() + 5
+                    while time.time() < deadline2:
+                        try:
+                            if open(log, encoding="utf-8").read().count("mail send mayor") >= 2:
+                                break
+                        except FileNotFoundError:
+                            pass
+                        time.sleep(0.02)
+                    os.write(fd, b"q")
         done, _ = os.waitpid(pid, os.WNOHANG)
         if done:
             break
 finally:
     open(out, "wb").write(buffer)
     os.close(fd)
-if not (saw_wide and saw_narrow):
-    sys.exit("pty: the view did not draw, resize, and redraw")
+if not (saw_wide and asked and saw_waiting and saw_narrow):
+    sys.exit("pty: the view did not draw, take r, wait, and redraw")
 PY
 has "$ptyout" "Status update — alpha" "pty shows the report"
-has "$ptyout" "Press q to close." "pty shows the q hint"
-[ "$(LC_ALL=C grep -o 'Gas City' "$ptyout" | wc -l)" -ge 2 ] || fail "pty: the view did not redraw after the resize"
+has "$ptyout" "]8;;https://github.com/acme/repo/pull/270" "pty makes the PR reference clickable"
+has "$ptyout" "]8;;https://github.com/acme/repo/commit/1a2b3c4" "pty makes the commit id clickable"
+has "$ptyout" "#270" "pty shows the PR reference text"
+has "$ptyout" "Press r to ask again, q to close." "pty shows the key hint"
+has "$ptyout" "]0;Gas City — Status update" "pty names the pane"
+[ "$(LC_ALL=C grep -c ']0;' "$ptyout")" -ge 2 ] || fail "pty: the title was not cleared on exit"
+has "$ptyout" "Messaging mayor" "pty status line on r"
+has "$ptyout" "Waiting for a reply from mayor" "pty waits for the new reply"
+[ "$(LC_ALL=C awk '{ n += gsub(/\[2J/, "") } END { print n + 0 }' "$ptyout")" -ge 2 ] || fail "pty: the view did not redraw after the resize"
+[ "$(LC_ALL=C grep -c 'mail send mayor' "$work/gcpty.argv")" -ge 2 ] || fail "pty: r did not send a second request"
 
 echo "check-status-update-v2: ok"

@@ -6,7 +6,13 @@ message with a filled-in status update. It then polls that mail thread, takes
 the first reply from the recipient, and renders the reply body in the same
 look the Gas City UI's doctor report uses -- the look `status-update` puts in
 its floating pane. Nothing is opened: the report is printed to stdout, in the
-window the command was run from.
+window the command was run from. A status update can span rigs backed by
+different GitHub repositories, so every reference names its own: `owner/repo#123`
+for a pull request (never a bare `#123`), `owner/repo@abcdef1` for a commit,
+or a Markdown link such as `[#123 — title](https://…/pull/123)`. Each becomes
+a clickable OSC 8 link on a terminal. A bare `#123` or commit hash is linked
+only when `GC_STATUS_REPO_URL` names the repository, and stays text otherwise.
+When stdout is redirected the references keep their text and drop the URL.
 
 Run it as a Gas City pack command:
 
@@ -28,10 +34,18 @@ recipient, then switches to the wait with an elapsed/limit timer. The spinner
 is on by default only when stderr is a terminal; `--spinner on|off` overrides
 that, and `--no-color` drops its colors.
 
+While it works, it reports its state to the terminal with the Program Status
+protocol (OSC 7501): `working` while it asks and waits, then `done` once the
+report is ready, or `error` with the reason. Rex shows that as a spinner on
+the tab and in the session picker, then a finished mark.
+
 On a terminal the report stays up until `q` (or Ctrl-C) is pressed, with a
 note at the bottom saying so. Resizing the window redraws it and reflows the
-text to the new width. `--no-wait` prints it once and exits, for scripts and
-pipes; a non-terminal stdout does the same.
+text to the new width. Pressing `r` sends another request and keeps the old
+report on screen while the new reply is awaited. The viewer also names the
+pane with OSC 0 (`Gas City — Status update`, plus the city's name when one is
+given) and clears the title on exit. `--no-wait` prints it once and exits,
+for scripts and pipes; a non-terminal stdout does the same.
 
 The same file runs standalone for development:
 
@@ -41,8 +55,10 @@ The same file runs standalone for development:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
+import queue
 import re
 import select
 import shutil
@@ -58,16 +74,22 @@ import uuid
 
 ESC = "\033"
 RULE = "\u2500" * 48
+APP = "status-update-v2"
 SUBJECT_PREFIX = "Status update requested"
 
 ICON = {
     "Summary": "\U0001f4cb",   # 📋
     "Done": "\u2705",          # ✅
     "In progress": "\U0001f504",  # 🔄
+    "Pull requests": "\U0001f517",  # 🔗
     "Blocked": "\u26d4",       # ⛔
     "Needs you": "\U0001f64b",  # 🙋
     "Next": "\u23ed\ufe0f",    # ⏭️
 }
+
+# A section's name starts here: two spaces, the two-cell icon, two spaces.
+# Paragraphs and bullets begin in the same column as that name.
+BODY = 6
 
 # C0 except tab and newline, DEL, and the two-byte UTF-8 C1 controls
 # (U+0080-U+009F). Same set `status-update` removes before rendering.
@@ -379,6 +401,38 @@ def wait_for_reply(
 # --- the report look (status-update's render_text) ---------------------------
 
 
+def normalize_repo_url(raw: str) -> str:
+    """Turn a git remote into an https base, or "" when it is not linkable."""
+    raw = raw.strip()
+    if not raw:
+        return ""
+    if raw.startswith("git@") and ":" in raw:
+        host, _, path = raw[4:].partition(":")
+        raw = f"https://{host}/{path}"
+    elif raw.startswith("ssh://"):
+        rest = raw[len("ssh://") :]
+        if "@" in rest:
+            rest = rest.split("@", 1)[1]
+        host, _, path = rest.partition("/")
+        raw = f"https://{host}/{path}"
+    if raw.endswith(".git"):
+        raw = raw[: -len(".git")]
+    if not raw.startswith(("http://", "https://")):
+        return ""
+    return raw.rstrip("/")
+
+
+def resolve_repo_url() -> str:
+    """The repository that bare #123 and commit ids belong to, if any.
+
+    A status update can span rigs backed by different GitHub repositories, so
+    there is no default repository to guess: only GC_STATUS_REPO_URL declares
+    one. Otherwise a bare reference stays text and the report must qualify it
+    (`owner/repo#123`) or carry a Markdown link.
+    """
+    return normalize_repo_url(os.environ.get("GC_STATUS_REPO_URL", ""))
+
+
 def paint(enabled: bool, code: str, text: str) -> str:
     if not enabled:
         return text
@@ -386,29 +440,84 @@ def paint(enabled: bool, code: str, text: str) -> str:
 
 
 def span(enabled: bool, base: str, code: str, text: str) -> str:
+    if not enabled:
+        return text
     out = f"{ESC}[{code}m{text}{ESC}[0m"
     if base:
         out += f"{ESC}[{base}m"
     return out
 
 
-def inline(enabled: bool, line: str, base: str = "") -> str:
-    if not enabled:
-        return re.sub(r"\*\*([^*]+)\*\*", r"\1", re.sub(r"`([^`]+)`", r"\1", line))
-    if base:
-        line = f"{ESC}[{base}m" + line
-    line = re.sub(
-        r"\*\*([^*]+)\*\*", lambda m: span(enabled, base, "1", m.group(1)), line
-    )
-    line = re.sub(
-        r"`([^`]+)`", lambda m: span(enabled, base, "38;5;81", m.group(1)), line
-    )
-    if base:
-        line += f"{ESC}[0m"
-    return line
+def inline(enabled: bool, line: str, base: str = "", links: bool = False, repo: str = "") -> str:
+    """Render one Markdown line, linking [text](url), #123, and commit ids."""
+    out: list[str] = []
+    if base and enabled:
+        out.append(f"{ESC}[{base}m")
+    pos = 0
+    for match in TOKEN_RE.finditer(line):
+        if match.start() > pos:
+            out.append(line[pos : match.start()])
+        out.append(inline_token(enabled, base, links, repo, match))
+        pos = match.end()
+    out.append(line[pos:])
+    if base and enabled:
+        out.append(f"{ESC}[0m")
+    return "".join(out)
 
 
-SPAN_RE = re.compile(r"\*\*[^*]+\*\*|`[^`]+`")
+def inline_token(enabled: bool, base: str, links: bool, repo: str, match) -> str:
+    """Render the token a TOKEN_RE match found, with its link when it has one."""
+    if match.group("repo_at") is not None:
+        slug = match.group("repo_at")
+        sha = match.group("sha_at")
+        return link_or_text(
+            enabled, base, f"{slug}@{sha}",
+            f"https://github.com/{slug}/commit/{sha}", links,
+        )
+    if match.group(1) is not None:
+        return span(enabled, base, "1", match.group(1))
+    if match.group(2) is not None:
+        return span(enabled, base, "38;5;81", match.group(2))
+    if match.group(3) is not None:
+        return link_or_text(enabled, base, match.group(3), match.group(4), links)
+    if match.group(5) is not None:
+        slug, number = match.group(5), match.group(6)
+        return link_or_text(
+            enabled, base, f"{slug}#{number}",
+            f"https://github.com/{slug}/pull/{number}", links,
+        )
+    if match.group("hash") is not None:
+        number = match.group("hash")
+        target = f"{repo}/pull/{number}" if repo else ""
+        return link_or_text(enabled, base, f"#{number}", target, links)
+    sha = match.group("sha")
+    # A plain number is not a commit id.
+    target = f"{repo}/commit/{sha}" if repo and re.search("[a-f]", sha) else ""
+    return link_or_text(enabled, base, sha, target, links)
+
+
+def link_or_text(enabled: bool, base: str, text: str, url: str, links: bool) -> str:
+    """A clickable OSC 8 link when `links` and `url` are set, else the text."""
+    if not links or not url:
+        return text
+    shown = paint(enabled, "4;38;5;75", text)
+    found = f"{ESC}]8;;{url}{ESC}\\{shown}{ESC}]8;;{ESC}\\"
+    if base and enabled:
+        found += f"{ESC}[{base}m"
+    return found
+
+
+# A styled span, a Markdown link, owner/repo#123, owner/repo@abc1234, #123,
+# or a commit id.
+TOKEN_RE = re.compile(
+    r"\*\*([^*]+)\*\*"
+    r"|`([^`]+)`"
+    r"|\[([^\]]+)\]\(([^)\s]+)\)"
+    r"|\b([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)\b"
+    r"|(?P<repo_at>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@(?P<sha_at>[0-9a-f]{7,40})\b"
+    r"|(?<![-A-Za-z0-9_./#])#(?P<hash>\d+)\b"
+    r"|(?P<sha>[0-9a-f]{7,40})\b"
+)
 
 
 def char_width(ch: str) -> int:
@@ -429,30 +538,50 @@ def atom_width(atom: str) -> int:
         atom = atom[2:-2]
     elif atom.startswith("`") and atom.endswith("`") and len(atom) > 2:
         atom = atom[1:-1]
+    elif atom.startswith("[") and "](" in atom and atom.endswith(")"):
+        atom = atom[1 : atom.index("](")]
     return text_width(atom)
 
 
-def atoms(text: str) -> list[str]:
-    """Split a Markdown line into words, keeping styled spans whole."""
-    out: list[str] = []
+def atoms(text: str) -> list[tuple[str, bool]]:
+    """Split a Markdown line into atoms and whether a space precedes each.
+
+    Styled spans, references, and commit ids stay whole. Punctuation that
+    touches a token (the `(` in `(#123,`) stays glued to it, so a wrap never
+    separates them.
+    """
+    out: list[tuple[str, bool]] = []
+    pending_space = False
+
+    def add_plain(gap: str) -> None:
+        nonlocal pending_space
+        for chunk in re.split(r"(\s+)", gap):
+            if not chunk:
+                continue
+            if chunk.isspace():
+                pending_space = True
+            else:
+                out.append((chunk, pending_space))
+                pending_space = False
+
     pos = 0
-    for match in SPAN_RE.finditer(text):
-        out.extend(text[pos : match.start()].split())
-        out.append(match.group(0))
+    for match in TOKEN_RE.finditer(text):
+        add_plain(text[pos : match.start()])
+        out.append((match.group(0), pending_space))
+        pending_space = False
         pos = match.end()
-    out.extend(text[pos:].split())
+    add_plain(text[pos:])
     return out
 
 
 def wrap_text(text: str, width: int, first: int, cont: int) -> list[str]:
     """Wrap plain Markdown text to `width`, indenting by `first` or `cont`."""
     out: list[str] = []
-    current: list[str] = []
+    current = ""
     used = 0
-    for atom in atoms(text):
+    for atom, lead in atoms(text):
         limit = max(1, width - (first if not out else cont))
-        size = atom_width(atom)
-        while not current and size > limit and not SPAN_RE.search(atom):
+        while not current and atom_width(atom) > limit and not TOKEN_RE.search(atom):
             # A single long word: break it at the character that fits.
             cut = ""
             cutw = 0
@@ -463,19 +592,22 @@ def wrap_text(text: str, width: int, first: int, cont: int) -> list[str]:
                 cutw += char_width(ch)
             out.append(cut)
             atom = atom[len(cut) :]
-            size = atom_width(atom)
             limit = max(1, width - cont)
             if not atom:
                 break
-        if current and used + 1 + size > limit:
-            out.append(" ".join(current))
-            current = [atom]
+        if not atom:
+            continue
+        size = atom_width(atom)
+        if current and lead and used + 1 + size > limit:
+            out.append(current)
+            current = atom
             used = size
-        else:
-            used += (1 if current else 0) + size
-            current.append(atom)
+            continue
+        sep = 1 if (lead and current) else 0
+        current += (" " if sep else "") + atom
+        used += sep + size
     if current:
-        out.append(" ".join(current))
+        out.append(current)
     return out or [""]
 
 
@@ -485,6 +617,8 @@ def render(
     footer: str,
     width: int = 80,
     hint: str | None = None,
+    links: bool = False,
+    repo: str = "",
 ) -> str:
     out: list[str] = []
     section = ""
@@ -516,14 +650,14 @@ def render(
             )
         elif re.match(r"^[-*] ", line):
             base = "38;5;203" if section in ("Blocked", "Needs you") else ""
-            for i, chunk in enumerate(wrap_text(line[2:], width, 6, 6)):
-                prefix = "    \u2022 " if i == 0 else "      "
-                out.append(prefix + inline(enabled, chunk, base))
+            for i, chunk in enumerate(wrap_text(line[2:], width, BODY + 2, BODY + 2)):
+                prefix = " " * BODY + "\u2022 " if i == 0 else " " * (BODY + 2)
+                out.append(prefix + inline(enabled, chunk, base, links, repo))
         elif line.strip() == "":
             out.append("")
         else:
-            for chunk in wrap_text(line, width, 2, 2):
-                out.append("  " + inline(enabled, chunk))
+            for chunk in wrap_text(line, width, BODY, BODY):
+                out.append(" " * BODY + inline(enabled, chunk, links=links, repo=repo))
     out.append("")
     out.append("  " + paint(enabled, "38;5;240", footer))
     if hint:
@@ -532,71 +666,268 @@ def render(
     return "\n".join(out)
 
 
+def status_stream():
+    """The terminal the OSC 7501 reports go to, or None when there is none."""
+    for stream in (sys.stderr, sys.stdout):
+        try:
+            if stream.isatty():
+                return stream
+        except (AttributeError, ValueError):
+            continue
+    return None
+
+
+def report_status(stream, state: str, message: str) -> None:
+    """Tell the terminal what this program is doing (Program Status, OSC 7501).
+
+    Rex shows `working` as a spinner on the tab and in the session picker, and
+    `done`/`error` as a finished or failed mark. Every report replaces the
+    record, so `app` and the message go out every time.
+    """
+    if stream is None:
+        return
+    encoded = base64.b64encode(message.encode("utf-8")).decode("ascii").rstrip("=")
+    stream.write(f"{ESC}]7501;state={state}:app={APP}:msg={encoded}{ESC}\\")
+    stream.flush()
+
+
 def terminal_width() -> int:
     return shutil.get_terminal_size((80, 24)).columns
 
 
-def view(body: str, enabled: bool, footer: str, hint: str) -> None:
-    """Draw the report, redraw it on resize, and stay until q is pressed."""
+def view(
+    gc: Gc,
+    args,
+    body: str,
+    enabled: bool,
+    footer: str,
+    hint: str,
+    repo: str = "",
+    stream=None,
+) -> None:
+    """Draw the report, keep it up, and ask again on r until q is pressed.
+
+    Pressing r sends a fresh request and waits for its reply. The report
+    already on screen stays there while that wait runs; only the status line
+    below it moves. A resize redraws and reflows the report at any time.
+    """
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     resized = True
     previous = signal.getsignal(signal.SIGWINCH)
+    results: queue.Queue[tuple[str, str]] = queue.Queue()
+    lock = threading.Lock()
+    phase = {"label": "", "since": 0.0, "limit": None}
+    state = {"waiting": False, "error": ""}
+    frame = 0
 
     def on_resize(signum, frame) -> None:
         nonlocal resized
         resized = True
+
+    def draw_report() -> None:
+        screen = render(
+            body, enabled, footer, terminal_width(), hint,
+            links=sys.stdout.isatty(), repo=repo,
+        )
+        sys.stdout.write(f"{ESC}[2J{ESC}[H" + screen)
+        sys.stdout.flush()
+
+    def status_text() -> str:
+        nonlocal frame
+        with lock:
+            label = phase["label"]
+            limit = phase["limit"]
+            elapsed = time.monotonic() - phase["since"]
+        timer = format_elapsed(elapsed)
+        if limit is not None:
+            timer += " / " + format_elapsed(limit)
+        glyph = SPINNER_FRAMES[frame % len(SPINNER_FRAMES)]
+        frame += 1
+        return (
+            paint(enabled, "1;38;5;81", glyph)
+            + " "
+            + paint(enabled, "38;5;245", label)
+            + "  "
+            + paint(enabled, "38;5;240", timer)
+        )
+
+    def draw_status() -> None:
+        if state["waiting"]:
+            line = status_text()
+        elif state["error"]:
+            line = paint(enabled, "38;5;203", "\u2717 " + state["error"])
+        else:
+            return
+        sys.stdout.write("\r" + line + f"{ESC}[K")
+        sys.stdout.flush()
+
+    def mark_waiting() -> None:
+        report_status(stream, "working", f"Waiting for {args.to}'s status update")
+        with lock:
+            phase["label"] = f"Waiting for a reply from {args.to}..."
+            phase["since"] = time.monotonic()
+            phase["limit"] = args.timeout if args.timeout > 0 else None
+
+    def worker() -> None:
+        try:
+            results.put(("body", ask(gc, args, on_wait=mark_waiting)))
+        except Fail as exc:
+            results.put(("error", str(exc)))
+        except Exception as exc:  # noqa: BLE001 - surfaced in the status line
+            results.put(("error", str(exc) or exc.__class__.__name__))
+
+    def start_request() -> None:
+        state["waiting"] = True
+        state["error"] = ""
+        report_status(stream, "working", f"Asking {args.to} for a status update")
+        with lock:
+            phase["label"] = f"Messaging {args.to}..."
+            phase["since"] = time.monotonic()
+            phase["limit"] = None
+        threading.Thread(target=worker, daemon=True).start()
 
     signal.signal(signal.SIGWINCH, on_resize)
     try:
         tty.setcbreak(fd)
         sys.stdout.write(f"{ESC}[?25l")
         sys.stdout.flush()
+        draw_report()
         while True:
             if resized:
                 resized = False
-                screen = render(body, enabled, footer, terminal_width(), hint)
-                sys.stdout.write(f"{ESC}[2J{ESC}[H" + screen)
-                sys.stdout.flush()
-            ready, _, _ = select.select([fd], [], [], 0.2)
+                draw_report()
+                draw_status()
+            if state["waiting"]:
+                draw_status()
+            item = None
+            try:
+                item = results.get_nowait()
+            except queue.Empty:
+                item = None  # the request in flight has not finished yet
+            if item is not None:
+                kind, payload = item
+                state["waiting"] = False
+                if kind == "body":
+                    state["error"] = ""
+                    body = payload
+                    report_status(stream, "done", footer)
+                    draw_report()
+                else:
+                    state["error"] = payload
+                    report_status(stream, "error", payload)
+                    draw_status()
+            ready, _, _ = select.select([fd], [], [], 0.1)
             if not ready:
                 continue
             key = os.read(fd, 1)
             if not key or key in (b"q", b"Q"):
                 break
+            if key in (b"r", b"R") and not state["waiting"]:
+                start_request()
+                draw_status()
     except KeyboardInterrupt:
         # Ctrl-C closes the view, same as q; the finally block restores the tty.
-        pass
+        return
     finally:
+        if state["waiting"] or state["error"]:
+            sys.stdout.write("\r" + f"{ESC}[K")
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         signal.signal(signal.SIGWINCH, previous)
         sys.stdout.write(f"{ESC}[?25h")
         sys.stdout.flush()
 
 
+def build_request() -> tuple[str, str, str]:
+    template = read_template()
+    token = uuid.uuid4().hex[:8]
+    subject = f"{SUBJECT_PREFIX} [{token}]"
+    request = (
+        "Please reply to this message with a status update.\n"
+        "\n"
+        "Fill in every section of the template below, then reply to this\n"
+        "message with the filled-in Markdown as the body. The update can cover\n"
+        "rigs backed by different GitHub repositories, so write every pull\n"
+        "request as owner/repo#123 (never a bare #123) and every commit as\n"
+        "owner/repo@abcdef1. A Markdown link such as\n"
+        "[#123](https://.../pull/123) works too. I am waiting for it and will\n"
+        "show it in my window.\n"
+        "\n"
+        + template
+    )
+    return subject, request, token
+
+
+def ask(gc: Gc, args, spinner: Spinner | None = None, on_wait=None) -> str:
+    """Send one request, wait for its reply, and return the rendered body."""
+    subject, request, token = build_request()
+    if spinner is not None:
+        spinner.start()
+    try:
+        sent = mail_send(gc, args.to, subject, request, args.sender)
+        sent_id = str(sent.get("id") or (sent.get("message") or {}).get("id"))
+        if on_wait is not None:
+            on_wait()
+        if spinner is not None:
+            spinner.set(
+                f"Waiting for a reply from {args.to}...",
+                args.timeout if args.timeout > 0 else None,
+            )
+        reply = wait_for_reply(gc, sent_id, args.to, token, args.timeout, args.poll)
+    finally:
+        if spinner is not None:
+            spinner.stop()
+    body = _CONTROLS.sub("", read_reply(gc, reply))
+    if not body.strip():
+        raise Fail("the status update is empty")
+    return body
+
+
 # --- main --------------------------------------------------------------------
 
 
+def report_title(args) -> str:
+    """The pane title while the viewer runs: Gas City plus the city's name."""
+    title = "Gas City — Status update"
+    city = (args.city or "").rstrip("/")
+    name = os.path.basename(city) if city else ""
+    return f"{title} — {name}" if name else title
+
+
+def set_title(text: str) -> None:
+    """Set the pane's icon name and title (OSC 0) for the viewer's lifetime.
+
+    The terminal names its tab or pane header from this unless the client is
+    set to prefer generated titles. Control characters are dropped so a city
+    name cannot break the sequence.
+    """
+    label = "".join(ch for ch in text if ch >= " " and ch != "\x7f")
+    sys.stdout.write(f"{ESC}]0;{label}{ESC}\\")
+    sys.stdout.flush()
+
+
+def clear_title() -> None:
+    """Clear the OSC 0 title so the client falls back to its own name."""
+    sys.stdout.write(f"{ESC}]0;{ESC}\\")
+    sys.stdout.flush()
+
+
 def main(argv: list[str]) -> int:
+    stream = None
+    titled = False
     try:
         args = parse_args(argv)
         if args.template:
             sys.stdout.write(read_template())
             return 0
 
-        template = read_template()
-        token = uuid.uuid4().hex[:8]
-        subject = f"{SUBJECT_PREFIX} [{token}]"
-        request = (
-            "Please reply to this message with a status update.\n"
-            "\n"
-            "Fill in every section of the template below, then reply to this\n"
-            "message with the filled-in Markdown as the body. I am waiting for\n"
-            "it and will show it in my window.\n"
-            "\n"
-            + template
-        )
+        wait = not args.no_wait and sys.stdin.isatty() and sys.stdout.isatty()
+        if wait:
+            set_title(report_title(args))
+            titled = True
 
+        stream = status_stream()
+        report_status(stream, "working", f"Asking {args.to} for a status update")
         gc = Gc(find_gc(), args.city)
         show_spinner = args.spinner == "on" or (
             args.spinner == "auto" and sys.stderr.isatty()
@@ -611,35 +942,52 @@ def main(argv: list[str]) -> int:
             if show_spinner
             else None
         )
-        if spinner is not None:
-            spinner.start()
-        try:
-            sent = mail_send(gc, args.to, subject, request, args.sender)
-            sent_id = str(sent.get("id") or (sent.get("message") or {}).get("id"))
-            if spinner is not None:
-                spinner.set(
-                    f"Waiting for a reply from {args.to}...",
-                    args.timeout if args.timeout > 0 else None,
-                )
-            reply = wait_for_reply(gc, sent_id, args.to, token, args.timeout, args.poll)
-        finally:
-            if spinner is not None:
-                spinner.stop()
-        body = _CONTROLS.sub("", read_reply(gc, reply))
-        if not body.strip():
-            raise Fail("the status update is empty")
+        body = ask(
+            gc,
+            args,
+            spinner,
+            on_wait=lambda: report_status(
+                stream, "working", f"Waiting for {args.to}'s status update"
+            ),
+        )
 
         footer = f"Status update from {args.to}."
+        report_status(stream, "done", footer)
         enabled = not args.no_color
-        wait = not args.no_wait and sys.stdin.isatty() and sys.stdout.isatty()
+        repo = resolve_repo_url()
         if wait:
-            view(body, enabled, footer, "Press q to close.")
+            view(
+                gc,
+                args,
+                body,
+                enabled,
+                footer,
+                "Press r to ask again, q to close.",
+                repo,
+                stream,
+            )
         else:
-            sys.stdout.write(render(body, enabled, footer, terminal_width()))
+            sys.stdout.write(
+                render(
+                    body,
+                    enabled,
+                    footer,
+                    terminal_width(),
+                    links=enabled and sys.stdout.isatty(),
+                    repo=repo,
+                )
+            )
         return 0
     except Fail as exc:
+        report_status(stream, "error", str(exc))
         print(f"status-update-v2: {exc}", file=sys.stderr)
         return exc.status
+    except KeyboardInterrupt:
+        report_status(stream, "idle", "Status update interrupted")
+        return 130
+    finally:
+        if titled:
+            clear_title()
 
 
 if __name__ == "__main__":

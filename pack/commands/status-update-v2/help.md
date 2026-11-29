@@ -21,11 +21,29 @@ The reply is rendered in the look the Gas City UI's doctor report uses, the
 same look `status-update` puts in its floating pane. Nothing is opened: the
 report goes to stdout, so it stays in this window. The reply is marked read.
 
+A status update can span rigs backed by different GitHub repositories, so
+every reference names its own: a pull request as `owner/repo#123` (never a
+bare `#123`), a commit as `owner/repo@abcdef1`. Both, and a Markdown link
+such as `[#123 — title](https://…/pull/123)`, become clickable links (OSC 8)
+in the viewer. A bare `#123` or commit hash has no repository; it is linked
+only when `GC_STATUS_REPO_URL` names one, and stays text otherwise. When
+stdout is not a terminal, links keep their text and drop the URL.
+
+While it works, the command also reports its state to the terminal with the
+Program Status protocol (OSC 7501): `working` while it asks and waits, then
+`done` with the report ready, or `error` with the reason. Rex shows that as a
+spinner on the tab and in the session picker, then a finished mark.
+
 When stdin and stdout are a terminal, the command draws the report, redraws
 and reflows it to the new width whenever the window is resized, and keeps
-running until `q` (or Ctrl-C) is pressed. The last line says so. `--no-wait`
-prints the report once and exits, for scripts and pipes; a non-terminal
-stdout does the same.
+running until `q` (or Ctrl-C) is pressed. The last line says so. Pressing `r`
+sends another request to the recipient: the report stays on screen while the
+new reply is awaited, with a spinner and timer under it, and is replaced when
+the reply arrives. While the viewer runs it sets the pane's icon name and
+title (OSC 0) to `Gas City — Status update`, adding the city's name when
+`--city` names one, and clears the title on exit. The client uses that title
+unless it is set to prefer generated titles. `--no-wait` prints the report
+once and exits, for scripts and pipes; a non-terminal stdout does the same.
 
 --template        Print the Markdown template to fill in, then exit.
 --to WHO          The recipient to ask. Default: mayor.
