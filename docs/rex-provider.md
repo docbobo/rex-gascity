@@ -443,11 +443,17 @@ spellings are read, so a pre-tag city keeps working until someone looks.
 The provider advances a city one ordered step at a time:
 
 1. **merge fallback state** — a fallback directory that names the city is
-   merged into the city's pinned directory. When both carry a version marker
-   they disagree, so it is reported as a manual step instead of guessed. A
-   source whose marker cannot be read is left in place and reported; that city
-   stays at the version before this step, so the merge is planned again once
-   the marker is fixed or the directory is deleted.
+   merged into the city's pinned directory. When both directories carry a
+   readable version marker, the merge is refused and reported as a manual step
+   instead of guessed: reconcile the two directories by hand, even when their
+   marker values match. A source whose marker cannot be read is a different
+   case: the source is left in place and reported, the destination is untouched,
+   and the city stays at the version before this step, so the merge is planned
+   again once that source marker is removed. Correcting an unreadable source
+   marker to a readable value instead creates the two-marker case when the
+   destination is also marked; reconcile both directories by hand then. A city
+   whose marker is already past this step still inspects fallback dirs: pending
+   source records keep the merge in the plan.
 2. **tagged labels** — each binding record whose stored labels are pre-tag is
    rewritten to the tagged spellings, and the live session, tab and pane labels
    are renamed to match. A record converts all-or-nothing: with no Rex server

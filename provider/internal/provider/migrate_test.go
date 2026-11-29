@@ -334,8 +334,10 @@ func TestMigrateMergeSkipsSourceWithUnreadableMarker(t *testing.T) {
 		t.Fatalf("migrate: %v", err)
 	}
 
-	if got := cityReport(t, rep, "alpha"); got.Err == "" {
-		t.Errorf("alpha report has no error: %+v", got)
+	for _, c := range rep.Cities {
+		if c.City == "alpha" {
+			t.Errorf("alpha was walked as its own city despite being beta's fallback source: %+v", c)
+		}
 	}
 	if got, _ := os.ReadFile(cityVersionPath(alphaDir)); string(got) != "bad\n" {
 		t.Errorf("alpha marker = %q, want the unreadable marker left alone", got)
@@ -411,8 +413,10 @@ func TestMigrateCitiesRetriesMarkedDestinationWithUnreadableSource(t *testing.T)
 	if _, ok := NewFileStore(filepath.Join(legacyDir, "bindings")).Load(migrateRecord("alpha").Name); !ok {
 		t.Errorf("alpha's merge consumed the unreadable source anyway")
 	}
-	if got := cityReport(t, rep, "legacy"); got.Err == "" {
-		t.Errorf("legacy report has no error: %+v", got)
+	for _, c := range rep.Cities {
+		if c.City == "legacy" {
+			t.Errorf("legacy was walked as its own city despite being alpha's fallback source: %+v", c)
+		}
 	}
 }
 
@@ -445,7 +449,64 @@ func TestMigrateMergeReportsTwoMarkers(t *testing.T) {
 	}
 }
 
-// TestMigrateMergeRefusesUnlabeledBinding proves a source whose records do not
+// TestMigrateVersionedDestinationMergesUnmarkedSource proves a city whose
+// marker is already past the merge step still inspects fallback sources: a
+// source with no marker is merged before the later steps run.
+func TestMigrateVersionedDestinationMergesUnmarkedSource(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	if err := writeCityVersion(canonical, StateVersion); err != nil {
+		t.Fatalf("mark canonical: %v", err)
+	}
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
+		return migrateFake("acme")
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	acme := cityReport(t, rep, "acme")
+	if acme.To != StateVersion || acme.Err != "" {
+		t.Fatalf("acme did not finish: %+v", acme)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived while acme was already at the newest version", legacy)
+	}
+}
+
+// TestMigrateVersionedDestinationReportsTwoMarkers proves resolving a source
+// for an already-versioned destination does not hide the two-marker refusal: a
+// readable source marker is a manual step, not a reason to skip the merge.
+func TestMigrateVersionedDestinationReportsTwoMarkers(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	if err := writeCityVersion(canonical, 1); err != nil {
+		t.Fatalf("mark canonical: %v", err)
+	}
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	if err := writeCityVersion(legacy, 0); err != nil {
+		t.Fatalf("mark legacy: %v", err)
+	}
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
+		return migrateFake("acme")
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	acme := cityReport(t, rep, "acme")
+	if len(acme.Manual) != 1 {
+		t.Fatalf("manual = %v, want the two-marker refusal", acme.Manual)
+	}
+	if acme.To != 1 {
+		t.Errorf("acme = %+v, want it held at version 1", acme)
+	}
+	if !dirExists(legacy) {
+		t.Errorf("merged %s despite both dirs carrying a marker", legacy)
+	}
+}
+
 // all name the destination city is reported for manual work, not merged: one
 // recognized city is not proof that every record belongs to it.
 func TestMigrateMergeRefusesUnlabeledBinding(t *testing.T) {
@@ -681,6 +742,118 @@ func TestMigrateCitiesRetriesSourceWithUnnamedBinding(t *testing.T) {
 	}
 	if got := cityReport(t, second, "acme"); got.To != StateVersion || got.Err != "" {
 		t.Errorf("acme on retry = %+v, want it to reach %d", got, StateVersion)
+	}
+}
+
+// TestMigrateBlockedFallbackSourceDoesNotGetOwnMarker proves a directory that
+// is a fallback source for a canonical city is never walked as its own city:
+// while the merge is blocked, the source keeps no version marker, so clearing
+// the obstruction lets the merge retry instead of seeing two markers.
+func TestMigrateBlockedFallbackSourceDoesNotGetOwnMarker(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCityVersion(canonical, 0); err != nil {
+		t.Fatalf("mark acme: %v", err)
+	}
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	if err := os.MkdirAll(filepath.Join(legacy, "activity"), 0o755); err != nil {
+		t.Fatalf("seed activity: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "activity", "activity.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatalf("seed activity file: %v", err)
+	}
+	// A regular file where the destination's activity dir must go blocks the
+	// merge, so acme stays at version 0 on the first pass.
+	if err := os.WriteFile(filepath.Join(canonical, "activity"), []byte("blocked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	acme := cityReport(t, rep, "acme")
+	if acme.To != 0 {
+		t.Errorf("acme = %+v, want it held at version 0 while the merge is blocked", acme)
+	}
+	if fileExists(cityVersionPath(legacy)) {
+		t.Fatalf("fallback source %s recorded its own version marker", legacy)
+	}
+
+	// Clear the obstruction: the source still belongs to acme and carries no
+	// marker of its own, so the merge finishes instead of refusing two markers.
+	if err := os.Remove(filepath.Join(canonical, "activity")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	acme = cityReport(t, rep, "acme")
+	if acme.To != StateVersion || acme.Err != "" {
+		t.Fatalf("retry did not finish: %+v", acme)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+}
+
+// TestMigratePartialMergeDanglingSymlinkObstruction proves a dangling symlink
+// at a destination record path cannot count as a transferred record: the merge
+// reports it and keeps the city's version so a later run moves the source file.
+func TestMigratePartialMergeDanglingSymlinkObstruction(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	canonical := filepath.Join(base, "acme")
+	if err := os.MkdirAll(filepath.Join(canonical, "bindings"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(canonical, "bindings", nameKey(rec.Name)+".json")
+	if err := os.Symlink(filepath.Join(canonical, "missing", nameKey(rec.Name)+".json"), link); err != nil {
+		t.Fatalf("seed dangling symlink: %v", err)
+	}
+
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("dangling symlink advanced the marker or hid the failure: %+v", got)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Fatalf("the binding record left the source for a dangling destination link")
+	}
+	if fileExists(cityVersionPath(canonical)) {
+		t.Errorf("acme recorded a version while its merge was blocked")
+	}
+
+	// Remove the obstruction: the retained binding records still name acme, so
+	// this run finishes the merge and removes the source.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
 	}
 }
 
