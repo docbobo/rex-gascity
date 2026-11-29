@@ -6,12 +6,11 @@
 
 - `rex` CLI on `PATH` (or set via `GC_REX_BIN`).
 - A reachable Rex server (local socket or `REX_SERVER`). Verify connectivity with `rex session ls`.
-- Gas City (`gc`) with RPP v0 pack runtime support.
+- Gas City (`gc`) with RPP v0 pack runtime support. The install and build commands below address `pack/install.sh`, `pack/pack.toml` and the `Makefile` by paths relative to the repository root, so run them from the root of a `rex-gascity` checkout.
 
 ## Install
 
-Install `gc-runtime-rex` with the pack installer. It fetches the release asset
-that matches the version in `pack/pack.toml`:
+Install `gc-runtime-rex` with the pack installer. Run the command below from the root of a `rex-gascity` checkout: it spells `pack/install.sh` relative to the repository root, so `sh pack/install.sh` from any other working directory fails with a missing-file error. The installer fetches the release asset that matches the version in `pack/pack.toml`:
 
 ```sh
 sh pack/install.sh
