@@ -210,23 +210,12 @@ type NudgeReport struct {
 	Confirm time.Duration
 }
 
-// Nudge types text into the agent's pane and submits it. It reads the pane
-// program's program_status first: a working or blocked pane is refused with a
-// typed error and nothing is typed, so gc can retry without duplicating input.
-func (p *Provider) Nudge(ctx context.Context, name, text string) error {
-	_, err := p.NudgeReport(ctx, name, text, NudgeModeWait)
-	return err
-}
-
-// NudgeImmediate is Nudge with the busy/blocked gate bypassed. It is the
-// caller's explicit override for a pane that must receive the text now.
-func (p *Provider) NudgeImmediate(ctx context.Context, name, text string) error {
-	_, err := p.NudgeReport(ctx, name, text, NudgeModeImmediate)
-	return err
-}
-
-// NudgeReport delivers text like Nudge and reports whether a turn start was
-// observed within the provider's bounded confirmation window. It falls back
+// NudgeReport types text into the agent's pane and submits it, and reports
+// whether a turn start was observed within the provider's bounded confirmation
+// window. It reads the pane program's program_status first: in NudgeModeWait a
+// working or blocked pane is refused with a typed error and nothing is typed,
+// so gc can retry without duplicating input; NudgeModeImmediate bypasses that
+// gate. It falls back
 // to polling the pane's rendered output when the program reports no
 // program_status. A delivered but unconfirmed nudge returns a report with
 // Confirmed false and a nil error; returning an error would make gc retype

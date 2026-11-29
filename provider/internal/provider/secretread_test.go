@@ -67,7 +67,7 @@ func TestNudgeTypesAtReadlinePrompt(t *testing.T) {
 	fake.InputModes = map[rex.BlockID]rex.InputMode{activityBlock: readlineMode}
 	p := nudgeStarted(t, fake)
 
-	if err := p.Nudge(context.Background(), activityName, "hello"); err != nil {
+	if _, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge at a readline prompt: %v", err)
 	}
 	if !wroteText(fake) {
@@ -131,7 +131,7 @@ func TestNudgeSecretReadProbeErrorFailsOpen(t *testing.T) {
 	fake.InputModeErr = errors.New(`rex: no such block method "input_mode"`)
 	p := nudgeStarted(t, fake)
 
-	if err := p.Nudge(context.Background(), activityName, "hello"); err != nil {
+	if _, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge with a failed input_mode read: %v", err)
 	}
 	if !wroteText(fake) {

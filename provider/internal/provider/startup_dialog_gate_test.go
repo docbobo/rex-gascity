@@ -94,7 +94,7 @@ func runGate(t *testing.T, prompt bool, next func(context.Context, int) (string,
 	r.fake.FormatCtxFunc = r.script.hook(next)
 	r.p = clearProvider(r.fake, r.stateDir)
 	// No deadline on the parent: only the hard stop can end a stalled read.
-	r.err = r.p.Start(context.Background(), dogName, cfg)
+	r.err = r.p.StartNew(context.Background(), dogName, cfg)
 	return r
 }
 
@@ -277,7 +277,7 @@ func TestStartupDialogGateSubmitBudget(t *testing.T) {
 		return plainEditor, nil
 	}
 	p := clearProvider(fake, stateDir, provider.WithNudgeSubmitBudget(10*time.Millisecond))
-	if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+	if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if n, k := writeCount(fake), keyCount(fake, "enter"); n != 1 || k != 1 {
@@ -302,7 +302,7 @@ func TestStartupDialogGateParentCancel(t *testing.T) {
 		return trustDialogScreen, nil
 	})
 	p := clearProvider(fake, stateDir)
-	if err := p.Start(ctx, dogName, seedConfig); err != nil {
+	if err := p.StartNew(ctx, dogName, seedConfig); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if n, k := writeCount(fake), keyCount(fake, "enter"); n != 0 || k != 0 {
@@ -328,7 +328,7 @@ func TestStartupDialogCancelAfterWritePreservesReadiness(t *testing.T) {
 	fake.FormatFunc = func(rex.BlockID) string { return plainEditor }
 	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { cancel() }
 	p := clearProvider(fake, stateDir)
-	if err := p.Start(ctx, dogName, seedConfig); err != nil {
+	if err := p.StartNew(ctx, dogName, seedConfig); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if n, k := writeCount(fake), keyCount(fake, "enter"); n != 1 || k != 1 {
@@ -380,7 +380,7 @@ func TestStartupDialogFirstSeenAtPreWriteGate(t *testing.T) {
 		fake, log := faketest.New(), &screenLog{}
 		setup(fake, log, 3, 3, false)
 		p := clearProvider(fake, stateDir)
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n := writeCount(fake); n != 0 {
@@ -396,7 +396,7 @@ func TestStartupDialogFirstSeenAtPreWriteGate(t *testing.T) {
 		fake, log := faketest.New(), &screenLog{}
 		setup(fake, log, 3, 3, true)
 		p := clearProvider(fake, stateDir)
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		assertNoInputIntoDialog(t, fake, log)
@@ -413,7 +413,7 @@ func TestStartupDialogFirstSeenAtPreWriteGate(t *testing.T) {
 		fake, log := faketest.New(), &screenLog{}
 		setup(fake, log, 3, 0, false)
 		p := clearProvider(fake, stateDir, provider.WithStartupDialogClear(0))
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n := writeCount(fake); n != 0 {
@@ -452,7 +452,7 @@ func TestStartupDialogDuringBackoffStopsResend(t *testing.T) {
 		return plainEditor, nil
 	}
 	p := clearProvider(fake, t.TempDir(), provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
-	if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+	if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if n := writesOf(fake, "hello agent"); n != 1 {
@@ -487,7 +487,7 @@ func TestStartupDialogClearBeforeSeedKeepsResend(t *testing.T) {
 	})
 	p := clearProvider(fake, t.TempDir(),
 		provider.WithStartupNudgeRetries([]time.Duration{clearWindow + clearPoll + 100*time.Millisecond}))
-	if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+	if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if n := writesOf(fake, "hello agent"); n != 2 {
@@ -545,7 +545,7 @@ func TestStartupDialogPoolClaimProbeUnderHardStop(t *testing.T) {
 			})
 			stateDir := t.TempDir()
 			p := clearProvider(fake, stateDir, provider.WithRunner(gc))
-			if err := p.Start(context.Background(), dogName, claimConfig()); err != nil {
+			if err := p.StartNew(context.Background(), dogName, claimConfig()); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
 			if probeEnd.IsZero() {
@@ -583,7 +583,7 @@ func TestStartupDialogPoolClaimProbeUnderHardStop(t *testing.T) {
 		turnStarts(fake)
 		fake.FormatFunc = func(rex.BlockID) string { return plainEditor }
 		p := clearProvider(fake, stateDir, provider.WithRunner(gc))
-		if err := p.Start(context.Background(), dogName, claimConfig()); err != nil {
+		if err := p.StartNew(context.Background(), dogName, claimConfig()); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if len(gc.Calls()) == 0 {
@@ -612,7 +612,7 @@ func TestStartupDialogBetweenWriteAndSubmit(t *testing.T) {
 			return plainEditor
 		}
 		p := clearProvider(fake, stateDir, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 0 || u != 0 {
@@ -643,7 +643,7 @@ func TestStartupDialogBetweenWriteAndSubmit(t *testing.T) {
 			return plainEditor
 		}
 		p := clearProvider(fake, stateDir, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 2 || k != 1 || u != 1 {
@@ -676,7 +676,7 @@ func TestStartupDialogBetweenWriteAndSubmit(t *testing.T) {
 			return plainEditor
 		}
 		p := clearProvider(fake, stateDir, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
-		if err := p.Start(ctx, dogName, seedConfig); err != nil {
+		if err := p.StartNew(ctx, dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 0 || u != 0 {
@@ -707,7 +707,7 @@ func TestStartupDialogBetweenWriteAndSubmit(t *testing.T) {
 			return plainEditor, nil
 		}
 		p := clearProvider(fake, stateDir)
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n, k := writeCount(fake), keyCount(fake, "enter"); n != 1 || k != 0 {
@@ -742,7 +742,7 @@ func TestStartupDialogBetweenWriteAndSubmit(t *testing.T) {
 			return plainEditor, nil
 		}
 		p := clearProvider(fake, t.TempDir())
-		_ = p.Start(ctx, dogName, seedConfig) // what follows the submit is not under test
+		_ = p.StartNew(ctx, dogName, seedConfig) // what follows the submit is not under test
 		if k := keyCount(fake, "enter"); k != 1 {
 			t.Errorf("enters %d, want 1: the pre-submit gate reads under the submit key's context", k)
 		}
@@ -773,7 +773,7 @@ func TestStartupDialogBeforeResend(t *testing.T) {
 			return plainEditor
 		}
 		p := clearProvider(fake, stateDir, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
-		if err := p.Start(context.Background(), dogName, seedConfig); err != nil {
+		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 1 || u != wantClears {
@@ -821,7 +821,7 @@ func TestStartupDialogBeforeResend(t *testing.T) {
 			return plainEditor, nil
 		}
 		p := clearProvider(fake, stateDir, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
-		if err := p.Start(ctx, dogName, seedConfig); err != nil {
+		if err := p.StartNew(ctx, dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 1 || u != 1 {
@@ -858,7 +858,7 @@ func TestStartupDialogBeforeResend(t *testing.T) {
 			return plainEditor, nil
 		}
 		p := clearProvider(fake, stateDir, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
-		if err := p.Start(ctx, dogName, seedConfig); err != nil {
+		if err := p.StartNew(ctx, dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
 		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 1 || u != 1 {
@@ -896,7 +896,7 @@ func TestStartupSeedQuotingDialogMarker(t *testing.T) {
 				return plainEditor
 			}
 			p := clearProvider(fake, stateDir, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
-			if err := p.Start(context.Background(), dogName, provider.Config{Argv: []string{"pi"}, Nudge: seed}); err != nil {
+			if err := p.StartNew(context.Background(), dogName, provider.Config{Argv: []string{"pi"}, Nudge: seed}); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
 			if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 0 || u != 0 {

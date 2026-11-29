@@ -2,6 +2,7 @@ package provider_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -58,7 +59,7 @@ func TestStartDerivesTabFromGCRig(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 
-	if err := p.Start(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
+	if err := p.StartNew(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if len(fake.CreatedWindows) != 1 {
@@ -150,7 +151,7 @@ func TestStartDerivesPaneLabelFromEnv(t *testing.T) {
 			fake := faketest.New()
 			cfg := provider.Config{Argv: []string{"pi"}, Env: tt.env}
 			p := provider.New("acme", fake)
-			if err := p.Start(ctx, tt.start, cfg); err != nil {
+			if err := p.StartNew(ctx, tt.start, cfg); err != nil {
 				t.Fatalf("Start: %v", err)
 			}
 			if len(fake.CreatedWindows) != 1 {
@@ -170,11 +171,11 @@ func TestStartDerivesPaneLabelFromEnv(t *testing.T) {
 				t.Fatalf("IsRunning(%s) = %v, %v; want true, nil", tt.start, running, err)
 			}
 
-			// The record is lost and the same start runs again: the env-derived
-			// hint finds the live pane under the same label instead of launching
-			// a second one.
+			// The record is lost, but the env-derived hint resolves the live pane
+			// under the same label: the start either adopts it (fresh resolve) or
+			// refuses it (liveness gate) and launches nothing either way.
 			rebuilt := provider.New("acme", fake)
-			if err := rebuilt.Start(ctx, tt.start, cfg); err != nil {
+			if err := rebuilt.StartNew(ctx, tt.start, cfg); err != nil && !errors.Is(err, provider.ErrAlreadyRunning) {
 				t.Fatalf("Start with record lost: %v", err)
 			}
 			if len(fake.CreatedWindows) != 1 || len(fake.CreatedSplits) != 0 {
@@ -190,7 +191,7 @@ func TestStartDerivesTabFromNameWithoutRig(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 
-	if err := p.Start(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := fake.CreatedWindows[0].Label; got != "[rig] Indigo" {
@@ -208,7 +209,7 @@ func TestIsRunningCanonicalAlias(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 
-	if err := p.Start(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
+	if err := p.StartNew(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := fake.CreatedWindows[0].Label; got != rigTab {
@@ -234,10 +235,10 @@ func TestListRunningAliases(t *testing.T) {
 	ctx := context.Background()
 	fake := faketest.New()
 	p := provider.New("acme", fake)
-	if err := p.Start(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
+	if err := p.StartNew(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
 		t.Fatalf("Start wisp: %v", err)
 	}
-	if err := p.Start(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
+	if err := p.StartNew(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
 		t.Fatalf("Start dispatcher: %v", err)
 	}
 
@@ -276,10 +277,10 @@ func TestIsRunningAnyInstanceAlive(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	second := "core__control-dispatcher-mc-wisp-zzzz"
-	if err := p.Start(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
+	if err := p.StartNew(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
 		t.Fatalf("Start first: %v", err)
 	}
-	if err := p.Start(ctx, second, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
+	if err := p.StartNew(ctx, second, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
 		t.Fatalf("Start second: %v", err)
 	}
 
@@ -313,7 +314,7 @@ func TestStartRigQualifiedNameKeepsTab(t *testing.T) {
 		"GC_TEMPLATE": aliasRig + "/dog-1",
 		"GC_ALIAS":    aliasRig + "/dog-1",
 	}
-	if err := p.Start(ctx, "my-project--dog-1", provider.Config{Argv: []string{"claude"}, Env: env}); err != nil {
+	if err := p.StartNew(ctx, "my-project--dog-1", provider.Config{Argv: []string{"claude"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := fake.CreatedWindows[0].Label; got != rigTab {
@@ -329,12 +330,12 @@ func TestStopAndPeekThroughAlias(t *testing.T) {
 	ctx := context.Background()
 	fake := faketest.New()
 	p := provider.New("acme", fake)
-	if err := p.Start(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
+	if err := p.StartNew(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.Formats = map[rex.BlockID]string{cdPaneBlock: "hello\n"}
 
-	out, err := p.Peek(ctx, cdCanonical)
+	out, err := p.PeekLines(ctx, cdCanonical, 0)
 	if err != nil || out != "hello\n" {
 		t.Fatalf("Peek(alias) = %q, %v; want %q", out, err, "hello\n")
 	}
@@ -353,14 +354,14 @@ func TestStartRecoversLostBinding(t *testing.T) {
 	ctx := context.Background()
 	fake := faketest.New()
 	writer := provider.New("acme", fake)
-	if err := writer.Start(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
+	if err := writer.StartNew(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
 	// A second provider has no sidecar record for the pane but the pane lives.
 	// Start with the same start config must reuse it, not open a duplicate.
 	reader := provider.New("acme", fake)
-	if err := reader.Start(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
+	if err := reader.StartNew(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
 		t.Fatalf("Start after lost binding: %v", err)
 	}
 	if len(fake.CreatedWindows) != 1 || len(fake.CreatedSplits) != 0 {
@@ -372,7 +373,7 @@ func TestMetaAliasResolution(t *testing.T) {
 	ctx := context.Background()
 	fake := faketest.New()
 	p := provider.New("acme", fake)
-	if err := p.Start(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
+	if err := p.StartNew(ctx, cdStart, provider.Config{Argv: []string{"gc"}, Env: cdEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if err := p.SetMeta(ctx, cdStart, "GC_SESSION_ID", "mc-wisp-6znw"); err != nil {
@@ -389,7 +390,7 @@ func TestIsRunningRecoversFromStaleBinding(t *testing.T) {
 	pinTown(t)
 	fake := faketest.New()
 	p := provider.New("acme", fake)
-	if err := p.Start(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
+	if err := p.StartNew(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -426,7 +427,7 @@ func TestAliasResolutionThroughFileStore(t *testing.T) {
 	dir := t.TempDir()
 
 	writer := provider.New("acme", faketest.New(), provider.WithBindingStore(provider.NewFileStore(dir)))
-	if err := writer.Start(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
+	if err := writer.StartNew(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: wispEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -461,7 +462,7 @@ func TestStartRoutesUnaliasedPoolToTemplate(t *testing.T) {
 	env := wispEnv()
 	env["GC_SESSION_ID"] = "mc-wisp-ybq1"
 	env["GC_INSTANCE_TOKEN"] = "tok-1"
-	if err := p.Start(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: env}); err != nil {
+	if err := p.StartNew(ctx, wispStart, provider.Config{Argv: []string{"pi"}, Env: env}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	cmd := fake.CreatedWindows[0].Spec.Command

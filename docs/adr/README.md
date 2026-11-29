@@ -57,3 +57,4 @@ live in the `AGENTS.md` files.
 | [0025](0025-refuse-a-nudge-onto-an-attached-composer-draft.md) | Refuse a nudge onto an attached pane's live composer draft | Proposed |
 | [0026](0026-server-stop-only-behind-a-city-ownership-record.md) | `server-stop` only behind a city ownership record | Accepted |
 | [0027](0027-one-go-module-in-provider-driven-by-a-root-makefile.md) | One Go module in `provider/` driven by a root Makefile | Accepted |
+| [0028](0028-the-provider-keeps-only-the-port-entry-points.md) | The provider keeps only the port entry points | Accepted |

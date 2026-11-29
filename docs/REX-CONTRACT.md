@@ -644,8 +644,8 @@ and ADR-0014 (D3, D4).
      session mutations. To exclude concurrent launches from any rig,
      `destroyEmptyCitySession` tries to take the per-session launch lock
      exclusively without waiting; if it is busy, the session stays in place.
-     `Start` holds that same lock in shared mode across the view read and pane
-     creation. Teardown holds it across the empty check and destroy. A `Start`
+     `StartNew` holds that same lock in shared mode across the view read and pane
+     creation. Teardown holds it across the empty check and destroy. A `StartNew`
      that found the session before it was destroyed retries on
      `session_not_found` (`rex.ErrNotFound`) by finding or creating the session
      again (test `TestStartRecreatesSessionDestroyedBeforeLaunch`).
@@ -778,7 +778,7 @@ and ADR-0014 (D3, D4).
   **Live-verified:** a fresh scratch session already lists the server-wide Rex
   app client(s), and its first window becomes active even with `focus:false`,
   so a single-agent city still reads attached. **Changed (gcrex-youi):**
-  `Start` now sends `focus:true` on `session.new_window` only when the name had
+  `StartNew` now sends `focus:true` on `session.new_window` only when the name had
   no binding yet, so a brand-new session's tab comes forward; a re-attach, a
   relaunch of a dead pane and a `session.new_split` into an existing tab still
   send `focus:false` and never move the active window. Attachment remains
@@ -865,7 +865,7 @@ and ADR-0014 (D3, D4).
   immediately. Delivery uses the just-recorded binding's SessionID/BlockID
   directly — no `livePane` re-resolve — so there is no readiness race. The
   nudge is not delivered on a failed launch, an already-running session
-  (Start's idempotent path or StartNew's ErrAlreadyRunning), or when the
+  (an already-running session, `StartNew`'s `ErrAlreadyRunning`), or when the
   nudge text is empty. Delivery is best effort: a transport failure is not
   reported as a start failure, so gc never tears down a healthy pane over it.
   **Resolved (GCREX-15):** the `pre_start` hook runs before the pane launches.

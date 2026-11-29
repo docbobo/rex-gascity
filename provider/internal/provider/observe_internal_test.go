@@ -37,7 +37,7 @@ func TestObserveUnreadableIdentityIsNull(t *testing.T) {
 		"GC_SESSION_ID":     "mc-wisp-abc",
 		"GC_INSTANCE_TOKEN": "token-abc",
 	}}
-	if err := p.Start(ctx, name, cfg); err != nil {
+	if err := p.StartNew(ctx, name, cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 

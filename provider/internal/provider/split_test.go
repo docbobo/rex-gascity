@@ -104,7 +104,7 @@ func TestStartSplitsTheLargestPaneAlongItsLongerAxis(t *testing.T) {
 	}
 	p := New("acme", fake)
 
-	if err := p.Start(context.Background(), "Indigo--dog-4", Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), "Indigo--dog-4", Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 

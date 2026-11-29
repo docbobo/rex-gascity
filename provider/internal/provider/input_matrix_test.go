@@ -114,7 +114,10 @@ func callInputOp(p *provider.Provider, op, name string) error {
 	ctx := context.Background()
 	switch op {
 	case "nudge":
-		return p.Nudge(ctx, name, "hello")
+		if _, err := p.NudgeReport(ctx, name, "hello", provider.NudgeModeWait); err != nil {
+			return err
+		}
+		return nil
 	case "send-keys":
 		return p.SendKeys(ctx, name, "a")
 	case "interrupt":

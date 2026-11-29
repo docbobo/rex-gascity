@@ -38,7 +38,7 @@ func TestE2ERigSplitGrid(t *testing.T) {
 	}()
 
 	for _, name := range names {
-		if err := p.Start(ctx, name, provider.Config{
+		if err := p.StartNew(ctx, name, provider.Config{
 			Argv:    []string{"/bin/sh"},
 			WorkDir: os.TempDir(),
 		}); err != nil {

@@ -204,7 +204,7 @@ func TestLookupSpansCandidateNamespaces(t *testing.T) {
 	if got, err := p.GetMeta(ctx, string(name), "GC_SESSION_ID"); err != nil || got != "legacy-1" {
 		t.Errorf("GetMeta across candidates = %q, %v; want %q", got, err, "legacy-1")
 	}
-	if got, err := p.Peek(ctx, string(name)); err != nil || got != "legacy output\n" {
+	if got, err := p.PeekLines(ctx, string(name), 0); err != nil || got != "legacy output\n" {
 		t.Errorf("Peek across candidates = %q, %v", got, err)
 	}
 	if got, err := p.ListRunning(ctx, "Indigo--"); err != nil || !slices.Equal(got, []string{string(name)}) {
@@ -247,7 +247,7 @@ func TestPinnedNamespacesDoNotCrossResolve(t *testing.T) {
 		t.Fatalf("pinned candidates = %v, want [a]", got)
 	}
 	pA := provider.New("a", fake, namespacesOption(t, provider.CityCandidates()))
-	if err := pA.Start(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"sh"}}); err != nil {
+	if err := pA.StartNew(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"sh"}}); err != nil {
 		t.Fatalf("start in city a: %v", err)
 	}
 
@@ -280,7 +280,7 @@ func TestNudgeDeliversAcrossCandidateNamespaces(t *testing.T) {
 	// The nudge poller carries an incidental GC_CITY_PATH.
 	t.Setenv("GC_CITY_PATH", "/data/my-city")
 	poller := provider.New(provider.CityFromEnv(), fake, namespacesOption(t, provider.CityCandidates()))
-	if err := poller.Start(ctx, name, provider.Config{Argv: []string{"sh"}}); err != nil {
+	if err := poller.StartNew(ctx, name, provider.Config{Argv: []string{"sh"}}); err != nil {
 		t.Fatalf("poller Start: %v", err)
 	}
 
@@ -293,7 +293,7 @@ func TestNudgeDeliversAcrossCandidateNamespaces(t *testing.T) {
 	if err != nil || !running {
 		t.Fatalf("controller IsRunning = %v, %v; want true, nil", running, err)
 	}
-	if err := controller.Nudge(ctx, name, "queued nudge"); err != nil {
+	if _, err := controller.NudgeReport(ctx, name, "queued nudge", provider.NudgeModeWait); err != nil {
 		t.Fatalf("controller Nudge: %v", err)
 	}
 	wrote, submitted := false, false
@@ -372,7 +372,7 @@ func TestUnpinnedLookupDiscoversPinnedCity(t *testing.T) {
 	if err != nil || !running {
 		t.Fatalf("IsRunning = %v, %v; want true, nil", running, err)
 	}
-	if got, err := p.Peek(ctx, name); err != nil || got != "pinned output\n" {
+	if got, err := p.PeekLines(ctx, name, 0); err != nil || got != "pinned output\n" {
 		t.Errorf("Peek = %q, %v; want the pinned pane output", got, err)
 	}
 	if got, err := p.GetMeta(ctx, name, "GC_SESSION_ID"); err != nil || got != "pinned-1" {
@@ -383,7 +383,7 @@ func TestUnpinnedLookupDiscoversPinnedCity(t *testing.T) {
 	}
 
 	// AC #5: a genuinely absent session has no screen (exit 66 at the CLI).
-	if got, err := p.Peek(ctx, "Indigo--absent"); !errors.Is(err, provider.ErrNoScreen) || got != "" {
+	if got, err := p.PeekLines(ctx, "Indigo--absent", 0); !errors.Is(err, provider.ErrNoScreen) || got != "" {
 		t.Errorf("Peek(absent) = %q, %v; want empty, ErrNoScreen", got, err)
 	}
 
@@ -544,7 +544,7 @@ func TestStopAliasTakesThePrimaryLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := provider.New("acme", fake, provider.WithNamespace(ns))
-	if err := p.Start(context.Background(), "Indigo--dog-1", provider.Config{
+	if err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{
 		Argv: []string{"sleep", "300"},
 		Env:  map[string]string{"GC_ALIAS": "dog"},
 	}); err != nil {
@@ -596,7 +596,7 @@ func TestStopAliasLocksTheRecordItRetires(t *testing.T) {
 	p := provider.New("acme", fake, provider.WithNamespace(ns))
 	ctx := context.Background()
 	for _, name := range []string{"Indigo--dog-1", "Indigo--dog-2"} {
-		if err := p.Start(ctx, name, provider.Config{
+		if err := p.StartNew(ctx, name, provider.Config{
 			Argv: []string{"sleep", "300"},
 			Env:  map[string]string{"GC_ALIAS": "dog"},
 		}); err != nil {

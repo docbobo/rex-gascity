@@ -21,7 +21,7 @@ func TestStopClearsAllMetaAndActivity(t *testing.T) {
 	p := provider.New("acme", fake, provider.WithActivityStore(act))
 	name := "Indigo--dog-1"
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	keys := []string{"suspended", "GC_DRAIN_ACK", "GC_READY_PROMPT_PREFIX", "GC_USER_KEY"}
@@ -62,7 +62,7 @@ func TestStartAfterStopObservesNoMetaOrActivity(t *testing.T) {
 	name := "Indigo--dog-1"
 
 	p1 := provider.New("acme", fake, provider.WithNamespace(provider.NewNamespaceForDirs(dir)))
-	if err := p1.Start(ctx, name, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p1.StartNew(ctx, name, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	for _, key := range []string{"suspended", "GC_DRAIN_ACK"} {
@@ -90,7 +90,7 @@ func TestStartAfterStopObservesNoMetaOrActivity(t *testing.T) {
 
 	// A fresh provider and start of the same name observes nothing stale.
 	p2 := provider.New("acme", fake, provider.WithNamespace(provider.NewNamespaceForDirs(dir)))
-	if err := p2.Start(ctx, name, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p2.StartNew(ctx, name, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("restart: %v", err)
 	}
 	for _, key := range []string{"suspended", "GC_DRAIN_ACK"} {
@@ -116,7 +116,7 @@ func TestStopWithoutPaneClearsAllMetaAndActivity(t *testing.T) {
 	p := provider.New("acme", fake, provider.WithActivityStore(act))
 	name := "Indigo--dog-1"
 
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	keys := []string{"suspended", "GC_DRAIN_ACK", "GC_READY_PROMPT_PREFIX", "GC_USER_KEY"}

@@ -28,7 +28,7 @@ func TestPreStartCommandsRunBeforeLaunch(t *testing.T) {
 			"echo two > " + b,
 		},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -53,7 +53,7 @@ func TestPreStartFailureWarnsAndContinues(t *testing.T) {
 		Argv:     []string{"pi"},
 		PreStart: []string{"false"},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v (a failing pre_start is non-fatal)", err)
 	}
 
@@ -76,7 +76,7 @@ func TestPreStartNoOp(t *testing.T) {
 
 	// No PreStart at all: must behave exactly as before.
 	cfg := provider.Config{Argv: []string{"pi"}}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if len(fake.CreatedWindows) == 0 {
@@ -90,7 +90,7 @@ func TestPreStartEmptySlice(t *testing.T) {
 
 	// An explicit empty slice must also be a no-op.
 	cfg := provider.Config{Argv: []string{"pi"}, PreStart: []string{}}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if len(fake.CreatedWindows) == 0 {
@@ -113,7 +113,7 @@ func TestPreStartEnv(t *testing.T) {
 			"printf '%s' \"$MY_TEST_VAR\" > " + outFile,
 		},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	data, err := os.ReadFile(outFile)
@@ -141,7 +141,7 @@ func TestPreStartEnvEmptyValueIsUnset(t *testing.T) {
 			`if [ -z "${MY_EMPTY_VAR+x}" ]; then printf unset > ` + outFile + `; else printf set > ` + outFile + `; fi`,
 		},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	data, err := os.ReadFile(outFile)
@@ -165,7 +165,7 @@ func TestPreStartHookTimeoutWarnsAndContinues(t *testing.T) {
 		PreStart: []string{"sleep 10"},
 	}
 	start := time.Now()
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v (a pre_start timeout is non-fatal)", err)
 	}
 	if !strings.Contains(warnings.String(), "pre_start[0]") || !strings.Contains(warnings.String(), "timed out after") {
@@ -192,7 +192,7 @@ func TestPreStartHookCappedByStartBudget(t *testing.T) {
 
 	cfg := provider.Config{Argv: []string{"pi"}, PreStart: []string{"sleep 10"}}
 	start := time.Now()
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v (a pre_start timeout is non-fatal)", err)
 	}
 	if !strings.Contains(warnings.String(), "timed out after") {
@@ -213,7 +213,7 @@ func TestPreStartHookCappedByContextDeadline(t *testing.T) {
 
 	cfg := provider.Config{Argv: []string{"pi"}, PreStart: []string{"sleep 10"}}
 	start := time.Now()
-	err := p.Start(ctx, "pi-mc-wisp-abc", cfg)
+	err := p.StartNew(ctx, "pi-mc-wisp-abc", cfg)
 	if err == nil || !strings.Contains(err.Error(), "start canceled") {
 		t.Fatalf("Start = %v, want a canceled start", err)
 	}
@@ -233,7 +233,7 @@ func TestPreStartHookWithinBudgetRuns(t *testing.T) {
 		WorkDir:  dir,
 		PreStart: []string{"echo ok > " + out},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if _, err := os.Stat(out); err != nil {
@@ -258,7 +258,7 @@ func TestPreStartInheritsBaseEnv(t *testing.T) {
 			"printf '%s' \"$HOME\" > " + outFile,
 		},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	data, err := os.ReadFile(outFile)
@@ -283,7 +283,7 @@ func TestPreStartCwd(t *testing.T) {
 			"pwd > " + outFile,
 		},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, outFile))
@@ -311,7 +311,7 @@ func TestPreStartFailureWithIdentityEnvStillStarts(t *testing.T) {
 		PreStart: []string{"false"},
 		Env:      identityEnv(),
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v (a failing pre_start is non-fatal)", err)
 	}
 	if !strings.Contains(warnings.String(), "pre_start[0]") {
@@ -345,7 +345,7 @@ func TestPreStartSecondCommandWarnsAndLaterHooksRun(t *testing.T) {
 			"echo ran > " + third,
 		},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v (a failing pre_start is non-fatal)", err)
 	}
 	if !strings.Contains(warnings.String(), "pre_start[1]") {
@@ -381,7 +381,7 @@ func TestPreStartMayCreateWorkDir(t *testing.T) {
 		WorkDir:  work,
 		PreStart: []string{"mkdir -p " + work + " && echo pre > " + filepath.Join(work, "pre.txt")},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if data, err := os.ReadFile(filepath.Join(work, "pre.txt")); err != nil || strings.TrimSpace(string(data)) != "pre" {
@@ -408,7 +408,7 @@ func TestMissingWorkDirAfterPreStartFails(t *testing.T) {
 		Env:      identityEnv(),
 		PreStart: []string{"true"},
 	}
-	err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg)
+	err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg)
 	if err == nil || !strings.Contains(err.Error(), "work_dir") {
 		t.Fatalf("Start = %v, want a work_dir error", err)
 	}
@@ -438,7 +438,7 @@ func TestPreStartCwdFallsBackWhenWorkDirMissing(t *testing.T) {
 		WorkDir:  work,
 		PreStart: []string{"pwd > " + cwdFile + " && mkdir -p " + work},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	data, err := os.ReadFile(cwdFile)
@@ -464,7 +464,7 @@ func TestPreStartWaitsForBackgroundChild(t *testing.T) {
 		WorkDir:  work,
 		PreStart: []string{"(sleep 0.3; mkdir -p " + work + ") &"},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v (the background child must finish before the check)", err)
 	}
 	if len(fake.CreatedWindows) == 0 {
@@ -504,7 +504,7 @@ func TestPreStartCancelKillsBackgroundChild(t *testing.T) {
 		WorkDir:  root,
 		PreStart: []string{"(echo ready > " + ready + "; sleep 0.6; echo alive > " + marker + ") &"},
 	}
-	if err := p.Start(ctx, "pi-mc-wisp-abc", cfg); err == nil {
+	if err := p.StartNew(ctx, "pi-mc-wisp-abc", cfg); err == nil {
 		t.Fatal("Start succeeded, want a canceled start")
 	}
 	time.Sleep(time.Second)

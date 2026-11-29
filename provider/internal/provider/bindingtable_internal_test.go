@@ -198,7 +198,7 @@ func TestRetireReportsSweepError(t *testing.T) {
 	p := New("acme", fake, WithMetaStore(meta))
 	ctx := context.Background()
 	const name = "pi-mc-wisp-abc"
-	if err := p.Start(ctx, name, Config{Argv: []string{"pi"}}); err != nil {
+	if err := p.StartNew(ctx, name, Config{Argv: []string{"pi"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if err := p.activity.Write(SessionName(name), ActivityRecord{Identity: "block:1"}); err != nil {

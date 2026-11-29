@@ -101,7 +101,7 @@ func TestNudgeDeliversToEmptyStableComposer(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{attachBlock: "> "}
 	p := draftStarted(t, fake, true, provider.WithDraftSettleWindow(10*time.Millisecond))
 
-	if err := p.Nudge(context.Background(), activityName, "hello"); err != nil {
+	if _, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge: %v", err)
 	}
 	if !wroteText(fake) {
@@ -120,7 +120,7 @@ func TestNudgeNonAttachedPaneIgnoresDraft(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{attachBlock: "> half a sentence"}
 	p := draftStarted(t, fake, false)
 
-	if err := p.Nudge(context.Background(), activityName, "hello"); err != nil {
+	if _, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge on a non-attached pane: %v", err)
 	}
 	if !wroteText(fake) {
@@ -137,7 +137,7 @@ func TestNudgeUnknownComposerProceeds(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{attachBlock: "plain output with no prompt"}
 	p := draftStarted(t, fake, true, provider.WithNamespace(provider.NewNamespaceForDirs(stateDir)))
 
-	if err := p.Nudge(context.Background(), activityName, "hello"); err != nil {
+	if _, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge with an unknown composer: %v", err)
 	}
 	if !wroteText(fake) {
@@ -164,7 +164,7 @@ func TestNudgeSecretReadAfterSettleWithholds(t *testing.T) {
 		provider.WithDraftSettleWindow(10 * time.Millisecond),
 	}
 	p := provider.New("acme", fake, opts...)
-	if err := p.Start(context.Background(), activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.BlockCalls = nil
@@ -192,7 +192,7 @@ func TestNudgeOrdinaryNeverClearsDraft(t *testing.T) {
 	fake.Formats = map[rex.BlockID]string{attachBlock: "> half a sentence"}
 	p := draftStarted(t, fake, false)
 
-	if err := p.Nudge(context.Background(), activityName, "hello"); err != nil {
+	if _, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge: %v", err)
 	}
 	for _, sent := range fake.SentKeys {

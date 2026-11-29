@@ -22,7 +22,7 @@ func paneLifeFixture(t *testing.T, pane string) *provider.Provider {
 	fake := faketest.New()
 	p := provider.New("acme", fake, provider.WithProcessHost(&prochost.Fake{}))
 	name := "Indigo--dog-1"
-	if err := p.Start(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(context.Background(), name, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	block := blockOf(t, p, name)

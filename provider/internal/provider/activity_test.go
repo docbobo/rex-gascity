@@ -87,7 +87,7 @@ func TestGetLastActivitySurvivesNewProviderOverSameStateDir(t *testing.T) {
 	ctx := context.Background()
 	fake := faketest.New()
 	p1 := provider.New("acme", fake, provider.WithNamespace(provider.NewNamespaceForDirs(dir)))
-	if err := p1.Start(ctx, activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p1.StartNew(ctx, activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.Formats = map[rex.BlockID]string{activityBlock: "steady"}
@@ -242,7 +242,7 @@ func TestGetLastActivityIgnoresRecordFromOtherIdentity(t *testing.T) {
 	fake := faketest.New()
 	store := provider.NewMemoryActivityStore()
 	p := provider.New("acme", fake, provider.WithActivityStore(store))
-	if err := p.Start(ctx, activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.Formats = map[rex.BlockID]string{activityBlock: "same"}
@@ -279,7 +279,7 @@ func TestInventoryLastActivityMatchesGetLastActivity(t *testing.T) {
 	store := provider.NewMemoryStore()
 	activity := provider.NewMemoryActivityStore()
 	p := provider.New("acme", fake, provider.WithBindingStore(store), provider.WithActivityStore(activity))
-	if err := p.Start(ctx, activityName, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
+	if err := p.StartNew(ctx, activityName, provider.Config{Argv: []string{"sleep", "300"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	stale := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

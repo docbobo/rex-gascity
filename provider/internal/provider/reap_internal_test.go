@@ -59,7 +59,7 @@ func reapProvider(t *testing.T, tree rex.ProcessInfo, givePs func(call int) proc
 		return givePs(call), nil
 	}}
 	p := New("acme", fake, WithProcessHost(host))
-	if err := p.Start(ctx, reapDog, Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, reapDog, Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{"block:dog-1": tree}

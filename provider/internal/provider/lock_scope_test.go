@@ -47,7 +47,7 @@ func TestSlowLaunchDoesNotHoldStateLock(t *testing.T) {
 
 	startDone := make(chan error, 1)
 	go func() {
-		startDone <- p.Start(context.Background(), "Indigo--a", provider.Config{Argv: []string{"pi"}})
+		startDone <- p.StartNew(context.Background(), "Indigo--a", provider.Config{Argv: []string{"pi"}})
 	}()
 	select {
 	case <-fake.started:
@@ -89,7 +89,7 @@ func TestSlowPreStartDoesNotHoldStateLock(t *testing.T) {
 		},
 	}
 	startDone := make(chan error, 1)
-	go func() { startDone <- p.Start(context.Background(), "Indigo--a", cfg) }()
+	go func() { startDone <- p.StartNew(context.Background(), "Indigo--a", cfg) }()
 	waitForFile(t, hookStarted, 5*time.Second)
 
 	stopDone := make(chan error, 1)
@@ -165,7 +165,7 @@ func TestDistinctStartsLaunchConcurrently(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- p.Start(context.Background(), name, provider.Config{Argv: []string{"pi"}})
+			errs <- p.StartNew(context.Background(), name, provider.Config{Argv: []string{"pi"}})
 		}()
 	}
 	wg.Wait()
@@ -211,7 +211,7 @@ func TestSlowStopDoesNotHoldStateLock(t *testing.T) {
 	p := provider.New("acme", fake, provider.WithNamespace(provider.NewNamespaceForDirs(dir)))
 	ctx := context.Background()
 	for _, name := range []string{"Indigo--a", "Zephyr--b"} {
-		if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}}); err != nil {
+		if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}}); err != nil {
 			t.Fatalf("Start %s: %v", name, err)
 		}
 	}

@@ -22,7 +22,7 @@ func nudgeStarted(t *testing.T, fake rex.Client, opts ...provider.Option) *provi
 	t.Helper()
 	opts = append(opts, provider.WithNudgeConfirmation(20*time.Millisecond, time.Millisecond))
 	p := provider.New("acme", fake, opts...)
-	if err := p.Start(context.Background(), activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), activityName, provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	// Start now performs a post-launch liveness read; these tests measure the
@@ -118,7 +118,7 @@ func TestNudgePoolClaimGuardFollowsClaimLiveness(t *testing.T) {
 			p := provider.New("acme", fake,
 				provider.WithNudgeConfirmation(20*time.Millisecond, time.Millisecond),
 				provider.WithRunner(gc))
-			if err := p.Start(context.Background(), activityName, provider.Config{
+			if err := p.StartNew(context.Background(), activityName, provider.Config{
 				Argv:    []string{"claude"},
 				WorkDir: workDir,
 				Env:     map[string]string{"GC_SESSION_ID": "mc-session-live"},
@@ -126,7 +126,7 @@ func TestNudgePoolClaimGuardFollowsClaimLiveness(t *testing.T) {
 				t.Fatalf("Start: %v", err)
 			}
 
-			err := p.Nudge(context.Background(), activityName, poolClaim)
+			_, err := p.NudgeReport(context.Background(), activityName, poolClaim, provider.NudgeModeWait)
 			// Every probe runs gc from the seat's work dir, as the seat's session.
 			for _, c := range gc.Calls() {
 				if c.Name != gcBin || c.Dir != workDir || !slices.Contains(c.Env, "GC_SESSION_ID=mc-session-live") {
@@ -162,7 +162,7 @@ func TestNudgeRecordsInputFloor(t *testing.T) {
 	store := provider.NewMemoryActivityStore()
 	p := nudgeStarted(t, fake, provider.WithActivityStore(store))
 
-	if err := p.Nudge(context.Background(), activityName, "hello"); err != nil {
+	if _, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait); err != nil {
 		t.Fatalf("Nudge: %v", err)
 	}
 	rec, ok := store.Load(activityName)
@@ -181,7 +181,7 @@ func TestNudgeRefusesWorkingPane(t *testing.T) {
 	}
 	p := nudgeStarted(t, fake)
 
-	err := p.Nudge(context.Background(), activityName, "hello")
+	_, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait)
 	if !errors.Is(err, provider.ErrNudgeBusy) {
 		t.Fatalf("Nudge error = %v, want ErrNudgeBusy", err)
 	}
@@ -201,7 +201,7 @@ func TestNudgeBlockedSurfacesKind(t *testing.T) {
 	}
 	p := nudgeStarted(t, fake)
 
-	err := p.Nudge(context.Background(), activityName, "hello")
+	_, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait)
 	if !errors.Is(err, provider.ErrNudgeBlocked) {
 		t.Fatalf("Nudge error = %v, want ErrNudgeBlocked", err)
 	}
@@ -387,7 +387,7 @@ func TestNudgeCanceledContextWritesNothing(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := p.Nudge(ctx, activityName, "hello")
+	_, err := p.NudgeReport(ctx, activityName, "hello", provider.NudgeModeWait)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Nudge error = %v, want context.Canceled", err)
 	}
@@ -401,7 +401,7 @@ func TestNudgeEnterFailureAfterWriteIsReported(t *testing.T) {
 	p := nudgeStarted(t, fake)
 	fake.SendKeysErr = errors.New("pane vanished")
 
-	err := p.Nudge(context.Background(), activityName, "hello")
+	_, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait)
 	if err == nil {
 		t.Fatal("Nudge = nil, want the failed submit reported")
 	}
@@ -424,7 +424,7 @@ func TestNudgeEnterFailureAfterWriteIsReported(t *testing.T) {
 	fake.ProgramStatuses = map[rex.BlockID]rex.ProgramStatus{
 		activityBlock: {Records: []rex.ProgramStatusRecord{{ID: "a", State: "idle"}}},
 	}
-	if err := p.Nudge(context.Background(), activityName, "hello"); err != nil {
+	if _, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait); err != nil {
 		t.Fatalf("second Nudge: %v", err)
 	}
 	if got, _ := p.GetMeta(context.Background(), activityName, provider.NudgeSubmitFailedMetaKey); got != "" {
@@ -438,7 +438,7 @@ func TestNudgeWriteIsBoundedByTheSubmitBudget(t *testing.T) {
 	p := nudgeStarted(t, fake, provider.WithNudgeSubmitBudget(50*time.Millisecond))
 
 	start := time.Now()
-	err := p.Nudge(context.Background(), activityName, "hello")
+	_, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait)
 	elapsed := time.Since(start)
 	if err == nil {
 		t.Fatal("Nudge = nil, want the expired write budget reported")
@@ -476,7 +476,7 @@ func TestNudgePoolClaimRefusalsStayRefundable(t *testing.T) {
 	p := provider.New("acme", fake,
 		provider.WithNudgeConfirmation(20*time.Millisecond, time.Millisecond),
 		provider.WithRunner(gc))
-	if err := p.Start(context.Background(), activityName, provider.Config{
+	if err := p.StartNew(context.Background(), activityName, provider.Config{
 		Argv:    []string{"claude"},
 		WorkDir: workDir,
 		Env:     map[string]string{"GC_SESSION_ID": "mc-session-live"},
@@ -484,7 +484,8 @@ func TestNudgePoolClaimRefusalsStayRefundable(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	for range 4 { // one past gc's idleClaimNudgeMaxAttempts = 3
-		needOutcome(t, p.Nudge(context.Background(), activityName, poolClaim), "busy")
+		_, err := p.NudgeReport(context.Background(), activityName, poolClaim, provider.NudgeModeWait)
+		needOutcome(t, err, "busy")
 	}
 }
 

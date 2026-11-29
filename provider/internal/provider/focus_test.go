@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
@@ -19,8 +20,8 @@ func TestStartFocusesOnlyOnCreate(t *testing.T) {
 	p := New("acme", fake)
 	cfg := Config{Argv: []string{"pi"}, Env: map[string]string{"GC_RIG": "rex-gascity"}}
 
-	if err := p.Start(ctx, "agent-1", cfg); err != nil {
-		t.Fatalf("Start: %v", err)
+	if err := p.StartNew(ctx, "agent-1", cfg); err != nil {
+		t.Fatalf("StartNew: %v", err)
 	}
 	if len(fake.CreatedWindows) != 1 {
 		t.Fatalf("created windows = %d, want 1", len(fake.CreatedWindows))
@@ -29,26 +30,28 @@ func TestStartFocusesOnlyOnCreate(t *testing.T) {
 		t.Error("new session launched with focus=false, want true")
 	}
 
-	// Re-attach: the pane is alive, so the start is idempotent and cannot move
-	// focus.
-	if err := p.Start(ctx, "agent-1", cfg); err != nil {
-		t.Fatalf("Start (alive): %v", err)
+	// StartNew refuses a live pane and so cannot move focus.
+	if err := p.StartNew(ctx, "agent-1", cfg); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("StartNew (alive) error = %v, want ErrAlreadyRunning", err)
 	}
 	if n := len(fake.CreatedWindows); n != 1 {
-		t.Fatalf("alive resume launched again: windows = %d, want 1", n)
+		t.Fatalf("live-pane start launched again: windows = %d, want 1", n)
+	}
+	if !fake.CreatedWindows[0].Spec.Focus {
+		t.Error("refused live-pane start changed the first window's focus")
 	}
 
 	// The pane's program exits: the next start relaunches an existing session,
 	// which must not steal focus.
 	b, ok := mustBinding(t)(p.Binding("agent-1"))
 	if !ok {
-		t.Fatal("Binding(agent-1) = false after Start")
+		t.Fatal("Binding(agent-1) = false after StartNew")
 	}
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{
 		b.BlockID: {LastExit: &rex.ExitStatus{ExitCode: 0}},
 	}
-	if err := p.Start(ctx, "agent-1", cfg); err != nil {
-		t.Fatalf("Start (dead pane): %v", err)
+	if err := p.StartNew(ctx, "agent-1", cfg); err != nil {
+		t.Fatalf("StartNew (dead pane): %v", err)
 	}
 	if len(fake.CreatedWindows) != 2 {
 		t.Fatalf("dead-pane restart created %d windows, want 2", len(fake.CreatedWindows))

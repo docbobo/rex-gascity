@@ -24,7 +24,7 @@ func retireStarted(t *testing.T, name string) (*faketest.Fake, *provider.Provide
 		Argv: []string{"/nix/store/x/bin/gc", "convoy", "control", "--serve"},
 		Env:  map[string]string{"GC_BIN": "/nix/store/x/bin/" + wrappedGC},
 	}
-	if err := p.Start(context.Background(), name, cfg); err != nil {
+	if err := p.StartNew(context.Background(), name, cfg); err != nil {
 		t.Fatalf("Start %s: %v", name, err)
 	}
 	b, ok := mustBinding(t)(p.Binding(name))
@@ -153,7 +153,7 @@ func TestProcessAliveLegacyBindingFallsBackToEnv(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	// No env in the start config, so the binding carries no GCBin.
-	if err := p.Start(context.Background(), name, provider.Config{Argv: []string{"/bin/gc"}}); err != nil {
+	if err := p.StartNew(context.Background(), name, provider.Config{Argv: []string{"/bin/gc"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	b, ok := mustBinding(t)(p.Binding(name))

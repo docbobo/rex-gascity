@@ -66,7 +66,7 @@ func TestStartStagesOverlayDirAndCopyFiles(t *testing.T) {
 			{Src: srcTree, RelDst: "dest"},
 		},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 
@@ -114,7 +114,7 @@ func TestStartCopyFilesSkipsASourceAlreadyAtItsDestination(t *testing.T) {
 			{Src: srcFile, RelDst: "loose.txt"},
 		},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := readTestFile(t, filepath.Join(workDir, "sub", "merged.txt")); got != "merged" {
@@ -137,7 +137,7 @@ func TestStartOverlayDirNotADirectoryFails(t *testing.T) {
 		WorkDir:    filepath.Join(t.TempDir(), "work"),
 		OverlayDir: notADir,
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err == nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err == nil {
 		t.Fatal("Start succeeded with a non-directory overlay source")
 	}
 }
@@ -164,7 +164,7 @@ func TestStartStagesBeforePreStart(t *testing.T) {
 		CopyFiles:  []provider.CopyFile{{Src: srcFile, RelDst: "sub/seed.txt"}},
 		PreStart:   []string{"test -f " + filepath.Join(workDir, "notes", "top.txt") + " && test -f " + filepath.Join(workDir, "sub", "seed.txt")},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if strings.Contains(warnings.String(), "pre_start") {
@@ -198,7 +198,7 @@ func TestStartStagesPackOverlaysAfterPreStart(t *testing.T) {
 		// path with a space cannot break the command.
 		PreStart: []string{"mkdir -p .pi/extensions && echo hook rewrite > .pi/extensions/gc-hooks.js && echo hook ran > .pi/extensions/hook-ran"},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if strings.Contains(warnings.String(), "pre_start") {
@@ -227,7 +227,7 @@ func TestStartSessionSetupOnlyAfterALaunch(t *testing.T) {
 		WorkDir:      dir,
 		SessionSetup: []string{"printf done > " + out},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err == nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err == nil {
 		t.Fatal("Start succeeded despite a failing launch")
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
@@ -260,7 +260,7 @@ func TestStartStagingRefusesDestinationSymlink(t *testing.T) {
 		WorkDir:   workDir,
 		CopyFiles: []provider.CopyFile{{Src: srcTree, RelDst: "sub"}, {Src: srcFile, RelDst: "sub/seed.txt"}},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err == nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err == nil {
 		t.Fatal("Start succeeded through a destination symlink, want a staging failure")
 	}
 	if _, err := os.Stat(filepath.Join(out, "a.txt")); !os.IsNotExist(err) {
@@ -289,7 +289,7 @@ func TestStartCopyFilesOmittedRelDstStagesIntoWorkDir(t *testing.T) {
 		WorkDir:   workDir,
 		CopyFiles: []provider.CopyFile{{Src: srcTree}, {Src: srcFile}},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := readTestFile(t, filepath.Join(workDir, "merged.txt")); got != "merged" {
@@ -318,7 +318,7 @@ func TestStartSessionSetupSeesProjectedLaunchEnv(t *testing.T) {
 		},
 		SessionSetup: []string{"printf '%s' \"$BEADS_ACTOR\" > " + out},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if got := readTestFile(t, out); got != "gastownhall/rex" {
@@ -343,7 +343,7 @@ func TestStartCopyFilesRefusesEscapingDestination(t *testing.T) {
 		WorkDir:   workDir,
 		CopyFiles: []provider.CopyFile{{Src: srcFile, RelDst: "../escaped.txt"}},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(workDir), "escaped.txt")); !os.IsNotExist(err) {
@@ -370,7 +370,7 @@ func TestStartSessionSetupRunsAsWarningsOnly(t *testing.T) {
 		SessionSetup:       []string{"printf 'one\\n' >> " + out},
 		SessionSetupScript: "printf 'script\\n' >> " + out,
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	got := readTestFile(t, out)
@@ -385,7 +385,7 @@ func TestStartSessionSetupRunsAsWarningsOnly(t *testing.T) {
 		WorkDir:      dir,
 		SessionSetup: []string{"exit 3"},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-def", cfg2); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-def", cfg2); err != nil {
 		t.Fatalf("Start with failing session_setup: %v", err)
 	}
 	if !strings.Contains(warnings.String(), "session_setup[0]") {
@@ -394,7 +394,7 @@ func TestStartSessionSetupRunsAsWarningsOnly(t *testing.T) {
 
 	// A failing script hook is a warning too, named as a script failure.
 	warnings.Reset()
-	err := p.Start(context.Background(), "pi-mc-wisp-ghi", provider.Config{
+	err := p.StartNew(context.Background(), "pi-mc-wisp-ghi", provider.Config{
 		Argv:               []string{"pi"},
 		WorkDir:            dir,
 		SessionSetupScript: "exit 4",
@@ -418,7 +418,7 @@ func TestStartWarnsSessionLiveSkipped(t *testing.T) {
 		Argv:        []string{"pi"},
 		SessionLive: []string{"set -g status-right '#H'"},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if n := strings.Count(warnings.String(), "session_live is not applied"); n != 1 {
@@ -433,7 +433,7 @@ func TestStartNewFreshOnlyRefusesAHeldName(t *testing.T) {
 	p := provider.New("acme", fake)
 	ctx := context.Background()
 
-	if err := p.Start(ctx, "pi-mc-wisp-abc", provider.Config{Argv: []string{"pi"}}); err != nil {
+	if err := p.StartNew(ctx, "pi-mc-wisp-abc", provider.Config{Argv: []string{"pi"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	err := p.StartNew(ctx, "pi-mc-wisp-abc", provider.Config{Argv: []string{"pi"}, FreshOnly: true})
@@ -460,7 +460,7 @@ func TestStartNewFreshOnlyLeavesTheHeldBoxUntouched(t *testing.T) {
 	p := provider.New("acme", fake)
 	ctx := context.Background()
 	const name = "pi-mc-wisp-abc"
-	if err := p.Start(ctx, name, provider.Config{Argv: []string{"pi"}, Env: identityEnv()}); err != nil {
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Env: identityEnv()}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	before, ok := mustBinding(t)(p.Binding(name))
@@ -504,7 +504,7 @@ func TestStartReadinessUsesReadyDelayMs(t *testing.T) {
 	p := startupProvider(fake, provider.WithStartupReadiness(2*time.Second, 20*time.Millisecond))
 
 	start := time.Now()
-	if err := p.Start(context.Background(), "Indigo--dog-1", provider.Config{
+	if err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{
 		Argv:         []string{"pi"},
 		Nudge:        "hello agent",
 		ReadyDelayMS: 150,
@@ -532,7 +532,7 @@ func TestStartReadinessUsesReadyPromptPrefix(t *testing.T) {
 	p := startupProvider(fake, provider.WithStartupReadiness(2*time.Second, 20*time.Millisecond))
 
 	start := time.Now()
-	if err := p.Start(context.Background(), "Indigo--dog-1", provider.Config{
+	if err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{
 		Argv:              []string{"pi"},
 		Nudge:             "hello agent",
 		ReadyPromptPrefix: prefix,
@@ -549,7 +549,7 @@ func TestStartReadinessUsesReadyPromptPrefix(t *testing.T) {
 	fake2.ProgramStatuses = fake.ProgramStatuses
 	p2 := startupProvider(fake2, provider.WithStartupReadiness(150*time.Millisecond, 20*time.Millisecond))
 	start = time.Now()
-	if err := p2.Start(context.Background(), "Indigo--dog-1", provider.Config{
+	if err := p2.StartNew(context.Background(), "Indigo--dog-1", provider.Config{
 		Argv:              []string{"pi"},
 		Nudge:             "hello agent",
 		ReadyPromptPrefix: prefix,

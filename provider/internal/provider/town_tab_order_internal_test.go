@@ -47,7 +47,7 @@ func tabOrder(f *faketest.Fake) []string {
 
 func mustStart(t *testing.T, p *Provider, name string, cfg Config) {
 	t.Helper()
-	if err := p.Start(context.Background(), name, cfg); err != nil {
+	if err := p.StartNew(context.Background(), name, cfg); err != nil {
 		t.Fatalf("Start %s: %v", name, err)
 	}
 }

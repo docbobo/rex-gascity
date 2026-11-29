@@ -24,7 +24,7 @@ func TestHookTimeoutCappedByStartBudget(t *testing.T) {
 
 	start := time.Now()
 	cfg := provider.Config{Argv: []string{"pi"}, PreStart: []string{"true"}}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	calls := runner.HookCalls()
@@ -63,7 +63,7 @@ func TestSessionSetupHookCappedByStartBudget(t *testing.T) {
 		},
 		SessionSetup: []string{"true", "true"},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	calls := runner.HookCalls()
@@ -108,7 +108,7 @@ func TestPreStartHookResolvesWorkDirPerHook(t *testing.T) {
 			"touch .prepared",
 		},
 	}
-	if err := p.Start(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
+	if err := p.StartNew(context.Background(), "pi-mc-wisp-abc", cfg); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if len(dirs) != 2 {
