@@ -256,6 +256,62 @@ func TestUIWhereamiWithoutGCityPathIsAFailure(t *testing.T) {
 	}
 }
 
+func TestUISkipsLeadingScopePairs(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "city.toml"), []byte("[workspace]\nname = \"rex-verify\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// gc hands a pre-binding scope selection to the leaf's argv (§11); the
+	// backend drops leading --city/--rig pairs so the subword is still read,
+	// and takes the city from GC_CITY_PATH only. The last case carries a
+	// --city value that is not the pin: whereami must still report the root
+	// GC_CITY_PATH carries.
+	for _, words := range [][]string{
+		{"--city", root, "whereami", "--json"},
+		{"--rig", "some-rig", "whereami", "--json"},
+		{"--city", root, "--rig", "some-rig", "whereami", "--json"},
+		{"--city", "/somewhere/else", "whereami", "--json"},
+	} {
+		t.Setenv("GC_CITY_PATH", root)
+		r := uiStep(t, append([]string{"ui"}, words...)...)
+		if r.code != exitOK {
+			t.Errorf("%v: exit = %d, want 0 (stderr %q)", words, r.code, r.stderr)
+			continue
+		}
+		var got struct {
+			City struct {
+				Root string `json:"root"`
+			} `json:"city"`
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &got); err != nil {
+			t.Errorf("%v: whereami is not JSON: %v (%q)", words, err, r.stdout)
+			continue
+		}
+		if got.City.Root != root {
+			t.Errorf("%v: city.root = %q, want GC_CITY_PATH %q", words, got.City.Root, root)
+		}
+	}
+}
+
+func TestUIScopePairWithoutAValueIsAUsageError(t *testing.T) {
+	for _, words := range [][]string{
+		{"--city"},
+		{"--rig"},
+		{"--city", "", "whereami"},
+	} {
+		r := uiStep(t, append([]string{"ui"}, words...)...)
+		if r.code != exitUnknown {
+			t.Errorf("%v: exit = %d, want %d", words, r.code, exitUnknown)
+		}
+		if r.stdout != "" {
+			t.Errorf("%v: stdout = %q, want empty", words, r.stdout)
+		}
+		if !strings.Contains(r.stderr, "gc-runtime-rex: ui:") {
+			t.Errorf("%v: stderr = %q, want a usage message", words, r.stderr)
+		}
+	}
+}
+
 func TestUIRunStopCityUsesTheExactArgv(t *testing.T) {
 	root := t.TempDir()
 	argvFile := filepath.Join(t.TempDir(), "argv")

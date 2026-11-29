@@ -37,6 +37,18 @@ run() {
   GC_PACK_DIR=$pack UI_FAKE_ARGV=$argv sh "$cmd" "$@" > "$work/out" 2> "$work/err" || code=$?
 }
 
+# --- the JSON contract schema ships and is valid JSON ------------------------
+# gc declares JSON support for `gc rex ui --json` from this file; without it,
+# GC_JSON_CONTRACT_STRICT=1 refuses --json with json_unsupported.
+schema=$repo/pack/commands/ui/schemas/result.schema.json
+[ -f "$schema" ] || fail "schemas/result.schema.json is missing; gc would refuse --json"
+python=$(command -v python3) || fail "python3 not on PATH"
+"$python" - "$schema" <<'PY' || fail "schemas/result.schema.json is not valid JSON"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as fh:
+    json.load(fh)
+PY
+
 # --- protocol --json reaches the backend as ui protocol --json --------------
 
 run protocol --json

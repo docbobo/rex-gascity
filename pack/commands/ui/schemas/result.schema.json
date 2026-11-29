@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Open schema for the Gas City UI backend (`gc rex ui`). The command answers a union of reply shapes by subword: `protocol` and `whereami` print an object, `actions` prints an array, and `run` prints an object with ok/output/data on success or ok/error/data on failure. gc only uses this file to declare JSON support; the backend's own tests pin each shape.",
+  "anyOf": [
+    {
+      "type": "array",
+      "description": "`ui actions`: the action catalogue."
+    },
+    {
+      "type": "object",
+      "description": "`ui protocol`, `ui whereami`, and `ui run` replies.",
+      "additionalProperties": true
+    }
+  ]
+}
