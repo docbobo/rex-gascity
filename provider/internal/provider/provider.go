@@ -372,38 +372,18 @@ func (p *Provider) Binding(name string) (Binding, bool, error) {
 	return bd, ok, nil
 }
 
-// Start creates the city session, the rig's tab, and the agent's pane, and
-// records the pane's binding. It is idempotent: a live pane is left alone, and
-// a pane whose agent has died is closed before a new one is launched.
+// StartNew creates the city session, the rig's tab, and the agent's pane, and
+// records the pane's binding. It is the only start entry point: it fails with
+// ErrAlreadyRunning when the agent's pane is already live, so a caller that
+// needs to replace a live pane must Stop it first.
 //
 // The per-name lock serializes every start and stop of this name; the
 // city-wide state lock is taken only around short store and session mutations,
-// never across pre_start or the blocking launch. The startup nudge is delivered
-// after the locks are released, so its bounded readiness wait cannot stall
-// other starts or stops.
-func (p *Provider) Start(ctx context.Context, name string, cfg Config) error {
-	ctx = withLockOperation(ctx)
-	var launch startResult
-	err := p.withNameLock(ctx, SessionName(name), func() error {
-		var startErr error
-		launch, startErr = p.start(ctx, name, cfg)
-		return startErr
-	})
-	if err != nil {
-		return err
-	}
-	if err := p.failIfAgentEnded(ctx, name, launch, cfg); err != nil {
-		return err
-	}
-	p.runSessionSetup(ctx, name, launch, cfg)
-	return p.deliverStartupNudge(ctx, name, launch, cfg)
-}
-
-// StartNew starts the agent like Start, but fails with ErrAlreadyRunning when
-// its pane is already live. The per-name lock is held across the liveness check
-// and the launch, so of two concurrent StartNew calls for one name sharing a
-// state dir, exactly one launches and the other sees ErrAlreadyRunning. The
-// startup nudge is delivered after the lock is released, like Start.
+// never across pre_start or the blocking launch. The lock is held across the
+// liveness check and the launch, so of two concurrent StartNew calls for one
+// name sharing a state dir, exactly one launches and the other sees
+// ErrAlreadyRunning. The startup nudge is delivered after the locks are
+// released, so its bounded readiness wait cannot stall other starts or stops.
 func (p *Provider) StartNew(ctx context.Context, name string, cfg Config) error {
 	ctx = withLockOperation(ctx)
 	var launch startResult
@@ -615,12 +595,6 @@ func (p *Provider) Stop(ctx context.Context, name string) error {
 func (p *Provider) IsRunning(ctx context.Context, name string) (bool, error) {
 	_, ok, err := p.binder.Resolve(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveLive})
 	return ok, err
-}
-
-// Peek returns the agent's rendered terminal output, or ErrNoScreen when the
-// agent has no pane to read.
-func (p *Provider) Peek(ctx context.Context, name string) (string, error) {
-	return p.PeekLines(ctx, name, 0)
 }
 
 // PeekLines returns the last lines lines of the agent's rendered output, or
