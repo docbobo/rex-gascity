@@ -8,6 +8,14 @@ Upstream docs: <https://www.superlogical.com/rex/docs/customize> (every page is
 also available as markdown by appending `.md`, and all pages in one file at
 <https://www.superlogical.com/rex/docs/llms-full.txt>).
 
+## Release identity
+
+`ui/version` equals `[pack] version` in `pack/pack.toml`. One tag cuts the
+provider and the UI. The installer builds its cache path from this file
+(`<cache>/<version>/ui/`), and the doctor check compares the loaded copy
+against it. `pack/tests/check-ui-version.sh` fails the release gate on a
+mismatch, so the two files move together in release prep only (ADR-0006).
+
 ## Tests and TDD
 
 Work test-first for logic: write the failing test, watch it go red, then write
@@ -17,9 +25,10 @@ test that fails without it. This is the repo-wide rule in the top-level
 
 Test the logic, not the UI. A test must not open the picker, invoke the
 action's `run(ctx)` end-to-end, or assert on `rex.ui.pick` items. The seam is
-the pure functions — JSON parsing (`parse_cities`, `parse_rigs`), answer
-extraction (`read_answer`), quoting and the script builders (`sh_quote`,
-`gc_run_script`), and the entry builders. Drive the UI by hand instead.
+the pure functions — output parsing (`parse_binding`, `parse_rigs`,
+`parse_commands`), answer extraction (`read_answer`), quoting and the script
+builders (`sh_quote`, `gc_script`, `gc_pane_script`), and the entry builders
+(`rig_state`, `rig_item`, `control_center`). Drive the UI by hand instead.
 
 `ui/` has no test harness yet, and the code is Lua. Until one exists, verify
 a change with:
