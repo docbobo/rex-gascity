@@ -17,7 +17,7 @@ ABS_BIN_DIR := $(call abs_path,$(BIN_DIR))
 PACK_VERSION ?= $(shell awk -F'"' '/^\[pack\]/{p=1;next} /^\[/{p=0} p && /^version[[:space:]]*=/{print $$2; exit}' pack/pack.toml)
 LDFLAGS ?= -X main.buildVersion=$(PACK_VERSION)
 
-.PHONY: help build install hooks adr vet test bench test-e2e verify check conformance timings clean
+.PHONY: help build catalogue install hooks adr vet test bench test-e2e verify check conformance timings clean
 
 help: ## List available targets
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z0-9_-]+:.*##/ {printf "  %-14s %s\n", $$1, $$2}' Makefile
@@ -27,6 +27,9 @@ build: ## Build bin/gc-runtime-rex
 
 install: ## Install gc-runtime-rex with go install
 	go -C provider install -ldflags "$(LDFLAGS)" ./cmd/gc-runtime-rex
+
+catalogue: ## Regenerate ui/lua/gascity/catalogue.lua from the backend catalogue
+	go -C provider test ./cmd/gc-runtime-rex -run '^TestCatalogueMatchesLuaSnapshot$$' -update -count=1
 
 hooks: ## Enable the versioned git hooks in .githooks
 	git config core.hooksPath .githooks
