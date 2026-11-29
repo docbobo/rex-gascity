@@ -344,6 +344,12 @@ func TestWorkspaceNameReadsTOMLStringForms(t *testing.T) {
 		{"comment after value", "[workspace]\nname = 'Operations' # city\n", "Operations"},
 		{"hash inside literal", "[workspace]\nname = 'Op # Hub'\n", "Op # Hub"},
 		{"hash inside basic", "[workspace]\nname = \"Op # Hub\"\n", "Op # Hub"},
+		{"literal keeps tab", "[workspace]\nname = 'Op\tHub'\n", "Op\tHub"},
+		{"literal rejects control", "[workspace]\nname = 'Op\rHub'\n", ""},
+		{"literal rejects DEL", "[workspace]\nname = 'Op\x7fHub'\n", ""},
+		{"basic rejects DEL", "[workspace]\nname = \"Op\x7fHub\"\n", ""},
+		{"literal rejects invalid utf8", "[workspace]\nname = 'Op\xffHub'\n", ""},
+		{"basic rejects invalid utf8", "[workspace]\nname = \"Op\xffHub\"\n", ""},
 		{"other table", "[session]\nname = 'Operations'\n", ""},
 		{"unquoted value", "[workspace]\nname = Operations\n", ""},
 	}

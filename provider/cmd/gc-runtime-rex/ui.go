@@ -327,8 +327,11 @@ func tomlString(v string) (string, bool) {
 	switch v[0] {
 	case '\'':
 		body := v[1 : len(v)-1]
+		if !utf8.ValidString(body) {
+			return "", false
+		}
 		for i := 0; i < len(body); i++ {
-			if body[i] == '\'' {
+			if body[i] == '\'' || tomlControlByte(body[i]) {
 				return "", false
 			}
 		}
@@ -339,6 +342,12 @@ func tomlString(v string) (string, bool) {
 	return "", false
 }
 
+// tomlControlByte reports a raw byte a single-line TOML string may not hold:
+// anything below 0x20 except tab, plus DEL.
+func tomlControlByte(c byte) bool {
+	return (c < 0x20 && c != '\t') || c == 0x7f
+}
+
 // tomlBasicString decodes the body of a TOML basic string. The escape set is
 // the TOML one: \b \t \n \f \r \" \\ \uXXXX \UXXXXXXXX. A raw quote or
 // control character is invalid.
@@ -346,7 +355,7 @@ func tomlBasicString(body string) (string, bool) {
 	var b strings.Builder
 	for i := 0; i < len(body); i++ {
 		c := body[i]
-		if c == '"' || (c < 0x20 && c != '\t') {
+		if c == '"' || tomlControlByte(c) {
 			return "", false
 		}
 		if c != '\\' {
@@ -387,7 +396,11 @@ func tomlBasicString(body string) (string, bool) {
 			return "", false
 		}
 	}
-	return b.String(), true
+	s := b.String()
+	if !utf8.ValidString(s) {
+		return "", false
+	}
+	return s, true
 }
 
 // tomlHexRune decodes n hex digits at start as a Unicode scalar value.
