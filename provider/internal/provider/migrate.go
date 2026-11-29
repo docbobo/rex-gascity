@@ -472,13 +472,10 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			return res, refuse(fmt.Sprintf(
 				"state dir %s holds %d binding record(s) with no city label; split it by hand before migrating %q", src, unnamed, p.city))
 		}
-		if canonicalMarked && fileExists(cityVersionPath(src)) {
-			return res, refuse(fmt.Sprintf(
-				"state dirs %s and %s both carry a version and both name city %q; merge them by hand", src, canonical, p.city))
-		}
 		// A marker this build cannot read says nothing about the source's
 		// generation, so never move its records or discard it: a merge here
-		// would silently erase the very state the operator has to repair.
+		// would silently erase the very state the operator has to repair. Check
+		// this before the two-marker rule, which assumes both markers readable.
 		if _, err := readCityVersion(src); err != nil {
 			res.Manual = append(res.Manual, fmt.Sprintf(
 				"state dir %s: %v; fix or delete the marker by hand, then run the migration again", src, err))
@@ -486,6 +483,10 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			// is planned again after the marker is repaired.
 			res.Retry = true
 			continue
+		}
+		if canonicalMarked && fileExists(cityVersionPath(src)) {
+			return res, refuse(fmt.Sprintf(
+				"state dirs %s and %s both carry a version and both name city %q; merge them by hand", src, canonical, p.city))
 		}
 		res.Touched = append(res.Touched, src)
 		manual, done := mergeStateDir(src, canonical)

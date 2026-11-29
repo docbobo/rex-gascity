@@ -376,6 +376,46 @@ func TestMigrateMergeSkipsSourceWithUnreadableMarker(t *testing.T) {
 	}
 }
 
+// TestMigrateCitiesRetriesMarkedDestinationWithUnreadableSource proves the
+// unreadable-source check wins over the two-marker conflict rule: a destination
+// that already carries a version still stays behind instead of recording the
+// merge as complete.
+func TestMigrateCitiesRetriesMarkedDestinationWithUnreadableSource(t *testing.T) {
+	base := migrateBase(t)
+	alphaDir := seedMigrateCity(t, base, "alpha", migrateRecord("alpha"))
+	if err := writeCityVersion(alphaDir, 0); err != nil {
+		t.Fatalf("mark alpha: %v", err)
+	}
+	legacyDir := seedMigrateCity(t, base, "legacy", migrateRecord("alpha"))
+	if err := os.WriteFile(cityVersionPath(legacyDir), []byte("bad\n"), 0o644); err != nil {
+		t.Fatalf("write bad marker: %v", err)
+	}
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
+		return migrateFake("alpha")
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != 0 {
+		t.Errorf("alpha = %+v, want it held at the marked version 0", alpha)
+	}
+	if len(alpha.Manual) != 1 {
+		t.Errorf("alpha manual = %v, want one report about the unreadable source", alpha.Manual)
+	}
+	if got, _ := os.ReadFile(cityVersionPath(alphaDir)); string(got) != "0\n" {
+		t.Errorf("alpha marker = %q, want it unchanged", got)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacyDir, "bindings")).Load(migrateRecord("alpha").Name); !ok {
+		t.Errorf("alpha's merge consumed the unreadable source anyway")
+	}
+	if got := cityReport(t, rep, "legacy"); got.Err == "" {
+		t.Errorf("legacy report has no error: %+v", got)
+	}
+}
+
 // TestMigrateMergeReportsTwoMarkers proves the merge refuses to guess when
 // both dirs carry a version: it reports a manual step and moves nothing.
 func TestMigrateMergeReportsTwoMarkers(t *testing.T) {
