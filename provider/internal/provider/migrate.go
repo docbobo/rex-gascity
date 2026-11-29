@@ -118,10 +118,15 @@ type MigrationReport struct {
 	Cities []CityMigration `json:"cities"`
 }
 
-// Pending reports whether any city still has a step to run or a manual step.
+// Pending reports whether a run still has work the operator must act on. In a
+// dry run the planned steps count, because nothing was applied. A real run's
+// Steps are the steps it completed, so only manual or deferred work is left.
 func (r MigrationReport) Pending() bool {
 	for _, c := range r.Cities {
-		if len(c.Steps) > 0 || len(c.Manual) > 0 || c.Deferred != "" {
+		if len(c.Manual) > 0 || c.Deferred != "" {
+			return true
+		}
+		if r.DryRun && len(c.Steps) > 0 {
 			return true
 		}
 	}
