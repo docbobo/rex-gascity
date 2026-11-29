@@ -11,7 +11,9 @@ return {
 			keywords = "gascity city stop shutdown halt",
 			icon = "server",
 			surface = "exec",
-			args = {},
+			args = {
+				{ name = "city", type = "string", required = false },
+			},
 		},
 	},
 }

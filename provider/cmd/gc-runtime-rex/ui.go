@@ -96,7 +96,12 @@ func catalogue() uiCatalogue {
 			Keywords:    "gascity city stop shutdown halt",
 			Icon:        iconServer,
 			Surface:     surfaceExec,
-			Args:        []uiArg{},
+			Args: []uiArg{{
+				// An explicit city is resolved here, never forwarded to
+				// `ui run`: the backend always stops the city it is pinned to.
+				Name: "city",
+				Type: "string",
+			}},
 		}},
 	}
 }

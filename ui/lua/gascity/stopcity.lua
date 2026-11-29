@@ -95,7 +95,13 @@ local function resolve(app, ctx, args, ask)
 		if pwhy == "unsupported" then
 			return nil, nil, "unsupported"
 		end
-		return nil, nil, "cancelled"
+		-- Only a dismissal is a cancellation. A picker that could not be shown
+		-- (busy, timeout, no client, failed) says so, as confirmation does.
+		if pwhy == "cancelled" or pwhy == "dismissed" then
+			return nil, nil, "cancelled"
+		end
+		return nil,
+			"Stop City…: the city picker could not be shown: " .. tostring(pwhy or "no answer")
 	end
 
 	local chosen, cerr2 = client.whereami(cwd, picked)
@@ -153,6 +159,30 @@ function M.run(app, ctx, args, ask)
 		end
 		return nil,
 			"Stop City…: the confirmation could not be shown: " .. tostring(pwhy or "no answer")
+	end
+
+	-- The confirmation showed one name at one root. Read that root again so a
+	-- city replaced while the prompt was open cannot be stopped in its place.
+	-- A lookup that fails is a refusal, not a reason to dispatch the stop.
+	local current, cerr = client.whereami(pin.root, pin.root)
+	if current == nil then
+		return nil,
+			"Stop City… refused before stopping anything: could not confirm "
+				.. pin.name
+				.. " at "
+				.. pin.root
+				.. ": "
+				.. tostring(cerr)
+	end
+	if current.name ~= pin.name then
+		return nil,
+			"Stop City… refused before stopping anything: "
+				.. pin.name
+				.. " was confirmed at "
+				.. pin.root
+				.. ", but that path now holds "
+				.. current.name
+				.. "."
 	end
 
 	local reply, rerr = client.run(pin, "stop_city", {})

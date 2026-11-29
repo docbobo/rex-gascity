@@ -597,7 +597,14 @@ local function catalogue_commands(app)
 			args = catalogue_args(entry),
 			run = function(ctx, args)
 				if id == "stop_city" then
-					return stopcity.run(app, ctx, args, prompt)
+					-- A nil first value means no result: Rex would drop the
+					-- message and report nothing. Raise it, as the other
+					-- actions do, so the failure reaches the person.
+					local result, err = stopcity.run(app, ctx, args, prompt)
+					if result == nil then
+						error(err or "Gas City: Stop City… failed", 0)
+					end
+					return result
 				end
 				rex.log("warn", "gascity_" .. id .. ": no Lua handler for this catalogue action")
 				return nil

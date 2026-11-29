@@ -281,8 +281,11 @@ itself (D19).
 Lua checks the protocol (§3.3) and obtains the resolved city root from
 `gc rex ui whereami --json` before it opens a pane or fetches choices. It pins
 subsequent calls to that root with `gc --city <resolved> rex ui …`. Choices
-and execution therefore address the same city, even after a prompt. `city` is
-an action input, not a flag forwarded to `ui run`.
+and execution therefore address the same city, even after a prompt. Before a
+destructive action dispatches, Lua reads the city at the confirmed root again
+and refuses to dispatch when the name there changed, so a replaced city is
+never stopped in the confirmed one's place. `city` is an action input, not a
+flag forwarded to `ui run`.
 
 ### 3.3 Handshake, and what a failure says
 

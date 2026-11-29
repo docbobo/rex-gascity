@@ -84,6 +84,7 @@ local stub = {
 	pick_count = 0,
 	picked = nil,
 	pick_why = nil,
+	pick_answers = nil,
 }
 
 function stub.reset()
@@ -107,6 +108,7 @@ function stub.reset()
 	stub.pick_count = 0
 	stub.picked = nil
 	stub.pick_why = nil
+	stub.pick_answers = nil
 	stub.block_error = nil
 	stub.split_error = nil
 	stub.json_text = nil
@@ -242,6 +244,9 @@ rex = {
 		pick = function(opts)
 			stub.picks = opts
 			stub.pick_count = stub.pick_count + 1
+			if stub.pick_answers ~= nil and stub.pick_answers[stub.pick_count] ~= nil then
+				return stub.pick_answers[stub.pick_count]
+			end
 			if stub.picked == nil then
 				return nil, stub.pick_why or "cancelled"
 			end
@@ -3058,12 +3063,15 @@ test("stop city: the registered action is an exec action with a Rex icon", funct
 	truthy(REX_ICONS[entry.icon], "icon is in Rex's closed set")
 	falsy(entry.program, "names no program")
 	falsy(entry.argv, "carries no argv")
-	equal(entry.args and #entry.args, 0, "takes no arguments")
+	equal(entry.args and #entry.args, 1, "declares the optional city")
+	equal(entry.args[1].name, "city", "the argument's name")
+	equal(entry.args[1].type, "string", "the argument's type")
+	falsy(entry.args[1].required, "optional, so the picker stays reachable")
 
 	actions.register(app_with({}))
 	local definition = stub.actions.gascity_stop_city
 	equal(type(definition.run), "function", "has a run")
-	equal(next(definition.args or {}), nil, "no Rex arguments")
+	equal(definition.args and definition.args.city, "string?", "the optional Rex argument")
 end)
 
 test("client: argv carries the pane directory and city as arguments", function()
@@ -3127,6 +3135,7 @@ test("stop city: the pane city is pinned and its name and root shown", function(
 	queue(
 		{ result = exec_ok(""), json = whereami_reply("Alpha", "/work/city") },
 		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/work/city") },
 		{ result = exec_ok(""), json = stop_reply("stopped /work/city") }
 	)
 	stub.picked = "/work/city"
@@ -3137,7 +3146,7 @@ test("stop city: the pane city is pinned and its name and root shown", function(
 	equal(stub.picks.items[1].subtitle, "/work/city", "the root")
 	equal(stub.picks.confirm, "Stop city", "the confirm button")
 	same(
-		stub.execs[3].argv,
+		stub.execs[4].argv,
 		client.words("/work/city", "/work/city", { "run", "stop_city", "--json" }),
 		"dispatched to the pinned root"
 	)
@@ -3195,14 +3204,15 @@ test("stop city: confirmation dispatches the pinned root exactly once", function
 	queue(
 		{ result = exec_ok(""), json = whereami_reply("Beta", "/cities/b") },
 		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Beta", "/cities/b") },
 		{ result = exec_ok(""), json = stop_reply("stopped /cities/b") }
 	)
 	stub.picked = "/cities/b"
 	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/b" }, ask)
 	truthy(result, "stopped: " .. tostring(err))
-	equal(#stub.execs, 3, "one protocol call and one dispatch")
+	equal(#stub.execs, 4, "one protocol call, one identity recheck and one dispatch")
 	same(
-		stub.execs[3].argv,
+		stub.execs[4].argv,
 		client.words("/cities/b", "/cities/b", { "run", "stop_city", "--json" }),
 		"the pinned root"
 	)
@@ -3254,6 +3264,7 @@ test("stop city: a failed stop is reported as a failure, not success", function(
 	queue(
 		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
 		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
 		{
 			result = exec_error(1, ""),
 			json = {
@@ -3275,11 +3286,12 @@ test("stop city: a failed stop is not retried", function()
 	queue(
 		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
 		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
 		{ result = exec_error(1, ""), json = { ok = false, error = "gc stop failed" } }
 	)
 	stub.picked = "/cities/a"
 	stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
-	equal(#stub.execs, 3, "one dispatch, no retry")
+	equal(#stub.execs, 4, "one dispatch, no retry")
 end)
 
 test("stop city: the confirmation warns that a registered city is unregistered", function()
@@ -3287,12 +3299,119 @@ test("stop city: the confirmation warns that a registered city is unregistered",
 	queue(
 		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
 		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
 		{ result = exec_ok(""), json = stop_reply("stopped") }
 	)
 	stub.picked = "/cities/a"
 	stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
 	contains(stub.picks.items[1].detail, "unregistered and will not start again", "the supervisor warning")
 	contains(stub.picks.confirm, "Stop city", "the destructive confirm")
+end)
+
+
+test("stop city: a picker failure that is not a dismissal is reported, not called cancellation", function()
+	stub.pane_cwd = "/work/out"
+	queue(
+		{ result = exec_error(1, "GC_CITY_PATH is not set") },
+		{ result = exec_ok(""), json = { cities = { { name = "Alpha", path = "/cities/a" } } } }
+	)
+	stub.picked = nil
+	stub.pick_why = "busy"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, {}, ask)
+	falsy(result, "not a cancellation result")
+	contains(err, "busy", "keeps the picker's reason")
+	equal(#stub.execs, 2, "no dispatch")
+end)
+
+test("stop city: choosing Beta in the picker pins Beta's root for the check and the stop", function()
+	stub.pane_cwd = "/work/out"
+	queue(
+		{ result = exec_error(1, "GC_CITY_PATH is not set") },
+		{
+			result = exec_ok(""),
+			json = { cities = { { name = "Alpha", path = "/cities/a" }, { name = "Beta", path = "/cities/b" } } },
+		},
+		{ result = exec_ok(""), json = whereami_reply("Beta", "/cities/b") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Beta", "/cities/b") },
+		{ result = exec_ok(""), json = stop_reply("stopped /cities/b") }
+	)
+	stub.pick_answers = { "/cities/b", "/cities/b" }
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, {}, ask)
+	truthy(result, "stopped: " .. tostring(err))
+	equal(stub.pick_count, 2, "the city picker and the confirmation")
+	equal(stub.picks.items[1].title, "Beta", "the confirmation names the chosen city")
+	same(
+		stub.execs[4].argv,
+		client.words("/cities/b", "/cities/b", { "protocol", "--json" }),
+		"the protocol check used Beta's root"
+	)
+	same(
+		stub.execs[6].argv,
+		client.words("/cities/b", "/cities/b", { "run", "stop_city", "--json" }),
+		"the single stop used Beta's root"
+	)
+end)
+
+test("stop city: a city replaced at the confirmed root is refused before dispatch", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Impostor", "/cities/a") }
+	)
+	stub.picked = "/cities/a"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	falsy(result, "refused")
+	contains(err, "Alpha", "names the confirmed city")
+	contains(err, "Impostor", "names the city now at the root")
+	equal(#stub.execs, 3, "no dispatch")
+end)
+
+test("stop city: a recheck that cannot read the city refuses before dispatch", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_error(1, "gc: no city at /cities/a") }
+	)
+	stub.picked = "/cities/a"
+	local result, err = stopcity.run(app_with({}), { block_id = "block:1" }, { city = "/cities/a" }, ask)
+	falsy(result, "refused")
+	contains(err, "Alpha", "names the confirmed city")
+	contains(err, "/cities/a", "names the root")
+	equal(#stub.execs, 3, "no dispatch")
+end)
+
+test("stop city: a failed stop is raised from the action callback, not dropped", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() },
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_error(1, ""), json = { ok = false, error = "gc stop /cities/a: nope" } }
+	)
+	stub.picked = "/cities/a"
+	actions.register(app_with({}))
+	local definition = stub.actions.gascity_stop_city
+	local ok, raised = pcall(definition.run, { block_id = "block:1" }, { city = "/cities/a" })
+	falsy(ok, "raised instead of returning a nil result")
+	contains(tostring(raised), "gc stop /cities/a", "keeps the backend's message")
+end)
+
+test("stop city: cancellation still returns a result table from the action callback", function()
+	stub.pane_cwd = "/work/rig"
+	queue(
+		{ result = exec_ok(""), json = whereami_reply("Alpha", "/cities/a") },
+		{ result = exec_ok(""), json = protocol_reply() }
+	)
+	stub.picked = nil
+	stub.pick_why = "cancelled"
+	actions.register(app_with({}))
+	local definition = stub.actions.gascity_stop_city
+	local ok, result = pcall(definition.run, { block_id = "block:1" }, { city = "/cities/a" })
+	truthy(ok, "returned instead of raising")
+	contains(result.output, "not stopped", "says it was not stopped")
 end)
 
 -- Result -----------------------------------------------------------------
