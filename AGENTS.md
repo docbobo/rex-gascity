@@ -2,6 +2,53 @@
 
 Before editing any file, read it first. Before modifying a function, grep for all callers. Research before you edit.
 
+## Diagnose from runtime state first
+
+"Research before you edit" covers a change. "Why does it still do X" is
+different: the source says what it intends, and only the running build and the
+state it reads say what it does. Answer from runtime state, then source.
+
+- Which binary runs. `pack/bin/gc-runtime-rex:45-46` cache-hits
+  `~/.cache/rex-gascity/<pack version>/<os>-<arch>/gc-runtime-rex` and `exec`s
+  it. A rebuild that does not bump `[pack] version` in `pack/pack.toml` is a
+  no-op. Compare the cached binary's mtime and `git describe` against the commit
+  that changed the behavior.
+- Which UI runs. `~/.config/rex/gascity-ui.lua` pins a version root under that
+  same cache. Rebuilding the repo does not reinstall it; `ui/install.sh` does.
+- Which state is read. `provider/internal/provider/statedir.go:18` `stateBase`
+  picks the state root, and `:283` `SessionLabels` decides the accepted label
+  set. A tab a pre-tag build wrote still resolves instead of being renamed, so
+  a stale label is a persisted record, not a rendering bug.
+
+### One reconnaissance turn
+
+Before the first question-specific search: one turn, one call. A single `bash`
+with `;` and `===` markers beats a script.
+
+```sh
+ls; git log --oneline -12
+cat AGENTS.md; cat <area>/AGENTS.md          # the area the symptom names
+ls -la ~/.cache/rex-gascity/*/
+cat ~/.config/rex/init.lua ~/.config/rex/gascity-ui.lua
+ps -o lstart=,args= -p "$(pgrep -f rex-server | head -1)"
+```
+
+### Stop searching at five
+
+Five consecutive searches that do not discriminate between two named hypotheses
+mean the search is wrong, not slow. Stop, write the hypotheses down, run a state
+check. A grep whose only hits are under `.gc/artifacts/` is a stop signal, not a
+partial answer.
+
+Name the mechanism before the first search: label rendering, label storage, or
+binary version. When the user's word for the symptom ("old syntax for display")
+matches no symbol, that is the finding — check runtime state instead of grepping
+for their word.
+
+When `graphify-out/graph.json` exists, run `graphify query "<symptom>"` before
+any repo-wide `grep -rn`. Grep a raw file only once the graph or an earlier read
+names the file and line.
+
 ## Subsystem notes
 
 The rules in this file are repo-wide. Each subsystem also has a nested
