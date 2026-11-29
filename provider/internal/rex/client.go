@@ -177,6 +177,14 @@ type Client interface {
 	MoveWindow(ctx context.Context, sessionID SessionID, windowID WindowID, before WindowID) error
 	SessionView(ctx context.Context, sessionID SessionID) (SessionView, error)
 	ListSessions(ctx context.Context) ([]Session, error)
+	// SetSessionLabel renames a session (session.set_label). A session label
+	// is display-only for discovery, which matches sessions by label.
+	SetSessionLabel(ctx context.Context, sessionID SessionID, label string) error
+	// SetWindowLabel renames a tab (session.set_window_label).
+	SetWindowLabel(ctx context.Context, sessionID SessionID, windowID WindowID, label string) error
+	// SetBlockLabel renames a pane (session.set_block_label). A pane label is
+	// display-only: nothing resolves by its agent text.
+	SetBlockLabel(ctx context.Context, sessionID SessionID, blockID BlockID, label string) error
 	// ListClients returns the clients attached to a session. It is the
 	// attachment source: session.view has no clients field.
 	ListClients(ctx context.Context, sessionID SessionID) ([]ClientInfo, error)

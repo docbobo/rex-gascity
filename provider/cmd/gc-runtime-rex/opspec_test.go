@@ -37,6 +37,7 @@ var opFixtures = map[string]opFixture{
 	"inventory":         {nil, ""},
 	"kill-object":       {[]string{"s"}, "{}"},
 	"server-stop":       {nil, ""},
+	"pretag-migrate":    {nil, ""},
 }
 
 // TestOpSpecMethodMatchesHandler walks the ops table and proves each row's

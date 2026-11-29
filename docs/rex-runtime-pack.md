@@ -167,6 +167,23 @@ constraint tracks the major line: `--version '^2026.11.08'` matches later
 2026 releases and not a 2027 release. `gc import upgrade rex` then moves to
 the newest matching tag.
 
+## Pre-tag labels
+
+Builds before the bracketed kind tags wrote `gc:<city>` session labels,
+`Rig: <rig>` tab labels and untagged pane labels, and some cities keep their
+state under a fallback directory name. `gc doctor` reports any that remain as
+`rex-gascity-runtime:rex-pretag-labels` (a warning, exit 1).
+`gc doctor --fix` converts them once: it renames the live session, tab and pane
+labels, rewrites each binding record to match, and merges a fallback state
+directory into the city's pinned one.
+
+Nothing converts automatically. The conversion is all-or-nothing per record:
+when Rex is unreachable it merges the state directory and leaves every record
+and live label untouched, then fails with the manual step instead of guessing.
+A record whose live window is gone is reported, not rewritten. A second run
+finds nothing left to do. The decision, and why the pre-tag readers stay until
+the city is migrated, is [ADR-0029](adr/0029-pre-tag-labels-get-one-explicit-migration-not-a-second-grammar.md).
+
 ## Gas City UI
 
 A second check, `rex-gascity-runtime:rex-ui`, covers the Gas City UI, a Rex

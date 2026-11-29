@@ -156,3 +156,8 @@ func (r *recordingProvider) ServerStop(_ context.Context) error {
 	r.record("ServerStop")
 	return nil
 }
+
+func (r *recordingProvider) PretagMigrate(_ context.Context, dryRun bool) (provider.PretagReport, error) {
+	r.record("PretagMigrate", dryRun)
+	return provider.PretagReport{}, nil
+}

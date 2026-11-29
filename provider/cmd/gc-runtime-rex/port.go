@@ -32,6 +32,9 @@ type rppProvider interface {
 	Inventory(ctx context.Context) (provider.InventoryAnswer, error)
 	KillObject(ctx context.Context, name string, req provider.KillObjectRequest) (string, error)
 	ServerStop(ctx context.Context) error
+	// PretagMigrate converts the labels and state-dir spellings providers wrote
+	// before the bracketed kind tags. dryRun reports without changing anything.
+	PretagMigrate(ctx context.Context, dryRun bool) (provider.PretagReport, error)
 }
 
 // The production provider must satisfy the port; a signature change in

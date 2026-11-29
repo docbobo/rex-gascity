@@ -236,6 +236,7 @@ var ops = map[string]opSpec{
 	"inventory":         {0, "inventory", "Inventory", opInventory},
 	"kill-object":       {1, "kill-object <name>", "KillObject", opKillObject},
 	"server-stop":       {0, "server-stop", "ServerStop", opServerStop},
+	"pretag-migrate":    {0, "pretag-migrate [--dry-run]", "PretagMigrate", opPretagMigrate},
 }
 
 // runWithContext dispatches one RPP op and returns the process exit code.
@@ -539,6 +540,28 @@ func opServerStop(ctx context.Context, p rppProvider, _ []string, _ io.Reader, _
 		return err
 	}
 	return nil
+}
+
+// opPretagMigrate converts the pre-tag labels and state-dir spellings. It
+// prints the migration report as one JSON line; --dry-run asks for the same
+// report without changing anything, which is what the doctor check reads.
+func opPretagMigrate(ctx context.Context, p rppProvider, args []string, _ io.Reader, out io.Writer) error {
+	dryRun := false
+	for _, arg := range args {
+		if arg == "--dry-run" {
+			dryRun = true
+		}
+	}
+	rep, err := p.PretagMigrate(ctx, dryRun)
+	if err != nil {
+		return err
+	}
+	line, err := json.Marshal(rep)
+	if err != nil {
+		return fmt.Errorf("encode report: %w", err)
+	}
+	_, err = fmt.Fprintln(out, string(line))
+	return err
 }
 
 // opAttach answers gc's attach call with a hint instead of a pty passthrough.
