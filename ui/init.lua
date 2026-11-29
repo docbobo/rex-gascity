@@ -341,6 +341,43 @@ local function city_entry(city)
 	}
 end
 
+-- session_entry is the menu entry for the session the action runs in. Its
+-- subtitle is the session id, so the list shows where you are; picking it
+-- reports the ids Rex handed the action, which is how a local session is told
+-- apart from one on another server.
+---@param ctx RexContext
+---@return GascityMenuEntry
+local function session_entry(ctx)
+	local session_id = ctx and ctx.session_id or nil
+	local server = ctx and ctx.server or nil
+	local block_id = ctx and ctx.block_id or nil
+	local client_id = ctx and ctx.client_id or nil
+	local origin = ctx and ctx.origin or nil
+
+	return {
+		id = "__session__",
+		title = "Session",
+		subtitle = tostring(session_id or "(no session)"),
+		icon = "server",
+		run = function()
+			---@type RexUIPickItem[]
+			local items = {
+				{ id = "session_id", title = "Session ID", subtitle = tostring(session_id or "(none)") },
+				{ id = "server", title = "Server", subtitle = tostring(server or "(local)") },
+				{ id = "block_id", title = "Block ID", subtitle = tostring(block_id or "(none)") },
+				{ id = "client_id", title = "Client ID", subtitle = tostring(client_id or "(none)") },
+				{ id = "origin", title = "Origin", subtitle = tostring(origin or "(none)") },
+			}
+			prompt("pick", {
+				title = "Session",
+				confirm = "Close",
+				items = items,
+			})
+			return nil
+		end,
+	}
+end
+
 -- city_entries maps the registry's cities to menu entries, in registry order.
 ---@param cities GascityCity[]
 ---@return GascityMenuEntry[]
@@ -366,24 +403,35 @@ rex.action({
 			return nil
 		end
 
+		-- The session entry is always first, so the menu says where the action
+		-- runs even when the registry has no cities.
+		---@type GascityMenuEntry[]
+		local entries = { session_entry(ctx) }
+		for _, entry in ipairs(city_entries(report.cities)) do
+			entries[#entries + 1] = entry
+		end
+		if #report.cities == 0 then
+			entries[#entries + 1] = {
+				id = "no_cities",
+				title = "No cities found",
+				subtitle = "Registry: " .. tostring(report.registry_path),
+				run = function()
+					return nil
+				end,
+			}
+		end
+
 		---@type table<string, GascityMenuEntry>
 		local by_id = {}
 		---@type RexUIPickItem[]
 		local items = {}
-		for _, entry in ipairs(city_entries(report.cities)) do
+		for _, entry in ipairs(entries) do
 			by_id[entry.id] = entry
 			items[#items + 1] = {
 				id = entry.id,
 				title = entry.title,
 				subtitle = entry.subtitle,
 				icon = entry.icon,
-			}
-		end
-		if #items == 0 then
-			items[1] = {
-				id = "no_cities",
-				title = "No cities found",
-				subtitle = "Registry: " .. tostring(report.registry_path),
 			}
 		end
 
