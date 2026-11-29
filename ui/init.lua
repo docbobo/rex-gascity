@@ -1,8 +1,8 @@
 -- Gas City UI for Rex.
 --
--- The Control Center is the Gas City extension's single entry point. It reads
--- the machine-wide city registry with `gc cities --json` and opens a menu with
--- one entry per city. Picking an entry runs it.
+-- The Control Center is the Gas City extension's single entry point. It lists
+-- the rigs of the city the session runs in, titled by the city name. Picking
+-- an entry opens a shell in the rig's directory.
 
 -- The prompt API landed in control API revision 17. An older server has no
 -- rex.ui, or a rex.ui without the function. That is "unsupported", not a crash
@@ -20,49 +20,7 @@ local function prompt(kind, opts)
 	return fn(opts)
 end
 
---#region Gas City registry
-
----A city recorded in Gas City's machine-wide registry.
----@class GascityCity
----@field name string
----@field path string
-
----The parsed output of `gc cities --json`.
----@class GascityCities
----@field cities GascityCity[]
----@field ok boolean
----@field registry_path string
----@field schema_version string|integer
-
--- parse_cities turns the JSON that `gc cities --json` writes into a
--- GascityCities. The command emits JSONL, so every non-empty line is decoded
--- until one carries a `cities` array; a payload with no such record is an error.
----@param text string
----@return GascityCities? report, string? err
-local function parse_cities(text)
-	local last_err = "no JSON record in output"
-	for line in text:gmatch("[^\n]+") do
-		local value, err = rex.json.decode(line)
-		if value == nil then
-			last_err = "invalid JSON: " .. tostring(err)
-		elseif type(value) == "table" and type(value.cities) == "table" then
-			local cities = {}
-			for i, city in ipairs(value.cities) do
-				if type(city) == "table" then
-					cities[i] = {
-						name = tostring(city.name),
-						path = tostring(city.path),
-					}
-				end
-			end
-			value.cities = cities
-			return value
-		else
-			last_err = "record has no cities array"
-		end
-	end
-	return nil, "gc cities: " .. last_err
-end
+--#region Probing a session
 
 -- The action's Lua runs on the Rex server that loaded this file, which is not
 -- always the machine the session lives on: a session owned by another host (a
@@ -139,13 +97,6 @@ local function gc_run_script(command, linger)
 		lines[#lines + 1] = "sleep 30"
 	end
 	return table.concat(lines, NL)
-end
-
--- gc_script runs `gc cities --json`, the machine-wide city registry.
----@param linger boolean
----@return string
-local function gc_script(linger)
-	return gc_run_script("cities --json", linger)
 end
 
 -- bindings_script prints the sidecar of the `mayor` binding for session
@@ -285,45 +236,6 @@ local function session_server(ctx)
 	end
 	rex.log("warn", "gascity_control_center: unknown server: " .. tostring(label))
 	return rex
-end
-
--- read_cities_locally runs gc on this server. It is the path for a run with no
--- session, such as the CLI without -s; the app names a session and takes the
--- block probe below.
----@return GascityCities? report, string? err
-local function read_cities_locally()
-	local result, err = rex.exec({ "/bin/sh", "-c", gc_script(false) })
-	if result == nil then
-		return nil, "gc cities: " .. tostring(err)
-	end
-	local answer, why = read_answer(result.stdout or "")
-	if why ~= nil then
-		return nil, why
-	end
-	if answer == nil then
-		return nil, "gc cities: no answer"
-	end
-	if answer.status ~= 0 then
-		return nil, "gc cities: exit code " .. tostring(answer.status)
-	end
-	return parse_cities(answer.output)
-end
-
--- read_cities asks the session's machine for `gc cities --json` and parses it.
----@param ctx RexContext
----@return GascityCities? report, string? err
-local function read_cities(ctx)
-	if ctx == nil or ctx.session_id == nil or ctx.session_id == "" then
-		return read_cities_locally()
-	end
-	local answer, err = probe(ctx, session_server(ctx), gc_script(true))
-	if answer == nil then
-		return nil, "gc cities: " .. tostring(err)
-	end
-	if answer.status ~= 0 then
-		return nil, "gc cities: exit code " .. tostring(answer.status)
-	end
-	return parse_cities(answer.output)
 end
 
 
@@ -513,72 +425,6 @@ end
 ---@field icon? string
 ---@field run fun(ctx: RexContext): any
 
--- city_entry builds the menu entry for one city. The city name is the entry id,
--- which is what the picked id is matched back to.
----@param city GascityCity
----@return GascityMenuEntry
-local function city_entry(city)
-	return {
-		id = city.name,
-		title = city.name,
-		subtitle = city.path,
-		run = function(ctx)
-			-- A city opens a shell in its directory. What a city should open is
-			-- not settled yet; this is the placeholder.
-			return open_pane(ctx, { cwd = city.path })
-		end,
-	}
-end
-
--- session_entry is the menu entry for the session the action runs in. Its
--- subtitle is the session id, so the list shows where you are; picking it
--- reports the ids Rex handed the action, which is how a local session is told
--- apart from one on another server.
----@param ctx RexContext
----@return GascityMenuEntry
-local function session_entry(ctx)
-	local session_id = ctx and ctx.session_id or nil
-	local server = ctx and ctx.server or nil
-	local block_id = ctx and ctx.block_id or nil
-	local client_id = ctx and ctx.client_id or nil
-	local origin = ctx and ctx.origin or nil
-
-	return {
-		id = "__session__",
-		title = "Session",
-		subtitle = tostring(session_id or "(no session)"),
-		icon = "server",
-		run = function()
-			---@type RexUIPickItem[]
-			local items = {
-				{ id = "session_id", title = "Session ID", subtitle = tostring(session_id or "(none)") },
-				{ id = "server", title = "Server", subtitle = tostring(server or "(local)") },
-				{ id = "block_id", title = "Block ID", subtitle = tostring(block_id or "(none)") },
-				{ id = "client_id", title = "Client ID", subtitle = tostring(client_id or "(none)") },
-				{ id = "origin", title = "Origin", subtitle = tostring(origin or "(none)") },
-			}
-			prompt("pick", {
-				title = "Session",
-				confirm = "Close",
-				items = items,
-			})
-			return nil
-		end,
-	}
-end
-
--- city_entries maps the registry's cities to menu entries, in registry order.
----@param cities GascityCity[]
----@return GascityMenuEntry[]
-local function city_entries(cities)
-	---@type GascityMenuEntry[]
-	local entries = {}
-	for i, city in ipairs(cities) do
-		entries[i] = city_entry(city)
-	end
-	return entries
-end
-
 -- rig_entry builds the menu entry for one rig. Picking it opens a shell in the
 -- rig's directory, matching how a city entry opens one in the city.
 ---@param rig GascityRig
@@ -610,12 +456,13 @@ local function rig_entries(rigs)
 	return entries
 end
 
--- pick_entry shows `entries` and runs the picked one. Returns the entry's
--- result, or nil on cancel or an unsupported prompt.
+-- pick_entry shows `entries` under `title` and runs the picked one. Returns
+-- the entry's result, or nil on cancel or an unsupported prompt.
 ---@param ctx RexContext
 ---@param entries GascityMenuEntry[]
 ---@param placeholder string
-local function pick_entry(ctx, entries, placeholder)
+---@param title? string
+local function pick_entry(ctx, entries, placeholder, title)
 	---@type table<string, GascityMenuEntry>
 	local by_id = {}
 	---@type RexUIPickItem[]
@@ -631,7 +478,7 @@ local function pick_entry(ctx, entries, placeholder)
 	end
 
 	local picked, why = prompt("pick", {
-		title = "Gas City",
+		title = title or "Gas City",
 		placeholder = placeholder,
 		confirm = "Open",
 		items = items,
@@ -662,8 +509,7 @@ rex.action({
 			rex.log("warn", "gascity_control_center: " .. tostring(city_err))
 		end
 
-		-- A session that runs in a city lists that city's rigs. One that does
-		-- not falls back to the machine-wide registry of cities.
+		-- A session that runs in a city lists that city's rigs.
 		if city_root ~= nil then
 			local report, err = read_rigs(ctx, city_root)
 			if report == nil then
@@ -672,47 +518,30 @@ rex.action({
 			end
 
 			---@type GascityMenuEntry[]
-			local entries = { session_entry(ctx) }
-			for _, entry in ipairs(rig_entries(report.rigs)) do
-				entries[#entries + 1] = entry
-			end
+			local entries = rig_entries(report.rigs)
 			if #report.rigs == 0 then
 				entries[#entries + 1] = {
 					id = "no_rigs",
 					title = "No rigs found",
-					subtitle = "City: " .. tostring(report.city_name or city_root),
 					run = function()
 						return nil
 					end,
 				}
 			end
-			return pick_entry(ctx, entries, "Filter rigs")
+			return pick_entry(ctx, entries, "Filter rigs", tostring(report.city_name or city_root))
 		end
 
-		local report, err = read_cities(ctx)
-		if report == nil then
-			rex.log("error", "gascity_control_center: " .. tostring(err))
-			return nil
-		end
-
-		-- The session entry is always first, so the menu says where the action
-		-- runs even when the registry has no cities.
-		---@type GascityMenuEntry[]
-		local entries = { session_entry(ctx) }
-		for _, entry in ipairs(city_entries(report.cities)) do
-			entries[#entries + 1] = entry
-		end
-		if #report.cities == 0 then
-			entries[#entries + 1] = {
-				id = "no_cities",
-				title = "No cities found",
-				subtitle = "Registry: " .. tostring(report.registry_path),
+		-- A session that does not run in a city has no rigs to list.
+		return pick_entry(ctx, {
+			{
+				id = "no_city",
+				title = "No city detected",
+				subtitle = "Open the Control Center from a session that runs in a city.",
 				run = function()
 					return nil
 				end,
-			}
-		end
-		return pick_entry(ctx, entries, "Filter cities")
+			},
+		}, "", "Gas City")
 	end,
 })
 
