@@ -320,7 +320,7 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	err = spec.handle(ctx, prov, rest, stdin, &out)
 	line.DurationUS = time.Since(start).Microseconds()
 	if err != nil {
-		code := handlerExitCode(op, err, stdout, stderr)
+		code := renderOpError(wireContext{op: op, session: wireSession(rest)}, err, stdout, stderr)
 		line.Outcome, line.ExitCode = "error", code
 		t.record(stderr, line)
 		return code
@@ -335,35 +335,6 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	t.record(stderr, line)
 	return exitOK
 }
-
-// handlerExitCode maps a handler error to the process exit code and reports
-// it on stderr, so tracing can record the same code the process returns. The
-// provider decides every input-op outcome (internal/provider/input.go); the
-// dispatcher only renders it.
-func handlerExitCode(op string, err error, stdout, stderr io.Writer) int {
-	var outcome *provider.InputOutcomeError
-	if errors.As(err, &outcome) {
-		return writeInputOutcome(stdout, stderr, outcome.Outcome, outcome.Detail)
-	}
-	var coded *exitError
-	if errors.As(err, &coded) {
-		fmt.Fprintf(stderr, "gc-runtime-rex: %s: %v\n", op, coded.err)
-		return coded.code
-	}
-	fmt.Fprintf(stderr, "gc-runtime-rex: %s: %v\n", op, err)
-	return exitFail
-}
-
-// exitError carries a non-default RPP exit code for an op failure. It is how a
-// handler asks for a code the dispatcher does not assign itself, such as
-// herdr-core's exit 73 for a fresh_only name collision.
-type exitError struct {
-	code int
-	err  error
-}
-
-func (e *exitError) Error() string { return e.err.Error() }
-func (e *exitError) Unwrap() error { return e.err }
 
 // exitFreshCollision is herdr-core's FRESH_COLLISION code (rpp/exitcodes.py:24
 // at pack 0f07496): `fresh_only` refused a name any record holds.
@@ -459,18 +430,6 @@ func opStart(ctx context.Context, p rppProvider, args []string, stdin io.Reader,
 		ReadyPromptPrefix:  cfg.ReadyPromptPrefix,
 		ReadyDelayMS:       cfg.ReadyDelayMS,
 	})
-	if errors.Is(err, provider.ErrFreshCollision) {
-		return &exitError{code: exitFreshCollision, err: fmt.Errorf("session %q already exists (fresh_only)", name)}
-	}
-	if errors.Is(err, rex.ErrUnavailable) {
-		// Rex is down or at capacity: the refusal is endpoint-wide and
-		// retryable, not specific to this session.
-		return &exitError{code: exitTempFail, err: err}
-	}
-	if errors.Is(err, provider.ErrAlreadyRunning) {
-		// gc's exec proxy recognizes "already running" as a start collision.
-		return fmt.Errorf("session %q already running", name)
-	}
 	return err
 }
 
@@ -529,16 +488,11 @@ func opKillObject(ctx context.Context, p rppProvider, args []string, stdin io.Re
 }
 
 // opServerStop stops only a server the city owns. Without an ownership record
-// the dispatcher answers exit 2, the unknown-op refusal the provider gave
-// before this op was registered, so a shared user server is never signalled.
+// the dispatcher answers exit 2 (opwire.go), the unknown-op refusal the provider
+// gave before this op was registered, so a shared user server is never
+// signalled.
 func opServerStop(ctx context.Context, p rppProvider, _ []string, _ io.Reader, _ io.Writer) error {
-	if err := p.ServerStop(ctx); err != nil {
-		if errors.Is(err, provider.ErrNoServerRecord) {
-			return &exitError{code: exitUnknown, err: err}
-		}
-		return err
-	}
-	return nil
+	return p.ServerStop(ctx)
 }
 
 // opAttach answers gc's attach call with a hint instead of a pty passthrough.
@@ -682,9 +636,6 @@ func opPeek(ctx context.Context, p rppProvider, args []string, _ io.Reader, out 
 		lines = n
 	}
 	text, err := p.PeekLines(ctx, args[0], lines)
-	if errors.Is(err, provider.ErrNoScreen) {
-		return &exitError{code: exitNoScreen, err: fmt.Errorf("no screen for '%s'", args[0])}
-	}
 	if err != nil {
 		return err
 	}

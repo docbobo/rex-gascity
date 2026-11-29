@@ -13,25 +13,6 @@ import (
 	"github.com/docbobo/rex-gascity/internal/provider"
 )
 
-// TestStartFreshOnlyExits73 pins GCREX-56 AC2 through the real dispatcher:
-// fresh_only refuses a held name with herdr-core's FRESH_COLLISION (73,
-// asserted literally so a production constant rename cannot hide a change;
-// herdrcore/exitcodes.py:24-25), and the message carries gc's "already exists"
-// collision phrase, which gc lower-cases and matches as a substring
-// (gc v1.5.1 internal/runtime/exec/exec.go:144).
-func TestStartFreshOnlyExits73(t *testing.T) {
-	h, _ := newHarness(t)
-	h.start(dog)
-	r := h.run(`{"command":"sleep 300","fresh_only":true}`, "start", dog)
-	assertFailure(t, r, 73)
-	if !strings.Contains(r.stderr, "already exists") {
-		t.Errorf("stderr = %q, want gc's \"already exists\" collision phrase", r.stderr)
-	}
-	if !strings.Contains(r.stderr, "fresh_only") {
-		t.Errorf("stderr = %q, want a fresh_only collision message", r.stderr)
-	}
-}
-
 // TestStartPersistsProcessNamesAsIdentity pins GCREX-107 with the switch
 // retired (GCREX-111): a start's process_names reach the metadata sidecar as
 // GT_PROCESS_NAMES, the value observe.v1's liveness reads from the box's own
