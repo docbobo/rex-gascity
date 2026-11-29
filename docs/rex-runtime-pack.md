@@ -188,12 +188,18 @@ Both scripts only resolve the provider and run
 `gc-runtime-rex migrate --doctor [--dry-run]`; the migration itself is in the
 provider. The dry run is read-only.
 
-Nothing migrates automatically. A record converts all-or-nothing: when Rex is
-unreachable the fix leaves that record and its live label untouched and reports
-the manual step instead of guessing. A record whose live window is gone is
-reported, not rewritten, and a live pane that sits outside the record's window
-or names a different session is a manual step rather than a label copied into
-the record. A second run finds nothing left to do. The decision,
+Nothing migrates automatically. The live-label step reads the city's own Rex
+endpoint from its `<state-dir>/rex-server.json`, including a record still
+sitting in a legacy fallback dir that names only this city; a city with no
+ownership record keeps the shared-server default, except the process's pinned
+city, whose `GC_REX_SERVER` supplies the address when it is set. A record
+without an `endpoint` defers that step instead of reading another server. A
+record converts all-or-nothing: when Rex is unreachable the fix leaves that
+record and its live label untouched and reports the manual step instead of
+guessing. A record whose live window is gone is reported, not rewritten, and a
+live pane that sits outside the record's window or names a different session is
+a manual step rather than a label copied into the record. A second run finds
+nothing left to do. The decision,
 and why the pre-tag readers stay until the city is migrated, is
 [ADR-0030](adr/0030-state-migrates-per-city-through-versioned-steps.md).
 

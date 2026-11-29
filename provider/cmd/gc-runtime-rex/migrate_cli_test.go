@@ -10,6 +10,7 @@ import (
 
 	"github.com/docbobo/rex-gascity/internal/provider"
 	"github.com/docbobo/rex-gascity/internal/rex"
+	"github.com/docbobo/rex-gascity/internal/rex/cli"
 	"github.com/docbobo/rex-gascity/internal/rex/faketest"
 )
 
@@ -241,5 +242,146 @@ func TestMigrateCLIReportsUnreadableCity(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "broken-city") {
 		t.Errorf("stderr = %q, want the affected city named", stderr)
+	}
+}
+
+// TestMigrateClientUsesEachCityEndpoint proves the per-city factory reads each
+// city's own ownership record instead of the single GC_REX_SERVER: a recorded
+// endpoint is used, a record without one defers the step, and a city with no
+// record keeps the shared default, which only the pinned city replaces with the
+// process's own GC_REX_SERVER.
+func TestMigrateClientUsesEachCityEndpoint(t *testing.T) {
+	base := t.TempDir()
+	mk := func(city, record string) string {
+		dir := filepath.Join(base, city)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		if record != "" {
+			if err := os.WriteFile(filepath.Join(dir, "rex-server.json"), []byte(record), 0o600); err != nil {
+				t.Fatalf("write record %s: %v", dir, err)
+			}
+		}
+		return dir
+	}
+	const alphaSock = "unix:///run/gc/alpha/rex.sock"
+	const gammaSock = "unix:///run/gc/gamma/rex.sock"
+	alphaDir := mk("alpha", `{"state_dir":"`+filepath.Join(base, "alpha")+`","instance_id":"a","pid":1,"endpoint":"`+alphaSock+`"}`)
+	betaDir := mk("beta", `{"state_dir":"`+filepath.Join(base, "beta")+`","instance_id":"b","pid":1}`)
+	gammaDir := mk("gamma", "")
+	deltaDir := mk("delta", "")
+
+	t.Setenv("GC_EXEC_CITY_NAME", "")
+	t.Setenv("GC_EXEC_CITY_PATH", "")
+	t.Setenv("GC_REX_CITY", "gamma")
+
+	d := deps{server: gammaSock}
+	client, ok := d.migrateClient("alpha", alphaDir)
+	if !ok {
+		t.Fatal("alpha owns a recorded endpoint, want it resolved")
+	}
+	if c, isCLI := client.(*cli.Client); !isCLI || c.Server != alphaSock {
+		t.Fatalf("alpha client = %#v, want server %q", client, alphaSock)
+	}
+
+	if _, ok := d.migrateClient("beta", betaDir); ok {
+		t.Fatal("beta's record has no endpoint, want the step deferred")
+	}
+
+	client, ok = d.migrateClient("gamma", gammaDir)
+	if !ok {
+		t.Fatal("gamma is the pinned city, want its GC_REX_SERVER")
+	}
+	if c, isCLI := client.(*cli.Client); !isCLI || c.Server != gammaSock {
+		t.Fatalf("gamma client = %#v, want server %q", client, gammaSock)
+	}
+
+	client, ok = d.migrateClient("delta", deltaDir)
+	if !ok {
+		t.Fatal("delta has no record, want the shared default")
+	}
+	if c, isCLI := client.(*cli.Client); !isCLI || c.Server != "" {
+		t.Fatalf("delta client = %#v, want the shared-server default, never gamma's %q", client, gammaSock)
+	}
+
+	// Without a pin no city may claim GC_REX_SERVER: an unnamed city is on the
+	// shared server, so a city-owned server is never read for it.
+	t.Setenv("GC_REX_CITY", "")
+	client, ok = d.migrateClient("gamma", gammaDir)
+	if !ok {
+		t.Fatal("gamma has no record, want the shared default when unpinned")
+	}
+	if c, isCLI := client.(*cli.Client); !isCLI || c.Server != "" {
+		t.Fatalf("unpinned gamma client = %#v, want the shared-server default", client)
+	}
+}
+
+// TestMigrateClientReadsAFallbackSourceRecord proves the per-city client
+// follows the city's ownership record into a legacy fallback dir. The pinned
+// dir carries no record yet, but the source that names only this city does, so
+// the live-label step reads the city's own server instead of the shared one.
+func TestMigrateClientReadsAFallbackSourceRecord(t *testing.T) {
+	base := t.TempDir()
+	deltaDir := filepath.Join(base, "delta")
+	if err := os.MkdirAll(deltaDir, 0o755); err != nil {
+		t.Fatalf("mkdir delta: %v", err)
+	}
+	legacy := filepath.Join(base, "default")
+	rec := provider.Binding{
+		Name:         provider.SessionName("delta--worker"),
+		SessionID:    rex.SessionID("session:delta"),
+		SessionLabel: "gc:delta",
+		WindowID:     rex.WindowID("window:delta"),
+		BlockID:      rex.BlockID("block:delta"),
+		TabLabel:     "Rig: delta",
+		PaneLabel:    "worker (delta--worker)",
+	}
+	if err := provider.NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed source: %v", err)
+	}
+	const deltaSock = "unix:///run/gc/delta/rex.sock"
+	body := `{"state_dir":"` + legacy + `","instance_id":"d","pid":1,"endpoint":"` + deltaSock + `"}`
+	if err := os.WriteFile(filepath.Join(legacy, "rex-server.json"), []byte(body), 0o600); err != nil {
+		t.Fatalf("write source record: %v", err)
+	}
+
+	t.Setenv("GC_EXEC_CITY_NAME", "")
+	t.Setenv("GC_EXEC_CITY_PATH", "")
+	t.Setenv("GC_REX_CITY", "")
+	d := deps{server: "unix:///run/gc/shared/rex.sock"}
+	client, ok := d.migrateClient("delta", deltaDir)
+	if !ok {
+		t.Fatal("delta's source records an endpoint, want it resolved")
+	}
+	if c, isCLI := client.(*cli.Client); !isCLI || c.Server != deltaSock {
+		t.Fatalf("delta client = %#v, want server %q, never the shared default", client, deltaSock)
+	}
+}
+
+// TestMigrateCLIPassesEachCityToItsClient proves the migrate op hands the
+// per-city factory both the city and its state dir, so the resolved endpoint
+// belongs to the city being migrated.
+func TestMigrateCLIPassesEachCityToItsClient(t *testing.T) {
+	base := t.TempDir()
+	writeCityVersion(t, base, "alpha", "1")
+	writeCityVersion(t, base, "beta", "1")
+	t.Setenv("GC_EXEC_STATE_DIR", base)
+	t.Setenv("GC_REX_STATE_DIR", "")
+
+	seen := map[string]string{}
+	d := deps{newCityClient: func(city, dir string) (rex.Client, bool) {
+		seen[city] = dir
+		return faketest.New(), true
+	}}
+	var out, errOut bytes.Buffer
+	// The steps run to completion, so the report exits 0; this test asserts the
+	// per-city wiring, not the verdict.
+	if code := runMigrate(context.Background(), nil, &out, &errOut, d); code != exitOK {
+		t.Fatalf("migrate exit = %d, want %d; stdout=%q stderr=%q", code, exitOK, out.String(), errOut.String())
+	}
+	for _, city := range []string{"alpha", "beta"} {
+		if got, want := seen[city], filepath.Join(base, city); got != want {
+			t.Errorf("client for %q built with dir %q, want %q", city, got, want)
+		}
 	}
 }

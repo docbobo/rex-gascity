@@ -22,11 +22,104 @@ const serverRecordFile = "rex-server.json"
 var ErrNoServerRecord = errors.New("provider: no Rex server ownership record")
 
 // serverRecord is the marker's JSON shape: the state dir the recorded server
-// runs on, an id that names this server instance, and its pid.
+// runs on, an id that names this server instance, its pid, and the endpoint the
+// server answers on. Endpoint is optional: a record written before endpoints
+// were recorded has none, and the migration then leaves the city's live-label
+// step pending instead of probing another server.
 type serverRecord struct {
 	StateDir   string `json:"state_dir"`
 	InstanceID string `json:"instance_id"`
 	PID        int    `json:"pid"`
+	Endpoint   string `json:"endpoint,omitempty"`
+}
+
+// ServerAddress is what a city's ownership record says about the Rex server the
+// city runs on.
+type ServerAddress struct {
+	// Endpoint is the address a client passes to rex -S.
+	Endpoint string
+	// Recorded reports whether the city state dir carries an ownership record.
+	Recorded bool
+	// Known reports whether the address is settled. It is false with Recorded
+	// true when the record exists but does not say which server: no endpoint
+	// field, or a record that cannot be read. A caller must then leave Rex work
+	// pending rather than substitute another server.
+	Known bool
+}
+
+// ServerAddressIn reports what the ownership record in the city state dir dir
+// says about the city's Rex server. A missing record means the city has no
+// city-owned server of its own: Recorded is false and the caller keeps its
+// shared-server default. This is the read side the per-city migration uses to
+// address each city's own server.
+func ServerAddressIn(dir string) ServerAddress {
+	rec, err := readServerRecord(dir)
+	if errors.Is(err, ErrNoServerRecord) {
+		return ServerAddress{}
+	}
+	if err != nil {
+		return ServerAddress{Recorded: true}
+	}
+	// A record that names another state dir is stale or foreign, the same
+	// condition ServerStop refuses; its endpoint is not this city's to read.
+	if filepath.Clean(rec.StateDir) != filepath.Clean(dir) {
+		return ServerAddress{Recorded: true}
+	}
+	return ServerAddress{Endpoint: rec.Endpoint, Recorded: true, Known: rec.Endpoint != ""}
+}
+
+// CityServerAddress reports the Rex server address the city's live state is on.
+// It reads the city's own state dir first. When that dir carries no ownership
+// record, it inspects the fallback source dirs whose binding records name only
+// this city: the supervisor writes the record beside the state dir it started
+// with, so a legacy dir can still hold this city's record after the migration
+// adopted the city's pinned dir. A source that records an address settles it; a
+// source whose record does not settle the address, or two sources that
+// disagree, leave Known false so the live-label step stays pending instead of
+// probing the shared server.
+func CityServerAddress(dir, city string) ServerAddress {
+	if addr := ServerAddressIn(dir); addr.Recorded {
+		return addr
+	}
+	base := filepath.Dir(dir)
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return ServerAddress{}
+	}
+	var endpoint string
+	recorded := false
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		src := filepath.Join(base, entry.Name())
+		if filepath.Clean(src) == filepath.Clean(dir) {
+			continue
+		}
+		// Only a source that names this city and nothing else is this city's
+		// fallback: a mixed or unnamed source stays its own entry, so its
+		// record is not this city's to read.
+		names, unnamed, err := stateDirCityNames(src)
+		if err != nil || unnamed > 0 || len(names) != 1 || !names[city] {
+			continue
+		}
+		addr := ServerAddressIn(src)
+		if !addr.Recorded {
+			continue
+		}
+		recorded = true
+		if !addr.Known {
+			return ServerAddress{Recorded: true}
+		}
+		if endpoint != "" && endpoint != addr.Endpoint {
+			return ServerAddress{Recorded: true}
+		}
+		endpoint = addr.Endpoint
+	}
+	if !recorded {
+		return ServerAddress{}
+	}
+	return ServerAddress{Endpoint: endpoint, Recorded: true, Known: true}
 }
 
 // ServerStop stops the Rex server this city owns, and only that one. The
@@ -72,10 +165,20 @@ func (p *Provider) ServerStop(ctx context.Context) error {
 // readServerRecord reads and validates the ownership marker in dir.
 func readServerRecord(dir string) (serverRecord, error) {
 	path := filepath.Join(dir, serverRecordFile)
-	raw, err := os.ReadFile(path)
+	// Stat before reading: opening a FIFO with no writer blocks forever, which
+	// would hang the migration walk before it could report the city. A
+	// non-regular record is recorded but settles nothing.
+	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return serverRecord{}, ErrNoServerRecord
 	}
+	if err != nil {
+		return serverRecord{}, fmt.Errorf("server-stop: read ownership record: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return serverRecord{}, fmt.Errorf("server-stop: ownership record %s is not a regular file", path)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return serverRecord{}, fmt.Errorf("server-stop: read ownership record: %w", err)
 	}

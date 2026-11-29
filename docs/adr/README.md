@@ -60,3 +60,4 @@ live in the `AGENTS.md` files.
 | [0028](0028-the-provider-keeps-only-the-port-entry-points.md) | The provider keeps only the port entry points | Accepted |
 | [0029](0029-one-op-error-table-in-the-wire-layer.md) | One op error table in the wire layer | Accepted |
 | [0030](0030-state-migrates-per-city-through-versioned-steps.md) | State migrates per city through versioned, ordered steps | Accepted |
+| [0031](0031-each-citys-migration-reads-its-own-rex-server.md) | Each city's migration reads its own Rex server | Accepted |

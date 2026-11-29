@@ -39,7 +39,7 @@ func TestMigratePartialMergeFIFODestinationObstruction(t *testing.T) {
 	}
 
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)

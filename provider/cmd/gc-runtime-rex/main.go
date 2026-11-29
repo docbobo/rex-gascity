@@ -134,6 +134,12 @@ type deps struct {
 	// server is GC_REX_SERVER: the city-owned server the client addresses
 	// with -S. Empty keeps the user's shared server.
 	server string
+	// bin is GC_REX_BIN (empty means the `rex` on PATH). The migration needs
+	// it to build one client per city, each with that city's endpoint.
+	bin string
+	// newCityClient builds the migration's Rex client for one city and its
+	// state dir. nil keeps newClient for every city (the test seam).
+	newCityClient func(city, dir string) (rex.Client, bool)
 }
 
 // liveDeps drives the real rex CLI. GC_REX_BIN overrides the binary. Empty
@@ -141,12 +147,50 @@ type deps struct {
 // server with -S and supplies the address the attach hint names.
 func liveDeps() deps {
 	bin, server := os.Getenv("GC_REX_BIN"), os.Getenv("GC_REX_SERVER")
-	return deps{
+	d := deps{
+		bin:    bin,
 		server: server,
 		newClient: func() rex.Client {
 			return &cli.Client{Bin: bin, Server: server}
 		},
 	}
+	d.newCityClient = d.migrateClient
+	return d
+}
+
+// migrateClient builds one city's Rex client for a migration. A city that owns
+// a recorded server uses the record's endpoint; the process's GC_REX_SERVER
+// applies only to the city it is pinned to, so another city never reads that
+// city's server. ok is false when the city owns a server whose address the
+// record does not settle: the migration leaves that city's live-label step
+// pending instead of probing the wrong server.
+func (d deps) migrateClient(city, dir string) (rex.Client, bool) {
+	endpoint, ok := d.cityEndpoint(city, dir)
+	if !ok {
+		return nil, false
+	}
+	return &cli.Client{Bin: d.bin, Server: endpoint}, true
+}
+
+// cityEndpoint resolves the Rex server address a city's live state is on.
+// Resolution order:
+//
+//  1. a recorded city-owned server settles it (or, with no endpoint field,
+//     does not settle it at all); a legacy fallback dir that still holds this
+//     city's record is read too, so the live-label step never probes the
+//     shared server while the city's own record waits to be merged;
+//  2. a city with no record is on the shared server, and only the pinned city
+//     replaces that default with the process's own GC_REX_SERVER. An unpinned
+//     process never applies GC_REX_SERVER to a city it cannot name, so one
+//     city's server is never read for another.
+func (d deps) cityEndpoint(city, dir string) (string, bool) {
+	if addr := provider.CityServerAddress(dir, city); addr.Recorded {
+		return addr.Endpoint, addr.Known
+	}
+	if pin, pinned := provider.PinnedCity(); pinned && city == pin {
+		return d.server, true
+	}
+	return "", true
 }
 
 // serverKey carries the city-owned server address from the dispatcher to the
@@ -545,7 +589,11 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 			return exitUnknown
 		}
 	}
-	rep, err := provider.MigrateCities(ctx, func(string) rex.Client { return d.newClient() }, opts)
+	newClient := d.newCityClient
+	if newClient == nil {
+		newClient = func(string, string) (rex.Client, bool) { return d.newClient(), true }
+	}
+	rep, err := provider.MigrateCities(ctx, newClient, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "gc-runtime-rex: migrate: %v\n", err)
 		return exitUnknown
@@ -600,7 +648,7 @@ func reportMigrateDoctor(rep provider.MigrationReport, stdout, stderr io.Writer)
 			line += " (" + strings.Join(names, ", ") + ")"
 		}
 		if c.Deferred != "" {
-			line += "; stops before " + c.Deferred + " (Rex server unavailable)"
+			line += "; stops before " + c.Deferred + " (Rex server unavailable or its endpoint unknown)"
 		}
 		if c.Blocked != "" {
 			line += "; stops before " + c.Blocked + " (manual step)"

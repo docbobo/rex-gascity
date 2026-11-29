@@ -113,6 +113,15 @@ func cityPin() string {
 	return os.Getenv("GC_REX_CITY")
 }
 
+// PinnedCity returns this process's explicit city pin and whether one is set.
+// CityFromEnv substitutes "default" when unpinned; a caller that has to decide
+// whether a value belongs to one named city (for example a GC_REX_SERVER
+// override) needs the pin itself and this reports it.
+func PinnedCity() (string, bool) {
+	pin := cityPin()
+	return pin, pin != ""
+}
+
 // CityFromEnv returns the canonical city namespace for this process. A pinned
 // caller (GC_EXEC_CITY_NAME, else basename(GC_EXEC_CITY_PATH), else GC_REX_CITY)
 // keeps exactly its pin; without one the namespace is the fixed "default".
