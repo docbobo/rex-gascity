@@ -206,13 +206,13 @@ The rex CLI pin is `pack/rex-min-api-revision` (`19`), the `api_revision` of the
 
 | Gas City | Rex | Label |
 |---|---|---|
-| City | Session | `gc:<city>` |
-| Rig | Tab (window) | `Rig: <rig>`, or the city pin (else `Gas City`) for town-level agents |
-| Agent | Pane (block) | `<agent>`, or the full session name for town-level agents |
+| City | Session | `[city] <city>` |
+| Rig | Tab (window) | `[rig] <rig>`, or `[city] <pin>` (else `[city] Gas City`) for town-level agents |
+| Agent | Pane (block) | `[<agent>] (<identity>)`, or the bare session name when the start has no agent |
 
-The first agent in a rig creates a `Rig: <rig>` tab. A town-level agent uses the city pin, or `Gas City` when no pin is set. Later agents in the same rig split panes into that tab. Each new pane splits the largest-area pane along its longer axis at 50%, so panes stay balanced.
+The first agent in a rig creates a `[rig] <rig>` tab. A town-level agent uses `[city] <pin>`, or `[city] Gas City` when no pin is set. Later agents in the same rig split panes into that tab. Each new pane splits the largest-area pane along its longer axis at 50%, so panes stay balanced.
 
-`stop` closes only the agent's block. When the last pane in a tab closes, Rex removes the tab. Teardown leaves the `gc:<city>` session in place, even when empty. It never stops the shared Rex server. A later `start` reuses the session.
+`stop` closes only the agent's block. When the last pane in a tab closes, Rex removes the tab. Teardown leaves the `[city] <city>` session in place while a pane remains. It never stops the shared Rex server. A later `start` reuses the session.
 
 A launched command that exits closes its pane. The provider sets no keep-open. The provider reports the agent as stopped rather than erroring.
 
@@ -225,7 +225,7 @@ RPP v0 calls carry no city. The provider resolves it from the environment.
 | `GC_REX_BIN` | `rex` (via `PATH`) | Path or name of the `rex` CLI the provider drives |
 | `GC_EXEC_CITY_NAME` | unset | gc's per-op city name, highest precedence |
 | `GC_EXEC_CITY_PATH` | unset | gc's per-op city path. Its last component names the city when `GC_EXEC_CITY_NAME` is unset. |
-| `GC_REX_CITY` | `basename($GC_CITY_PATH)`, then `$GC_CITY`, else `"default"` | City namespace for `gc:<city>` and sidecar state |
+| `GC_REX_CITY` | `basename($GC_CITY_PATH)`, then `$GC_CITY`, else `"default"` | City namespace for `[city] <city>` and sidecar state |
 | `GC_REX_STATE_DIR` | `$XDG_STATE_HOME/rex-gascity` or `~/.local/state/rex-gascity` | Base directory for per-city sidecar state |
 | `GC_SESSION` | unset | Selects the provider for a foreground controller (`rex`) |
 | `GC_REX_TRACE` | unset (off) | Provider op trace, see tracing below |
@@ -330,7 +330,7 @@ Both jobs cache the pinned `gc` binary and skip the Conformance steps on a docs-
 
 ## Known limits
 
-- No city in RPP v0 calls. Under gc the city is the name gc serves, because gc sets `GC_EXEC_CITY_NAME` and `GC_EXEC_CITY_PATH` on every op. Without a pin (an older gc, or the CLI fallback provider) the city falls back to `basename($GC_CITY_PATH)`, `$GC_CITY`, then `"default"`. Under `launchd` gc passes neither variable. Unpinned cities then share one `gc:default` session and state directory.
+- No city in RPP v0 calls. Under gc the city is the name gc serves, because gc sets `GC_EXEC_CITY_NAME` and `GC_EXEC_CITY_PATH` on every op. Without a pin (an older gc, or the CLI fallback provider) the city falls back to `basename($GC_CITY_PATH)`, `$GC_CITY`, then `"default"`. Under `launchd` gc passes neither variable. Unpinned cities then share one `[city] default` session and state directory.
 - No per-tab pane cap. Panes stay balanced by area, but a rig with many agents still divides the tab indefinitely.
 - A command that exits closes its pane, as described above.
 - No cache eviction. Old provider versions stay under the cache root.

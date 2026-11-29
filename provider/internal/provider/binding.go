@@ -85,26 +85,9 @@ func (b Binding) tabLabel(town string) string {
 }
 
 // acceptsTabLabel reports whether label is the binding's tab label: its stored
-// or derived label, the pre-change town tab label (the bare pin or "Gas
-// City") for a record that has no stored label, or — for a record that has no
-// stored label — the label gc wrote before GCREX-72, which a window started by
-// an older build still has. That includes both the bare pre-GCREX-72 tab and
-// the "Rig: <rig>" label builds between GCREX-72 and the bracketed tags
-// wrote; without it a legacy binding cannot be confirmed against its own tab.
+// label, or the derived canonical one for a record that has none.
 func (b Binding) acceptsTabLabel(label, town string) bool {
-	if label == b.tabLabel(town) {
-		return true
-	}
-	if b.TabLabel != "" {
-		return false
-	}
-	if town != "" && label == town {
-		return true
-	}
-	if tab := legacyRigTabFor(b.Name, nil); tab != "" && label == tab {
-		return true
-	}
-	return label == legacyTabLabel(b.Name)
+	return label == b.tabLabel(town)
 }
 
 // paneLabel returns the Rex pane label for the pane: the stored env-derived
@@ -131,12 +114,11 @@ type Binder struct {
 	client rex.Client
 	store  BindingTable
 	// sessionLabels are the accepted labels, canonical first. A new session
-	// and a fresh record use the first; a legacy record under another
-	// candidate label still revalidates.
+	// and a fresh record use the first; a record whose stored label is another
+	// accepted label still revalidates.
 	sessionLabels []string
 	// townTab is the town tab's bare name (the pin, or the fallback). It
-	// derives the tagged town label, and it is the pre-change town tab label
-	// a window started by an older build still carries.
+	// derives the tagged town label `[city] <pin>`.
 	townTab string
 }
 
@@ -187,8 +169,8 @@ func (b *Binder) FindSession(ctx context.Context) (rex.SessionID, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	// Prefer the canonical label, then every other accepted namespace, so a
-	// legacy session remains reachable without letting the candidate order
+	// Prefer the canonical label, then every other accepted namespace, so an
+	// accepted session remains reachable without letting the candidate order
 	// depend on the server's listing order.
 	for _, label := range b.sessionLabels {
 		for _, s := range sessions {
@@ -460,14 +442,12 @@ func mergeSurvivors(own, other []Survivor) []Survivor {
 }
 
 // stillBound reports whether view still holds the binding's block under its
-// stored tab and pane labels (falling back to the name-derived labels for
-// legacy records).
+// stored tab and pane labels.
 func stillBound(view rex.SessionView, bd Binding, town string) bool {
-	// A record written before the bracketed tags names the session "gc:X"
-	// while the canonical session is now "[city] X" (and the converse for a
-	// record written by a newer provider into a session an older one made).
-	// Both labels name the one city, so either settles the session.
-	if view.Label != bd.SessionLabel && !sameCityLabel(view.Label, bd.SessionLabel) {
+	// One grammar for session labels: a view settles the record only when it
+	// carries the same label. A pre-tag "gc:<city>" label names a different
+	// object, so a stale record does not revive against a current session.
+	if view.Label != bd.SessionLabel {
 		return false
 	}
 	for _, w := range view.Windows {
@@ -489,7 +469,7 @@ type scanPolicy struct {
 	// pane inherits. It is zero when nothing is known.
 	record Binding
 	// startEnv is the projected start env for a fresh Start. When it is set,
-	// it wins over the record labels and supplies the legacy labels.
+	// it wins over the record labels and supplies the canonical labels.
 	startEnv map[string]string
 	// save records an adopted pane. A read op leaves it false.
 	save bool
@@ -497,10 +477,9 @@ type scanPolicy struct {
 
 // resolvedLabels is the label candidate set one scan tries for a name.
 type resolvedLabels struct {
-	tabs        []string
-	pane        string
-	legacyPanes []string
-	aliases     []SessionName
+	tabs    []string
+	pane    string
+	aliases []SessionName
 	// recordless is true when no tab attributes the scan, so a suffix label
 	// in any tab may still name the session.
 	recordless bool
@@ -530,20 +509,6 @@ func (b *Binder) resolveLabels(name SessionName, pol scanPolicy) resolvedLabels 
 		lbl.pane = id.PaneLabel()
 		lbl.aliases = id.Aliases()
 		lbl.tabs = appendLabel(nil, id.TabLabel())
-		// A pane started before GCREX-72 can sit in the name-derived rig tab,
-		// which the pre-GC_RIG start env did not record. Keep that candidate
-		// before the env-derived legacy tab.
-		for _, tab := range id.LegacyTabLabels() {
-			lbl.tabs = appendLabel(lbl.tabs, tab)
-		}
-		// A window started by an older build carries "Rig: <rig>", which no
-		// start env recorded.
-		if tab := legacyRigTabFor(name, pol.startEnv); tab != "" {
-			lbl.tabs = appendLabel(lbl.tabs, tab)
-		}
-		if legacy := id.LegacyPaneLabel(); legacy != lbl.pane {
-			lbl.legacyPanes = []string{legacy}
-		}
 		return lbl
 	}
 	lbl.pane = pol.record.PaneLabel
@@ -559,36 +524,8 @@ func (b *Binder) resolveLabels(name SessionName, pol scanPolicy) resolvedLabels 
 	lbl.tabs = appendLabel(nil, primary)
 	// A record's TabLabel is the tab its pane lives in, so it is the only
 	// candidate a scan may use: a pane with the same label in another tab is a
-	// different binding. The legacy rungs below exist only for a record with no
-	// stored tab (or no record at all), where the name has to stand in for it.
-	if !lbl.recordless {
-		return lbl
-	}
-	// A town window started before the bracketed tags still carries the bare
-	// pin (or "Gas City"); without this rung a recordless scan for a town
-	// session would stop finding it. Only a town-level name may claim that
-	// tab: for a rig name such as "Indigo--mayor" the bare pane label "mayor"
-	// would otherwise be attributed through the unrelated town pane of the
-	// town's own mayor.
-	if b.townTab != "" && name.IsTown() {
-		lbl.tabs = appendLabel(lbl.tabs, b.townTab)
-	}
-	// A window started by a build before GCREX-72 still carries the old
-	// label; find it rather than start a second tab. When the city pin equals
-	// the rig name, that label is also the town tab's bare name, so a bare
-	// pane label there cannot say which session owns the pane: the town pane
-	// "mayor" sits in "Indigo" exactly where a legacy rig pane for
-	// "Indigo--mayor" would. Only a town-level name may claim a bare label in
-	// that tab (above); a rig name still finds a suffix-labelled pane through
-	// the recordless identity scan even without this rung.
-	if legacy := legacyTabLabelFor(name, nil); b.townTab == "" || name.IsTown() || legacy != b.townTab {
-		lbl.tabs = appendLabel(lbl.tabs, legacy)
-	}
-	// The bracketed tags are newer still: a window from before them carries
-	// "Rig: <rig>".
-	if tab := legacyRigTabFor(name, nil); tab != "" {
-		lbl.tabs = appendLabel(lbl.tabs, tab)
-	}
+	// different binding. A recordless scan relies on the canonical derived
+	// tab, and a bare pane label only names a session inside that tab.
 	return lbl
 }
 
@@ -651,23 +588,13 @@ func (b *Binder) findInView(name SessionName, lbl resolvedLabels, pol scanPolicy
 	pane := lbl.pane
 	// IsRunning and Stop resolve without a start env, so the fallback scan
 	// must recognise the session identity alone: a pane labelled
-	// "<agent> (<GC_SESSION_NAME>)" still belongs to name even though the agent
-	// prefix is unknown here. A bare label matching the session name is not
-	// enough in these tabs: a legacy pane of another session can carry exactly
-	// that label ("rig--rig--worker" is labelled "rig--worker" and sits in
-	// "Rig: rig"), so a bare label is only accepted as the expected pane label
+	// "[agent] (<GC_SESSION_NAME>)" still belongs to name even though the agent
+	// prefix is unknown here. A bare label is not enough in these tabs: it
+	// names nobody, so a bare label is only accepted as the expected pane label
 	// from the hint or record above.
 	identity := lbl.identity(name)
 	paneMatches := func(label string) bool {
-		if label == pane || identityMatch(identity, label) {
-			return true
-		}
-		for _, legacyPane := range lbl.legacyPanes {
-			if label == legacyPane {
-				return true
-			}
-		}
-		return false
+		return label == pane || identityMatch(identity, label)
 	}
 	accept := func(tab string, w rex.Window, blk rex.Block) (Binding, bool) {
 		bd := Binding{
@@ -726,13 +653,11 @@ func (b *Binder) findInView(name SessionName, lbl resolvedLabels, pol scanPolicy
 		}
 	}
 	// A recordless resolve has no start env and so no tab to scope the search:
-	// a no-"--" session started with GC_RIG lives in a "Rig: <rig>" tab the
+	// a no-"--" session started with GC_RIG lives in a "[rig] <rig>" tab the
 	// name cannot derive. The session name is unique per city, so a suffix
-	// match in any tab is that session's pane. A bare label equal to the
-	// session name is NOT accepted here: another session's pane can carry the
-	// same bare label (a rigless "other--worker" is labelled "worker"), so a
-	// bare label only counts where a tab or record supplies attribution. The
-	// stored-record/hint path stays tab-scoped above.
+	// match in any tab is that session's pane. A bare label is NOT accepted
+	// here: it names nobody, so a bare label only counts where a tab or record
+	// supplies attribution. The stored-record/hint path stays tab-scoped above.
 	if lbl.recordless {
 		for _, w := range view.Windows {
 			for _, blk := range w.Blocks {

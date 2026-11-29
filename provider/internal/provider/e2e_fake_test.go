@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"testing"
 
+	"github.com/docbobo/rex-gascity/internal/provider"
 	"github.com/docbobo/rex-gascity/internal/rex/cli"
 	"github.com/docbobo/rex-gascity/internal/rex/fakerex"
 )
@@ -64,16 +65,17 @@ func TestE2EMode(t *testing.T) {
 	}
 }
 
-// e2eKillCity removes the scratch session labelled gc:<city> if a test left it
-// behind. It goes through client's own binary, so cleanup never needs a PATH
-// rex.
+// e2eKillCity removes the scratch session labelled [city] <city> if a test
+// left it behind. It goes through client's own binary, so cleanup never needs a
+// PATH rex.
 func e2eKillCity(ctx context.Context, client *cli.Client, city string) {
 	sessions, err := client.ListSessions(ctx)
 	if err != nil {
 		return
 	}
+	canonical := provider.SessionLabels([]string{city})[0]
 	for _, s := range sessions {
-		if s.Label == "gc:"+city {
+		if s.Label == canonical {
 			_ = client.DestroySession(ctx, s.ID)
 		}
 	}

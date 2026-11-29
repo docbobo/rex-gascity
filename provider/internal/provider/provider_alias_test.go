@@ -411,7 +411,7 @@ func TestIsRunningRecoversFromStaleBinding(t *testing.T) {
 // recorded by a first provider, as a restarted process would find it.
 func rebuiltWispFake() *faketest.Fake {
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:[city] acme", Label: "[city] acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	fake.View = rex.SessionView{Windows: []rex.Window{{
 		ID:     wispWindowID,
 		Label:  rigTab,

@@ -22,7 +22,7 @@ func refClampRexLabel(s string) string {
 func TestClampRexLabelMatchesReference(t *testing.T) {
 	cases := map[string]string{
 		"empty":             "",
-		"short":             "Rig: gc",
+		"short":             "[rig] gc",
 		"at limit":          strings.Repeat("a", maxRexLabel),
 		"one over":          strings.Repeat("a", maxRexLabel+1),
 		"long ascii":        strings.Repeat("a", 500),
@@ -49,11 +49,7 @@ func TestClampRexLabelMatchesReference(t *testing.T) {
 // label gives up the display tail, the agent and finally the suffix.
 
 func refPane(agent, suffix, id string) string {
-	prefix := agent
-	if agent != "" && !strings.Contains(agent, "] ") {
-		prefix = "[" + agent + "]"
-	}
-	label := prefix + " (" + suffix + ")"
+	label := "[" + agent + "] (" + suffix + ")"
 	if id != "" {
 		label += " #" + id
 	}
@@ -96,9 +92,6 @@ func refFitLong(agent, name, id string) (string, bool) {
 			return label, true
 		}
 		overhead := len("[] ()") + utf8.RuneCountInString(name)
-		if agent == "" || strings.Contains(agent, "] ") {
-			overhead = len(" ()") + utf8.RuneCountInString(name)
-		}
 		if tail != "" {
 			overhead += len(" #") + utf8.RuneCountInString(tail)
 		}

@@ -10,9 +10,6 @@ const nameSep = "--"
 // townTabFallback labels the town tab when the process has no city pin.
 const townTabFallback = "Gas City"
 
-// legacyTownTab is the tab label town-level sessions had before GCREX-72.
-const legacyTownTab = "__town"
-
 // maxRexLabel is Rex's limit for session/window/block labels.
 const maxRexLabel = 128
 
@@ -51,40 +48,9 @@ func (n SessionName) IsTown() bool {
 // reusing another city's session.
 func rexSessionLabel(city string) string { return taggedLabel(labelCity, city) }
 
-// legacySessionLabel is the session label providers before the bracketed-tag
-// grammar wrote: "gc:<city>". It stays an accepted label forever, so a session
-// created by an older provider is still found without recreation.
-func legacySessionLabel(city string) string { return "gc:" + city }
-
-// sameCityLabel reports whether two Rex session labels name the same city: the
-// canonical "[city] <city>" and the legacy "gc:<city>" are one city's session,
-// so a record written under one still settles a view that carries the other.
-func sameCityLabel(a, b string) bool {
-	if a == b {
-		return true
-	}
-	ca, oka := cityOfSessionLabel(a)
-	cb, okb := cityOfSessionLabel(b)
-	return oka && okb && ca == cb
-}
-
-// cityOfSessionLabel returns the city a session label names under either
-// grammar.
-func cityOfSessionLabel(label string) (string, bool) {
-	if rest, ok := strings.CutPrefix(label, labelTagOpen+labelCity+labelTagClose); ok {
-		return rest, true
-	}
-	if rest, ok := strings.CutPrefix(label, "gc:"); ok {
-		return rest, true
-	}
-	return "", false
-}
-
 // townTabName is the town tab's name: the pin itself, or townTabFallback when
 // there is no pin. The label is the pin, never "default" merely because
-// CityFromEnv fell back to it: town-ness is the pin being empty. The bare name
-// is also the pre-change town tab label, so resolution keeps it as a legacy
-// rung.
+// CityFromEnv fell back to it: town-ness is the pin being empty.
 func townTabName(pin string) string {
 	if pin == "" {
 		return townTabFallback

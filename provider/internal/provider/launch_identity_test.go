@@ -18,8 +18,6 @@ func TestLaunchIdentity(t *testing.T) {
 		wantTab   string
 		wantPane  string
 		wantAlias []SessionName
-		wantTabs  []string
-		wantLPane string
 		wantClaim string
 	}{
 		{
@@ -28,8 +26,6 @@ func TestLaunchIdentity(t *testing.T) {
 			env:       map[string]string{"GC_ALIAS": "mayor", "GC_AGENT": "mayor", "GC_SESSION_NAME": "mayor", "GC_SESSION_ID": "mc-123"},
 			wantTab:   "[city] my-city",
 			wantPane:  "[mayor] (mayor)",
-			wantTabs:  []string{"__town"},
-			wantLPane: "mayor",
 			wantClaim: "mc-123",
 		},
 		{
@@ -39,18 +35,14 @@ func TestLaunchIdentity(t *testing.T) {
 			wantTab:   "[rig] rex-gascity",
 			wantPane:  "[gc.worker] (gc__worker-mc-wisp-aaaa) #mc-456",
 			wantAlias: []SessionName{"gc__worker", "rex-gascity--gc__worker-mc-wisp-aaaa"},
-			wantTabs:  []string{"__town", "rex-gascity"},
-			wantLPane: "gc.worker (gc__worker-mc-wisp-aaaa)",
 			wantClaim: "mc-456",
 		},
 		{
-			name:      "rig name without GC_RIG",
-			sess:      "Indigo--dog-1",
-			env:       map[string]string{},
-			wantTab:   "[rig] Indigo",
-			wantPane:  "dog-1",
-			wantTabs:  []string{"Indigo"},
-			wantLPane: "dog-1",
+			name:     "rig name without GC_RIG",
+			sess:     "Indigo--dog-1",
+			env:      map[string]string{},
+			wantTab:  "[rig] Indigo",
+			wantPane: "dog-1",
 		},
 		{
 			name:      "short pool name",
@@ -59,8 +51,6 @@ func TestLaunchIdentity(t *testing.T) {
 			wantTab:   "[rig] rex-gascity",
 			wantPane:  "[gc.short] (#mc-wisp-cccc) #mc-ccc",
 			wantAlias: []SessionName{"rex-gascity--gc__short", "rex-gascity--gc__short-mc-wisp-cccc"},
-			wantTabs:  []string{"__town", "rex-gascity"},
-			wantLPane: "mc-wisp-cccc (gc__short-mc-wisp-cccc)",
 			wantClaim: "mc-ccc",
 		},
 		{
@@ -70,8 +60,6 @@ func TestLaunchIdentity(t *testing.T) {
 			wantTab:   "[rig] rig",
 			wantPane:  "[agent-2] (rig--agent)",
 			wantAlias: []SessionName{"agent-2"},
-			wantTabs:  []string{"rig"},
-			wantLPane: "agent-2 (rig--agent)",
 		},
 	}
 	for _, tt := range tests {
@@ -85,12 +73,6 @@ func TestLaunchIdentity(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got.Aliases(), tt.wantAlias) {
 				t.Errorf("Aliases() = %v, want %v", got.Aliases(), tt.wantAlias)
-			}
-			if !reflect.DeepEqual(got.LegacyTabLabels(), tt.wantTabs) {
-				t.Errorf("LegacyTabLabels() = %v, want %v", got.LegacyTabLabels(), tt.wantTabs)
-			}
-			if got.LegacyPaneLabel() != tt.wantLPane {
-				t.Errorf("LegacyPaneLabel() = %q, want %q", got.LegacyPaneLabel(), tt.wantLPane)
 			}
 			if got.ClaimSessionID() != tt.wantClaim {
 				t.Errorf("ClaimSessionID() = %q, want %q", got.ClaimSessionID(), tt.wantClaim)

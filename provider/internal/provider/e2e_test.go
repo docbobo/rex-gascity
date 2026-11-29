@@ -156,7 +156,7 @@ func TestE2EInputPath(t *testing.T) {
 	if err := p.Nudge(ctx, name, "sleep 300"); err != nil {
 		t.Fatalf("Nudge sleep: %v", err)
 	}
-	waitForForeground(ctx, t, client, "gc:"+city, "sleep")
+	waitForForeground(ctx, t, client, provider.SessionLabels([]string{city})[0], "sleep")
 
 	if err := p.Interrupt(ctx, name); err != nil {
 		t.Fatalf("Interrupt: %v", err)
@@ -285,7 +285,7 @@ func TestE2EIdentityActivityAttachment(t *testing.T) {
 	}
 
 	// AC #2/#7: a stale sidecar binding is cleared and re-resolved by label.
-	e2eP3WriteStale(t, stateDir, name, b1, "gc:"+city)
+	e2eP3WriteStale(t, stateDir, name, b1, provider.SessionLabels([]string{city})[0])
 	var out string
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
@@ -421,9 +421,8 @@ func e2eP3WriteStale(t *testing.T, stateDir, name string, real provider.Binding,
 
 // e2eExpectSessionGoneAfterStop checks the GCREX-31 teardown rule after the
 // last pane of a city is stopped: the provider removes the city session behind
-// its fail-closed empty check. Both the canonical "[city] <city>" label and
-// the legacy "gc:<city>" label name that one session, so either one still
-// listed means the session was not removed.
+// its fail-closed empty check. The canonical "[city] <city>" label names it,
+// so a still-listed session means the session was not removed.
 func e2eExpectSessionGoneAfterStop(ctx context.Context, t *testing.T, client *cli.Client, city string) {
 	t.Helper()
 	sessions, err := client.ListSessions(ctx)
@@ -432,7 +431,7 @@ func e2eExpectSessionGoneAfterStop(ctx context.Context, t *testing.T, client *cl
 	}
 	canonical := provider.SessionLabels([]string{city})[0]
 	for _, s := range sessions {
-		if s.Label == canonical || s.Label == "gc:"+city {
+		if s.Label == canonical {
 			t.Errorf("session %s (%s) still listed after Stop; Stop must remove it once empty", s.Label, s.ID)
 			return
 		}

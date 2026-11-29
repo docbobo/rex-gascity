@@ -18,11 +18,6 @@ const (
 	labelSuffixOpen = " ("
 	labelSuffixEnd  = ")"
 
-	// legacyRigTabPrefix is the rig tab prefix providers before the bracketed
-	// tags wrote: "Rig: <rig>". Nothing new is written with it; it is the
-	// compatibility rung a window started by an older build still carries.
-	legacyRigTabPrefix = "Rig: "
-
 	// paneSuffixEscape marks a suffix that begins with the pool marker but is a
 	// complete session name, not a pool identity: "(\#seat)" names the session
 	// "#seat", while "(#seat)" names the pool seat Sanitize(agent)+"-seat".
@@ -40,44 +35,35 @@ func paneTag(agent string) string { return labelTagOpen + agent + "]" }
 
 // tagReadable reports whether name can follow a tag without moving where the
 // tag ends. The tag ends at the first labelTagClose, so a name containing it
-// cannot be tagged and is rendered in the legacy untagged shape instead.
+// cannot be tagged: it has no pane identity label and the writer falls back to
+// the bare name.
 func tagReadable(name string) bool { return !strings.Contains(name, labelTagClose) }
 
 // paneParts is a parsed pane label:
 //
-//	pane   := prefix labelSuffixOpen suffix labelSuffixEnd [ labelTailSep id ]
-//	prefix := paneTag(agent) | agent
+//	pane := paneTag(agent) labelSuffixOpen suffix labelSuffixEnd [ labelTailSep id ]
 //
-// The untagged prefix is the legacy label's bare agent. suffix is the
-// parenthesised identity verbatim, so a legacy "#<bead id>" suffix keeps its
-// mark. id is the display-only tail and never an identity.
+// suffix is the parenthesised identity verbatim, so a marked "#<bead id>"
+// suffix keeps its mark. id is the display-only tail and never an identity.
+// The prefix is always a tag: an untagged "<agent> (<identity>)" label is a
+// pre-tag object that names nothing.
 type paneParts struct {
 	agent  string
 	suffix string
 	id     string
-	tagged bool
 }
 
-// newPaneParts is the only writer of paneParts. It derives the form from the
-// agent, so a tagged pane whose tag the reader would misplace cannot be
-// constructed: an unreadable or blank agent falls back to the legacy shape.
+// newPaneParts is the only writer of paneParts. Callers pass an agent that
+// tagReadable accepts; an agent the tag cannot carry has no parenthesised
+// form at all (see fitPoolPaneLabel/fitLongPaneLabel).
 func newPaneParts(agent, suffix, id string) paneParts {
-	return paneParts{
-		agent:  agent,
-		suffix: suffix,
-		id:     id,
-		tagged: agent != "" && tagReadable(agent),
-	}
+	return paneParts{agent: agent, suffix: suffix, id: id}
 }
 
 // String renders the label the parts describe.
 func (p paneParts) String() string {
 	var sb strings.Builder
-	if p.tagged {
-		sb.WriteString(paneTag(p.agent))
-	} else {
-		sb.WriteString(p.agent)
-	}
+	sb.WriteString(paneTag(p.agent))
 	sb.WriteString(labelSuffixOpen)
 	sb.WriteString(p.suffix)
 	sb.WriteString(labelSuffixEnd)
@@ -90,9 +76,10 @@ func (p paneParts) String() string {
 
 // splitPaneLabel parses a pane label. ok is false when the label was not
 // written by this provider: no tail is read unless it follows a parenthesised
-// non-empty suffix, neither suffix nor agent may be empty, and a tag must end
-// at the first labelTagClose with nothing after it. A label that does not
-// parse names no session; the caller never guesses.
+// non-empty suffix, neither suffix nor agent may be empty, the agent must be
+// tag-prefixed, and a tag must end at the first labelTagClose with nothing
+// after it. A label that does not parse names no session; the caller never
+// guesses, so a pre-tag untagged pane label names nobody.
 func splitPaneLabel(label string) (paneParts, bool) {
 	if label == "" {
 		return paneParts{}, false
@@ -121,22 +108,21 @@ func splitPaneLabel(label string) (paneParts, bool) {
 	if prefix == "" || suffix == "" {
 		return paneParts{}, false
 	}
+	// The tag's separator is the " (" the label uses, so the leftover
+	// prefix is "[agent]" and the tag ends at the agent's final "]".
+	if !strings.HasPrefix(prefix, labelTagOpen) {
+		return paneParts{}, false
+	}
+	if !strings.HasSuffix(prefix, "]") || len(prefix) < len(labelTagOpen)+1+1 {
+		return paneParts{}, false
+	}
 	var p paneParts
 	p.suffix, p.id = suffix, id
-	if strings.HasPrefix(prefix, labelTagOpen) {
-		// The tag's separator is the " (" the label uses, so the leftover
-		// prefix is "[agent]" and the tag ends at the agent's final "]".
-		if !strings.HasSuffix(prefix, "]") || len(prefix) < len(labelTagOpen)+1+1 {
-			return paneParts{}, false
-		}
-		p.agent, p.tagged = prefix[len(labelTagOpen):len(prefix)-1], true
-		// A first-close separator inside the agent means the tag was not
-		// written by this provider: the reader would end it earlier.
-		if p.agent == "" || strings.Contains(p.agent, labelTagClose) {
-			return paneParts{}, false
-		}
-	} else {
-		p.agent = prefix
+	p.agent = prefix[len(labelTagOpen) : len(prefix)-1]
+	// A first-close separator inside the agent means the tag was not
+	// written by this provider: the reader would end it earlier.
+	if p.agent == "" || strings.Contains(p.agent, labelTagClose) {
+		return paneParts{}, false
 	}
 	return p, true
 }

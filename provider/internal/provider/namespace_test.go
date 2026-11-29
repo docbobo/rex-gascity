@@ -32,7 +32,6 @@ func TestNewNamespaceCanonicalFirst(t *testing.T) {
 	}
 	wantLabels := []string{
 		rexSessionLabel("default"), rexSessionLabel("mycity"), rexSessionLabel("c"),
-		legacySessionLabel("default"), legacySessionLabel("mycity"), legacySessionLabel("c"),
 	}
 	if !slices.Equal(ns.Labels(), wantLabels) {
 		t.Errorf("Labels = %v, want %v", ns.Labels(), wantLabels)
@@ -173,5 +172,17 @@ func mustMkdir(t *testing.T, dir string) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestNamespaceLabelsDoNotFallBackToLegacySession pins that the dirs-only
+// namespace accepts only the canonical session label: with no labels from
+// NewNamespace, the provider derives "[city] <city>" and never the pre-tag
+// "gc:<city>" alias.
+func TestNamespaceLabelsDoNotFallBackToLegacySession(t *testing.T) {
+	p := New("mycity", nil, WithNamespace(NewNamespaceForDirs(t.TempDir())))
+	want := []string{rexSessionLabel("mycity")}
+	if got := p.binder.sessionLabels; !slices.Equal(got, want) {
+		t.Errorf("binder labels = %v, want %v", got, want)
 	}
 }

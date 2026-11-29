@@ -31,7 +31,7 @@ func TestStopReapsRecordedSurvivorsThroughAReplacementScan(t *testing.T) {
 	fake.VanishedBlocks = map[rex.BlockID]bool{"block:dog-1": true}
 	fake.View = rex.SessionView{Label: testLabel, Windows: []rex.Window{{
 		ID:     "window:Indigo",
-		Label:  "Rig: Indigo",
+		Label:  "[rig] Indigo",
 		Blocks: []rex.Block{{ID: "block:replacement", Label: "dog-1"}},
 	}}}
 
@@ -152,7 +152,7 @@ func TestStartRetiresThePaneWhoseRecordFailed(t *testing.T) {
 			name: "split",
 			view: rex.SessionView{Label: testLabel, Windows: []rex.Window{{
 				ID:     "window:Indigo",
-				Label:  "Rig: Indigo",
+				Label:  "[rig] Indigo",
 				Blocks: []rex.Block{{ID: "block:other", Label: "other"}},
 			}}},
 			block: "block:dog-1",

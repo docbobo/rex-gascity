@@ -275,18 +275,13 @@ func StateDirs(cities []string) ([]string, error) {
 	return dirs, nil
 }
 
-// SessionLabels returns the accepted Rex session labels for cities: every
-// canonical "[city] <city>" label first, then every legacy "gc:<city>" label,
-// deduplicated in order. The first label is canonical for a new session; the
-// legacy labels keep a session written by an older provider reachable, so an
-// upgrade never needs a city restart.
+// SessionLabels returns the accepted Rex session labels for cities: the
+// canonical "[city] <city>" label for each, deduplicated in order. The first
+// label is the one a new session carries.
 func SessionLabels(cities []string) []string {
-	labels := make([]string, 0, 2*len(cities))
+	labels := make([]string, 0, len(cities))
 	for _, city := range cities {
 		labels = append(labels, rexSessionLabel(city))
-	}
-	for _, city := range cities {
-		labels = append(labels, legacySessionLabel(city))
 	}
 	return normalizeSessionLabels(labels)
 }

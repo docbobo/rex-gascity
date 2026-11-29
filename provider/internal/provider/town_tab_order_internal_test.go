@@ -62,7 +62,7 @@ func mustStart(t *testing.T, p *Provider, name string, cfg Config) {
 func TestStartPlacesNewTownTabFirst(t *testing.T) {
 	clearCityPin(t)
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:[city] acme", Label: "[city] acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	fake.View.Label = "[city] acme"
 	fake.View.Windows = []rex.Window{{
 		ID:     "window:[rig] rig-a",
@@ -80,7 +80,7 @@ func TestStartPlacesNewTownTabFirst(t *testing.T) {
 		t.Errorf("tab order = %q, want %q", got, want)
 	}
 	want := []faketest.MoveWindowCall{{
-		SessionID: "session:[city] acme",
+		SessionID: "session:acme",
 		WindowID:  rex.WindowID("window:" + townWinLabel()),
 		Before:    "window:[rig] rig-a",
 	}}
@@ -140,7 +140,7 @@ func TestStartTownTabAlreadyFirstMakesNoMoveCall(t *testing.T) {
 // TestStartLongPinTownTabMovesFirst is #47 AC-4: a town pin longer than
 // maxRexLabel runes makes a clamped town tab label. The gate classifies the
 // start, not the label, so the clamped tab still moves first. The canonical
-// session label stays short ("gc:acme"), so only the window label is clamped.
+// session label stays short ("[city] acme"), so only the window label is clamped.
 func TestStartLongPinTownTabMovesFirst(t *testing.T) {
 	clearCityPin(t)
 	t.Setenv("GC_REX_CITY", strings.Repeat("T", 200))
@@ -342,13 +342,13 @@ func TestStartTownTabViewFailureOnlyWarns(t *testing.T) {
 func TestStartTownTabInLegacySessionIsNotMoved(t *testing.T) {
 	clearCityPin(t)
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:gc:old", Label: "gc:old"}}
+	fake.Sessions = []rex.Session{{ID: "session:gc:old", Label: "[city] old"}}
 	fake.View.Windows = []rex.Window{{
 		ID:     "window:[rig] rig-a",
 		Label:  "[rig] rig-a",
 		Blocks: []rex.Block{{ID: "block:polecat", Label: "polecat"}},
 	}}
-	p := New("acme", fake, WithNamespace(Namespace{labels: []string{"gc:acme", "gc:old"}}))
+	p := New("acme", fake, WithNamespace(Namespace{labels: []string{"[city] acme", "[city] old"}}))
 
 	mustStart(t, p, "mayor", townStartCfg())
 

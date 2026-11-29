@@ -51,7 +51,7 @@ func benchBinding(i int) Binding {
 		SessionLabel: "gc:city",
 		WindowID:     rex.WindowID(fmt.Sprintf("window:%d", i)),
 		BlockID:      rex.BlockID(fmt.Sprintf("block:%d", i)),
-		TabLabel:     "Rig: rig",
+		TabLabel:     "[rig] rig",
 		PaneLabel:    fmt.Sprintf("agent%d (rig--agent%d)", i, i),
 		Aliases:      []SessionName{SessionName(fmt.Sprintf("rig/agent%d", i))},
 		LaunchMode:   "fresh",

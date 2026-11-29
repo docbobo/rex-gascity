@@ -109,13 +109,6 @@ func BenchmarkPaneLabelFor(b *testing.B) {
 			}
 		})
 	}
-	b.Run("legacy", func(b *testing.B) {
-		env := map[string]string{"GC_RIG": "rig", "GC_AGENT": "worker", "GC_SESSION_NAME": "rig--worker"}
-		b.ReportAllocs()
-		for i := 0; i < b.N; i++ {
-			benchStringSink = legacyPaneLabelFor("rig--worker", env)
-		}
-	})
 }
 
 func BenchmarkIdentityMatch(b *testing.B) {

@@ -25,8 +25,8 @@ parity docs were retired.
 ## Invariants
 
 - `provider/internal/provider/namespace.go` is the one place that states the
-  canonical-first dir/label rule for city state and Rex session labels. New
-  namespace behavior starts there.
+  namespace order for city state and Rex session labels: the canonical label
+  first, then the sibling city namespaces. New namespace behavior starts there.
 - `provider/internal/provider/overlay.go` stages pack overlays (`runtimeMirrorDir =
   ".gc"`, `perProviderDir = "per-provider"`). Overlay files are managed
   exceptions — see the root "Overlay changes need approval" rule. Do not add or

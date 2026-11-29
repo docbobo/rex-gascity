@@ -28,7 +28,7 @@ func TestRecordOrDiscardRetiresPaneWhenRecordFails(t *testing.T) {
 	c := &retireClient{Fake: faketest.New(), failProcess: map[int]error{}}
 	c.View = rex.SessionView{Label: testLabel, Windows: []rex.Window{{
 		ID:     "window:Indigo",
-		Label:  "Rig: Indigo",
+		Label:  "[rig] Indigo",
 		Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}},
 	}}}
 	store := &failOnceRecordStore{MemoryStore: NewMemoryStore()}

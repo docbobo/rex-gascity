@@ -12,7 +12,7 @@ import (
 )
 
 // TestStopRemovesEmptyCitySession pins GCREX-31: once its last pane goes, the
-// canonical gc:<city> session is removed from `rex session ls`. A server-wide
+// canonical [city] <city> session is removed from `rex session ls`. A server-wide
 // app client is listed on every session (docs/REX-CONTRACT.md §12), so it
 // cannot keep an empty session alive. Both the pane and the no-pane Stop path
 // remove it.
@@ -31,6 +31,7 @@ func TestStopRemovesEmptyCitySession(t *testing.T) {
 			fake := faketest.New()
 			p := provider.New("acme", fake)
 			teardownStart(t, p, teardownDog)
+			sid := fake.Sessions[0].ID
 			fake.Clients = []rex.ClientInfo{{ID: "client:1", Kind: tc.kind}}
 			if tc.noPane {
 				fake.View.Windows = nil
@@ -38,8 +39,8 @@ func TestStopRemovesEmptyCitySession(t *testing.T) {
 			if err := p.Stop(context.Background(), teardownDog); err != nil {
 				t.Fatalf("Stop: %v", err)
 			}
-			if !slices.Equal(fake.DestroyedSessions, []rex.SessionID{"session:[city] acme"}) {
-				t.Errorf("destroyed = %v, want the empty city session", fake.DestroyedSessions)
+			if !slices.Equal(fake.DestroyedSessions, []rex.SessionID{sid}) {
+				t.Errorf("destroyed = %v, want the empty city session %s", fake.DestroyedSessions, sid)
 			}
 			if len(fake.Sessions) != 0 {
 				t.Errorf("sessions = %v, want the empty city session gone", fake.Sessions)
@@ -54,13 +55,14 @@ func TestStopReportsDestroyFailure(t *testing.T) {
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 	teardownStart(t, p, teardownDog)
+	sid := fake.Sessions[0].ID
 	boom := errors.New("session.destroy: conflict")
 	fake.DestroySessionErr = boom
 
 	if err := p.Stop(context.Background(), teardownDog); !errors.Is(err, boom) {
 		t.Fatalf("Stop = %v, want the destroy error", err)
 	}
-	if len(fake.Sessions) != 1 || fake.Sessions[0].ID != "session:[city] acme" {
+	if len(fake.Sessions) != 1 || fake.Sessions[0].ID != sid {
 		t.Errorf("sessions = %v, want the city session kept", fake.Sessions)
 	}
 }

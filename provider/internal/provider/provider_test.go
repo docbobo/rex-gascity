@@ -86,7 +86,7 @@ func TestStartWithoutEnvLeavesLaunchCommand(t *testing.T) {
 
 func TestStartJoinsExistingRigTab(t *testing.T) {
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:[city] acme", Label: "[city] acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	fake.View = rex.SessionView{
 		Windows: []rex.Window{{
 			ID:     "window:Indigo",
@@ -124,7 +124,7 @@ func TestStartJoinsExistingRigTab(t *testing.T) {
 
 func TestStopClosesOnlyTheAgentPane(t *testing.T) {
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:[city] acme", Label: "[city] acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	fake.View = rex.SessionView{
 		Windows: []rex.Window{
 			{ID: "window:Indigo", Label: "[rig] Indigo", Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}},
@@ -144,7 +144,7 @@ func TestStopClosesOnlyTheAgentPane(t *testing.T) {
 
 func TestStopIsIdempotentForUnknownSession(t *testing.T) {
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:[city] acme", Label: "[city] acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	fake.View = rex.SessionView{
 		Windows: []rex.Window{
 			{ID: "window:Indigo", Label: "[rig] Indigo", Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}},
@@ -162,7 +162,7 @@ func TestStopIsIdempotentForUnknownSession(t *testing.T) {
 
 func TestIsRunningTrueWhileProgramRuns(t *testing.T) {
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:[city] acme", Label: "[city] acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	fake.View = rex.SessionView{
 		Windows: []rex.Window{
 			{ID: "window:Indigo", Label: "[rig] Indigo", Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}},
@@ -184,7 +184,7 @@ func TestIsRunningTrueWhileProgramRuns(t *testing.T) {
 
 func TestIsRunningFalseWhenProgramExited(t *testing.T) {
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:[city] acme", Label: "[city] acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	fake.View = rex.SessionView{
 		Windows: []rex.Window{
 			{ID: "window:Indigo", Label: "[rig] Indigo", Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}},
@@ -219,7 +219,7 @@ func TestIsRunningFalseWhenNoPane(t *testing.T) {
 
 func TestPeekReturnsAgentOutput(t *testing.T) {
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:[city] acme", Label: "[city] acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	fake.View = rex.SessionView{
 		Windows: []rex.Window{
 			{ID: "window:Indigo", Label: "[rig] Indigo", Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}},
@@ -246,8 +246,8 @@ func TestPeekReturnsAgentOutput(t *testing.T) {
 	if len(formats) != 1 {
 		t.Fatalf("block calls = %v, want one format", fake.BlockCalls)
 	}
-	if call := formats[0]; call.SessionID != "session:[city] acme" || call.BlockID != "block:dog-1" {
-		t.Errorf("block call = %+v, want session:[city] acme/block:dog-1/format", call)
+	if call := formats[0]; call.SessionID != "session:acme" || call.BlockID != "block:dog-1" {
+		t.Errorf("block call = %+v, want session:acme/block:dog-1/format", call)
 	}
 }
 

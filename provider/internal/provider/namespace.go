@@ -9,11 +9,12 @@ package provider
 //     all of them.
 //   - labels: the Rex session labels. The first is the label new sessions
 //     carry; lookups and binding revalidation accept every one, so a record
-//     written under an older namespace still resolves.
+//     written under a sibling city namespace still resolves.
 //
-// This is the one place that states the canonical-first rule. The zero value
+// This is the one place that states the namespace order: canonical first, then
+// the sibling city namespaces. The zero value
 // has no dirs (state stays in memory, no lock) and no labels (the provider
-// falls back to gc:<city>).
+// derives the canonical "[city] <city>" labels from the city names).
 type Namespace struct {
 	dirs   []string
 	labels []string
@@ -33,7 +34,7 @@ func NewNamespace(cities []string) (Namespace, error) {
 
 // NewNamespaceForDirs builds a Namespace from already-resolved state dirs. It
 // is for callers that resolved the dirs themselves (the dispatcher and tests);
-// labels stay empty, so the provider falls back to the city label. Use
+// labels stay empty, so the provider derives the canonical city labels. Use
 // NewNamespace when starting from city names so a resolution error is reported.
 func NewNamespaceForDirs(dirs ...string) Namespace {
 	return Namespace{dirs: append([]string(nil), dirs...)}

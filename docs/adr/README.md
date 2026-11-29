@@ -51,9 +51,10 @@ live in the `AGENTS.md` files.
 | [0019](0019-the-ui-ships-from-this-repo-through-one-installer-that-edits-only-init-lua.md) | The UI ships from this repo through one installer that edits only `init.lua` | Accepted |
 | [0020](0020-keep-fs-host-undeclared.md) | `fs.host` stays undeclared, `locality` stays `local` | Accepted |
 | [0021](0021-recover-a-dialog-withheld-seed-inside-start.md) | Recover a dialog-withheld seed inside `start` | Accepted |
-| [0022](0022-bracketed-kind-tags-on-rex-labels.md) | Bracketed kind tags on Rex labels | Accepted |
+| [0022](0022-bracketed-kind-tags-on-rex-labels.md) | Bracketed kind tags on Rex labels | Superseded by ADR-0028 |
 | [0023](0023-one-pane-reading-per-observe.md) | `Observe` takes the box state and agent root from one pane reading | Accepted |
 | [0024](0024-one-binding-table-interface-enforces-capabilities-at-build-time.md) | One binding table interface enforces capabilities at build time | Proposed |
 | [0025](0025-refuse-a-nudge-onto-an-attached-composer-draft.md) | Refuse a nudge onto an attached pane's live composer draft | Proposed |
 | [0026](0026-server-stop-only-behind-a-city-ownership-record.md) | `server-stop` only behind a city ownership record | Accepted |
 | [0027](0027-one-go-module-in-provider-driven-by-a-root-makefile.md) | One Go module in `provider/` driven by a root Makefile | Accepted |
+| [0028](0028-pre-tag-labels-are-not-read.md) | Pre-tag Rex labels are not read | Accepted |

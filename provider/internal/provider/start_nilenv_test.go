@@ -40,7 +40,7 @@ func TestStartWithoutEnvResolvesStaleRecordToLivePane(t *testing.T) {
 	stale := launched
 	stale.WindowID = "window:gone"
 	stale.BlockID = "block:gone"
-	stale.TabLabel = "Rig: Wrong"
+	stale.TabLabel = "[rig] Wrong"
 	store.Save(stale)
 
 	if err := p.Start(ctx, name, Config{Argv: []string{"claude"}}); err != nil {

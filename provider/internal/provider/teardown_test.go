@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -264,23 +265,23 @@ func TestStopClosesOnlyTheStoppedPane(t *testing.T) {
 	}
 }
 
-func TestStopNeverDestroysLegacyLabelledSession(t *testing.T) {
+func TestPreTagSessionIsNotAdopted(t *testing.T) {
 	fake := faketest.New()
 	fake.Sessions = []rex.Session{{ID: "session:gc:oldacme", Label: "gc:oldacme"}}
 	p := provider.New("acme", fake, namespacesOption(t, []string{"acme", "oldacme"}))
 	teardownStart(t, p, teardownDog)
-	if len(fake.CreatedSessions) != 0 {
-		t.Fatalf("Start created %v, want it to adopt the legacy session", fake.CreatedSessions)
+	if len(fake.CreatedSessions) != 1 || fake.CreatedSessions[0] != "[city] acme" {
+		t.Fatalf("Start created %v, want the canonical city session", fake.CreatedSessions)
 	}
 
 	if err := p.Stop(context.Background(), teardownDog); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if len(fake.DestroyedSessions) != 0 {
-		t.Errorf("destroyed = %v, want the legacy session kept", fake.DestroyedSessions)
+	if want := []rex.SessionID{"session:[city] acme"}; !slices.Equal(fake.DestroyedSessions, want) {
+		t.Errorf("destroyed = %v, want the emptied new city session %v", fake.DestroyedSessions, want)
 	}
 	if len(fake.Sessions) != 1 || fake.Sessions[0].ID != "session:gc:oldacme" || fake.Sessions[0].Label != "gc:oldacme" {
-		t.Errorf("sessions = %v, want the adopted session unchanged", fake.Sessions)
+		t.Errorf("sessions = %v, want the pre-tag session untouched", fake.Sessions)
 	}
 }
 

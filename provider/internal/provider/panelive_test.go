@@ -137,11 +137,11 @@ func TestPaneLifeAcrossOps(t *testing.T) {
 			t.Fatalf("meta.Set: %v", err)
 		}
 		p := provider.New("acme", fake, provider.WithMetaStore(meta), provider.WithProcessHost(&prochost.Fake{}))
-		fake.Sessions = []rex.Session{{ID: "session:acme", Label: "gc:acme"}}
+		fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		fake.View = rex.SessionView{
-			Label:          "gc:acme",
+			Label:          "[city] acme",
 			ActiveWindowID: "window:Indigo",
-			Windows: []rex.Window{{ID: "window:Indigo", Label: "Rig: Indigo",
+			Windows: []rex.Window{{ID: "window:Indigo", Label: "[rig] Indigo",
 				Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}}},
 		}
 		fake.Processes = map[rex.BlockID]rex.ProcessInfo{

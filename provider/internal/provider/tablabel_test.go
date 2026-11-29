@@ -43,7 +43,7 @@ func TestStartTownPaneUsesCityPinLabel(t *testing.T) {
 }
 
 // TestStartRigPaneUsesRigPrefix starts a rig-qualified name without GC_RIG: the
-// tab is "Rig: " plus the name split.
+// tab is "[rig] " plus the name split.
 func TestStartRigPaneUsesRigPrefix(t *testing.T) {
 	pinCity(t, "")
 	fake := faketest.New()
@@ -84,7 +84,7 @@ func TestResolveFreshRediscoversPaneUnderPinLabel(t *testing.T) {
 }
 
 // TestResolveFreshRediscoversPaneUnderRigLabel is the rig half of the same
-// check: the rediscovered pane is matched under "Rig: <rig>".
+// check: the rediscovered pane is matched under "[rig] <rig>".
 func TestResolveFreshRediscoversPaneUnderRigLabel(t *testing.T) {
 	pinCity(t, "my-city")
 	fake := faketest.New()
@@ -105,25 +105,5 @@ func TestResolveFreshRediscoversPaneUnderRigLabel(t *testing.T) {
 	}
 	if got.TabLabel != "[rig] Indigo" || got.BlockID != "block:dog-1" {
 		t.Errorf("rediscovered binding = %+v, want tab \"[rig] Indigo\" and block:dog-1", got)
-	}
-}
-
-// TestLegacyTabLabelFor pins the pre-GCREX-72 precedence: GC_RIG beats the
-// town fallback, so a short pool name is looked for in its rig tab.
-func TestLegacyTabLabelFor(t *testing.T) {
-	for _, tc := range []struct {
-		name SessionName
-		rig  string
-		want string
-	}{
-		{"dog-1", "Indigo", "Indigo"},
-		{"dog-1", "", legacyTownTab},
-		{"mayor", "", legacyTownTab},
-		{"Indigo--dog-1", "", "Indigo"},
-		{"Indigo--dog-1", "other-rig", "other-rig"},
-	} {
-		if got := legacyTabLabelFor(tc.name, map[string]string{"GC_RIG": tc.rig}); got != tc.want {
-			t.Errorf("legacyTabLabelFor(%q, GC_RIG=%q) = %q, want %q", tc.name, tc.rig, got, tc.want)
-		}
 	}
 }

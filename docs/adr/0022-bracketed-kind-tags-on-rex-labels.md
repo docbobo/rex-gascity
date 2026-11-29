@@ -1,6 +1,6 @@
 # 0022. Bracketed kind tags on Rex labels
 
-- Status: Accepted
+- Status: Superseded by ADR-0028 (the tag decision stands; its pre-tag read clause does not)
 - Date: 2026-11-28
 
 ## Context
@@ -40,7 +40,8 @@ display-only and is dropped first when a label must be clamped. A pane with no
 agent identity keeps today's bare label (`mayor`).
 The pre-tag labels (`gc:<city>`, `Rig: <rig>`, the bare pin, the untagged pane
 form) stay accepted on read, so a session or window created by an older build
-is found rather than duplicated.
+is found rather than duplicated. ADR-0028 subsequently removed that acceptance:
+the tags below are the only labels the provider reads.
 
 ## Consequences
 

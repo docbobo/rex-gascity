@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	testLabel = "gc:acme"
+	testLabel = "[city] acme"
 	testTown  = "Acme"
 )
 
@@ -27,14 +27,14 @@ func newTestBinder(t *testing.T, windows ...rex.Window) (*Binder, *MemoryStore, 
 }
 
 func indigoWindow() rex.Window {
-	return rex.Window{ID: "window:Indigo", Label: "Rig: Indigo",
+	return rex.Window{ID: "window:Indigo", Label: "[rig] Indigo",
 		Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}}
 }
 
 func indigoBinding() Binding {
 	return Binding{Name: "Indigo--dog-1", SessionID: "session:acme", SessionLabel: testLabel,
 		WindowID: "window:Indigo", BlockID: "block:dog-1",
-		TabLabel: "Rig: Indigo", PaneLabel: "dog-1"}
+		TabLabel: "[rig] Indigo", PaneLabel: "dog-1"}
 }
 
 func TestResolveCacheHit(t *testing.T) {
@@ -72,13 +72,13 @@ func TestResolveScanFallback(t *testing.T) {
 // still finds a pane whose labels came from the start env: the short pool name
 // alone cannot derive the rig tab.
 func TestResolveFreshStartEnvFindsEnvDerivedPane(t *testing.T) {
-	b, _, _ := newTestBinder(t, rex.Window{ID: "window:Indigo", Label: "Rig: Indigo",
+	b, _, _ := newTestBinder(t, rex.Window{ID: "window:Indigo", Label: "[rig] Indigo",
 		Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}})
 
 	got, ok, err := b.Resolve(context.Background(), ResolveRequest{
 		Name: "dog-1", StartEnv: map[string]string{"GC_RIG": "Indigo"}, Mode: ResolveFresh,
 	})
-	if err != nil || !ok || got.BlockID != "block:dog-1" || got.TabLabel != "Rig: Indigo" {
+	if err != nil || !ok || got.BlockID != "block:dog-1" || got.TabLabel != "[rig] Indigo" {
 		t.Fatalf("Resolve = %+v, %v, %v", got, ok, err)
 	}
 }
@@ -117,7 +117,7 @@ func TestResolveNotFound(t *testing.T) {
 }
 
 func TestResolveStaleBinding(t *testing.T) {
-	b, store, _ := newTestBinder(t, rex.Window{ID: "window:Indigo", Label: "Rig: Indigo",
+	b, store, _ := newTestBinder(t, rex.Window{ID: "window:Indigo", Label: "[rig] Indigo",
 		Blocks: []rex.Block{{ID: "block:dog-1b", Label: "dog-1"}}})
 	store.Save(indigoBinding())
 
@@ -230,7 +230,7 @@ func TestResolveForeignSessionLabelIgnored(t *testing.T) {
 	b, store, fake := newTestBinder(t, indigoWindow())
 	foreign := indigoBinding()
 	foreign.SessionID = "session:other"
-	foreign.SessionLabel = "gc:other"
+	foreign.SessionLabel = "[city] other"
 	store.Save(foreign)
 
 	got, ok, err := b.Resolve(context.Background(), ResolveRequest{Name: "Indigo--dog-1", Mode: ResolveFresh})
@@ -248,7 +248,7 @@ func TestResolveForeignSessionLabelIgnored(t *testing.T) {
 // TestResolveLegacyBindingUsesNameLabels resolves a record written before
 // TabLabel/PaneLabel existed: the labels fall back to the name split.
 func TestResolveLegacyBindingUsesNameLabels(t *testing.T) {
-	b, store, _ := newTestBinder(t, rex.Window{ID: "window:Indigo", Label: "Rig: Indigo",
+	b, store, _ := newTestBinder(t, rex.Window{ID: "window:Indigo", Label: "[rig] Indigo",
 		Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}})
 	legacy := indigoBinding()
 	legacy.TabLabel, legacy.PaneLabel = "", ""
@@ -260,17 +260,17 @@ func TestResolveLegacyBindingUsesNameLabels(t *testing.T) {
 	}
 }
 
-// TestResolveLegacyWindowLabel resolves a record written before TabLabel
-// existed against a window that still carries the pre-GCREX-72 bare rig label,
-// and a town record against a window labelled __town. Neither may lose a live
-// pane, which would make Start open a duplicate tab.
-func TestResolveLegacyWindowLabel(t *testing.T) {
+// TestResolveDoesNotSettlePreTagWindow pins the record path: a record that
+// stores no tab label does not settle against a window carrying a pre-tag
+// label (the bare rig, "Rig: <rig>", "__town"). That window is a different
+// object after ADR-0022.
+func TestResolveDoesNotSettlePreTagWindow(t *testing.T) {
 	for _, tc := range []struct {
-		name, windowLabel, blockLabel, paneLabel string
+		name, windowLabel, blockLabel string
 	}{
-		{"Indigo--dog-1", "Rig: Indigo", "dog-1", "dog-1"},
-		{"Indigo--dog-1", "Indigo", "dog-1", "dog-1"},
-		{"mayor", legacyTownTab, "mayor", "mayor"},
+		{"Indigo--dog-1", "Indigo", "dog-1"},
+		{"Indigo--dog-1", "Rig: Indigo", "dog-1"},
+		{"mayor", "__town", "mayor"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, store, _ := newTestBinder(t, rex.Window{ID: "window:old", Label: tc.windowLabel,
@@ -280,35 +280,24 @@ func TestResolveLegacyWindowLabel(t *testing.T) {
 			store.Save(legacy)
 
 			got, ok, err := b.Resolve(context.Background(), ResolveRequest{Name: legacy.Name, Mode: ResolveFresh})
-			if err != nil || !ok || got.BlockID != "block:old" {
-				t.Fatalf("Resolve = %+v, %v, %v", got, ok, err)
-			}
-			if got.TabLabel != "" {
-				t.Errorf("TabLabel = %q, want the record left as a legacy record", got.TabLabel)
+			if err != nil || ok {
+				t.Fatalf("Resolve = %+v, %v, %v; want not found", got, ok, err)
 			}
 		})
 	}
 }
 
-// TestScanFindsLegacyWindowLabel covers the lost-record path Start takes: no
-// stored binding, a live pane under the pre-GCREX-72 label.
-func TestScanFindsLegacyWindowLabel(t *testing.T) {
+// TestScanDoesNotAdoptPreTagWindow covers the lost-record path: with no stored
+// binding, a live pane under a pre-tag label is not adopted.
+func TestScanDoesNotAdoptPreTagWindow(t *testing.T) {
 	for _, tc := range []struct {
-		name, windowLabel, blockLabel string
-		// rig is the start env's GC_RIG. The env derives the same labels
-		// Start used to supply by hand, so the pre-GCREX-72 window label
-		// must still be found from legacyTabLabelFor(name, env).
-		rig string
+		name, windowLabel, blockLabel, rig string
 	}{
 		{"Indigo--dog-1", "Indigo", "dog-1", ""},
-		{"mayor", legacyTownTab, "mayor", ""},
+		{"mayor", "__town", "mayor", ""},
 		{"Indigo--dog-1", "Indigo", "dog-1", "Indigo"},
-		// A start env with a rig that differs from the name must still try
-		// the name-derived legacy tab: the pre-GCREX-72 window carries it.
-		{"Indigo--dog-1", "Indigo", "dog-1", "other-rig"},
 		{"mayor", "my-city", "mayor", "my-city"},
 		{"dog-1", "Indigo", "dog-1", "Indigo"},
-		{"Indigo--dog-1", "other-rig", "dog-1", "other-rig"},
 	} {
 		t.Run(tc.name+"/rig="+tc.rig, func(t *testing.T) {
 			b, _, _ := newTestBinder(t, rex.Window{ID: "window:old", Label: tc.windowLabel,
@@ -317,8 +306,8 @@ func TestScanFindsLegacyWindowLabel(t *testing.T) {
 			got, ok, err := b.Resolve(context.Background(), ResolveRequest{
 				Name: SessionName(tc.name), StartEnv: map[string]string{"GC_RIG": tc.rig}, Mode: ResolveFresh,
 			})
-			if err != nil || !ok || got.BlockID != "block:old" || got.TabLabel != tc.windowLabel {
-				t.Fatalf("Resolve = %+v, %v, %v", got, ok, err)
+			if err != nil || ok {
+				t.Fatalf("Resolve = %+v, %v, %v; want not found", got, ok, err)
 			}
 		})
 	}
@@ -362,7 +351,7 @@ func TestForgetAliasClearsPrimary(t *testing.T) {
 
 func TestResolveTownAgent(t *testing.T) {
 	b, _, _ := newTestBinder(t, rex.Window{ID: "window:__town", Label: testTown,
-		Blocks: []rex.Block{{ID: "block:mayor", Label: "mayor"}}})
+		Blocks: []rex.Block{{ID: "block:mayor", Label: "[mayor] (mayor)"}}})
 
 	got, ok, err := b.Resolve(context.Background(), ResolveRequest{Name: "mayor", Mode: ResolveFresh})
 	if err != nil || !ok || got.WindowID != "window:__town" || got.BlockID != "block:mayor" {
@@ -503,7 +492,7 @@ func TestBinderLiveAliasRevalidates(t *testing.T) {
 // TestBinderLiveRescansStaleAddress checks a stale block id is rediscovered by
 // label, the record refreshed, and the new pane judged alive.
 func TestBinderLiveRescansStaleAddress(t *testing.T) {
-	b, store, _ := newTestBinder(t, rex.Window{ID: "window:Indigo", Label: "Rig: Indigo",
+	b, store, _ := newTestBinder(t, rex.Window{ID: "window:Indigo", Label: "[rig] Indigo",
 		Blocks: []rex.Block{{ID: "block:dog-1b", Label: "dog-1"}}})
 	store.Save(indigoBinding())
 

@@ -1,6 +1,9 @@
 package provider
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTaggedLabel(t *testing.T) {
 	tests := []struct {
@@ -44,14 +47,13 @@ func TestSplitPaneLabel(t *testing.T) {
 				agent:  "gc.implementation-worker",
 				suffix: "mc-wisp-fvwrce",
 				id:     "gcg-session-982da4d7e3004e6ca3c8a95f2c7956c4",
-				tagged: true,
 			},
 			wantOK: true,
 		},
 		{
 			name:   "new pool form without tail",
 			label:  "[gc.implementation-worker] (mc-wisp-fvwrce)",
-			want:   paneParts{agent: "gc.implementation-worker", suffix: "mc-wisp-fvwrce", tagged: true},
+			want:   paneParts{agent: "gc.implementation-worker", suffix: "mc-wisp-fvwrce"},
 			wantOK: true,
 		},
 		{
@@ -61,27 +63,24 @@ func TestSplitPaneLabel(t *testing.T) {
 				agent:  "gc.implementation-worker",
 				suffix: "gc__implementation-worker-mc-wisp-fvwrce",
 				id:     "gcg-session-1",
-				tagged: true,
 			},
 			wantOK: true,
 		},
 		{
 			name:   "town form has no tail",
 			label:  "[mayor] (mayor)",
-			want:   paneParts{agent: "mayor", suffix: "mayor", tagged: true},
+			want:   paneParts{agent: "mayor", suffix: "mayor"},
 			wantOK: true,
 		},
 		{
-			name:   "legacy long form",
+			name:   "pre-tag long form",
 			label:  "gc.implementation-worker (gc__implementation-worker-mc-wisp-fvwrce)",
-			want:   paneParts{agent: "gc.implementation-worker", suffix: "gc__implementation-worker-mc-wisp-fvwrce"},
-			wantOK: true,
+			wantOK: false,
 		},
 		{
-			name:   "legacy pool form keeps the mark in the suffix",
+			name:   "pre-tag pool form",
 			label:  "gc.implementation-worker (#mc-wisp-kvqib)",
-			want:   paneParts{agent: "gc.implementation-worker", suffix: "#mc-wisp-kvqib"},
-			wantOK: true,
+			wantOK: false,
 		},
 		{
 			name:   "empty label",
@@ -177,13 +176,13 @@ func TestPanePartsNamesSession(t *testing.T) {
 	}{
 		{
 			name:  "new pool form names the pooled session",
-			parts: paneParts{agent: "gc.implementation-worker", suffix: "#mc-wisp-fvwrce", id: "gcg-session-1", tagged: true},
+			parts: paneParts{agent: "gc.implementation-worker", suffix: "#mc-wisp-fvwrce", id: "gcg-session-1"},
 			sess:  "gc__implementation-worker-mc-wisp-fvwrce",
 			want:  true,
 		},
 		{
 			name:  "new pool form without tail still names it",
-			parts: paneParts{agent: "gc.implementation-worker", suffix: "#mc-wisp-fvwrce", tagged: true},
+			parts: paneParts{agent: "gc.implementation-worker", suffix: "#mc-wisp-fvwrce"},
 			sess:  "gc__implementation-worker-mc-wisp-fvwrce",
 			want:  true,
 		},
@@ -191,67 +190,55 @@ func TestPanePartsNamesSession(t *testing.T) {
 			// An unmarked suffix is a complete session name only. Reading it as
 			// a pool identity would let one label name two sessions.
 			name:  "tagged unmarked pool-looking suffix names nobody",
-			parts: paneParts{agent: "gc.implementation-worker", suffix: "mc-wisp-fvwrce", tagged: true},
+			parts: paneParts{agent: "gc.implementation-worker", suffix: "mc-wisp-fvwrce"},
 			sess:  "gc__implementation-worker-mc-wisp-fvwrce",
 			want:  false,
 		},
 		{
 			name:  "an unmarked suffix names the session literally named the suffix",
-			parts: paneParts{agent: "worker", suffix: "seat", tagged: true},
+			parts: paneParts{agent: "worker", suffix: "seat"},
 			sess:  "seat",
 			want:  true,
 		},
 		{
 			name:  "an unmarked suffix never names the pool seat it could spell",
-			parts: paneParts{agent: "worker", suffix: "seat", tagged: true},
+			parts: paneParts{agent: "worker", suffix: "seat"},
 			sess:  "worker-seat",
 			want:  false,
 		},
 		{
 			name:  "new long form names the session by its suffix",
-			parts: paneParts{agent: "gc.implementation-worker", suffix: "gc__implementation-worker-mc-wisp-fvwrce", id: "gcg-session-1", tagged: true},
+			parts: paneParts{agent: "gc.implementation-worker", suffix: "gc__implementation-worker-mc-wisp-fvwrce", id: "gcg-session-1"},
 			sess:  "gc__implementation-worker-mc-wisp-fvwrce",
 			want:  true,
 		},
 		{
-			name:  "legacy long form still names it",
-			parts: paneParts{agent: "gc.implementation-worker", suffix: "gc__implementation-worker-mc-wisp-fvwrce"},
-			sess:  "gc__implementation-worker-mc-wisp-fvwrce",
-			want:  true,
-		},
-		{
-			name:  "legacy pool form still names it",
+			name:  "a marked suffix names the pooled session",
 			parts: paneParts{agent: "gc.implementation-worker", suffix: "#mc-wisp-kvqib"},
 			sess:  "gc__implementation-worker-mc-wisp-kvqib",
 			want:  true,
 		},
 		{
 			name:  "town form names the town session",
-			parts: paneParts{agent: "mayor", suffix: "mayor", tagged: true},
+			parts: paneParts{agent: "mayor", suffix: "mayor"},
 			sess:  "mayor",
 			want:  true,
 		},
 		{
 			name:  "the tail id is never the identity",
-			parts: paneParts{agent: "mayor", suffix: "mayor", id: "gcg-session-1", tagged: true},
+			parts: paneParts{agent: "mayor", suffix: "mayor", id: "gcg-session-1"},
 			sess:  "gcg-session-1",
 			want:  false,
 		},
 		{
 			name:  "a shortened tag names nobody",
-			parts: paneParts{agent: "gc.implem…", suffix: "#mc-wisp-fvwrce", tagged: true},
-			sess:  "gc__implementation-worker-mc-wisp-fvwrce",
-			want:  false,
-		},
-		{
-			name:  "a shortened legacy agent names nobody",
 			parts: paneParts{agent: "gc.implem…", suffix: "#mc-wisp-fvwrce"},
 			sess:  "gc__implementation-worker-mc-wisp-fvwrce",
 			want:  false,
 		},
 		{
 			name:  "another session's suffix names nothing",
-			parts: paneParts{agent: "gc.implementation-worker", suffix: "mc-wisp-other", tagged: true},
+			parts: paneParts{agent: "gc.implementation-worker", suffix: "mc-wisp-other"},
 			sess:  "gc__implementation-worker-mc-wisp-fvwrce",
 			want:  false,
 		},
@@ -265,19 +252,19 @@ func TestPanePartsNamesSession(t *testing.T) {
 	}
 }
 
-// TestNewPanePartsTagReadability pins that a name the tag cannot carry is
-// rendered in the legacy shape rather than as an unreadable tag.
-func TestNewPanePartsTagReadability(t *testing.T) {
-	readable := newPaneParts("mayor", "mayor", "")
-	if !readable.tagged || readable.String() != "[mayor] (mayor)" {
-		t.Errorf("readable parts = %+v (%q)", readable, readable.String())
+// TestNewPanePartsRendersTag pins the one writer: the parenthesised form is
+// always tagged, and an agent the tag cannot carry gets no parenthesised form
+// at all — never the pre-tag untagged spelling.
+func TestNewPanePartsRendersTag(t *testing.T) {
+	if got := newPaneParts("mayor", "mayor", "").String(); got != "[mayor] (mayor)" {
+		t.Errorf("rendered parts = %q, want %q", got, "[mayor] (mayor)")
 	}
-	unreadable := newPaneParts("mayor] x", "mayor-x", "id")
-	if unreadable.tagged || unreadable.String() != "mayor] x (mayor-x) #id" {
-		t.Errorf("unreadable parts = %+v (%q)", unreadable, unreadable.String())
+	if _, ok := fitLongPaneLabel("mayor] x", "mayor-x", "id"); ok {
+		t.Error("fitLongPaneLabel rendered a parenthesised label for an unreadable agent")
 	}
-	blank := newPaneParts("", "mayor", "")
-	if blank.tagged {
-		t.Error("blank agent rendered a tag")
+	if got := paneLabelForAgent("Indigo--mayor", map[string]string{
+		"GC_RIG": "Indigo", "GC_ALIAS": "mayor] x", "GC_SESSION_NAME": "Indigo--mayor",
+	}, "mayor] x"); strings.Contains(got, " (") {
+		t.Errorf("unreadable agent label = %q, want a bare label", got)
 	}
 }

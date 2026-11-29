@@ -257,13 +257,14 @@ func TestStartupNudgeDeliveredAfterLaunch(t *testing.T) {
 	for _, c := range fake.BlockCalls {
 		calls = append(calls, c.Op)
 	}
+	sid := fake.Sessions[0].ID
 	hasWrite := false
 	hasSubmit := false
 	for _, c := range fake.BlockCalls {
-		if c.Op == "write" && c.BlockID == "block:dog-1" && c.SessionID == "session:[city] acme" {
+		if c.Op == "write" && c.BlockID == "block:dog-1" && c.SessionID == sid {
 			hasWrite = true
 		}
-		if c.Op == "send-key" && c.BlockID == "block:dog-1" && c.SessionID == "session:[city] acme" {
+		if c.Op == "send-key" && c.BlockID == "block:dog-1" && c.SessionID == sid {
 			hasSubmit = true
 		}
 	}

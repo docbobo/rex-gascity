@@ -288,7 +288,7 @@ label carries a bracketed kind tag; the name after it is the identity.
 
 | Gas City | Rex | Label / Rule |
 |---|---|---|
-| City | Session | `[city] <city>` (one Rex session per city namespace); the pre-tag `gc:<city>` is still accepted |
+| City | Session | `[city] <city>` (one Rex session per city namespace) |
 | Rig | Tab (window) | `[rig] <GC_RIG>` whenever `GC_RIG` is non-empty; otherwise `[rig] <rig>` for `<rig>--<agent>`, or `[city] <pin>` for town-level names with no `--` (`[city] Gas City` when no pin is set). The pane label never decides the tab |
 | Agent | Pane (block) | `[<agent>] (<session>)`; the agent is the agent part of `GC_TEMPLATE` (else `GC_ALIAS`, then `GC_AGENT`, then the `BEADS_ACTOR` segment after the first `/`). An unaliased pool seat whose session name verifies as `<agent>-<bead id>` gets `[<agent>] (#<bead id>) #<session id>`; every other session keeps the long `(<GC_SESSION_NAME>)` form, and a town-level start keeps `[<agent>] (<name>)`. A start with no resolvable agent keeps the bare session name |
 
@@ -342,7 +342,7 @@ label carries a bracketed kind tag; the name after it is the identity.
   the fallback candidate is the template's agent part, so the check fails and
   the long form is emitted.
   Discovery applies the same rule (`identityMatch`): the marked short form
-  (tagged `[agent] (#<bead id>)` or the legacy untagged `agent (#<bead id>)`)
+  (tagged `[agent] (#<bead id>)`)
   names session `n` when its identity is exactly
   `Sanitize(agent)+"-"+bead id`; an unmarked suffix names only the session
   whose complete name equals the parentheses. The marker is what keeps a
@@ -362,7 +362,11 @@ label carries a bracketed kind tag; the name after it is the identity.
   (`[rig] Indigo`) from the name, so the pane must still answer to it.
 - The launch label, the discovery hint and the recorded label all come from the same pool-routing-projected env (`launch.Project`), the one the pane itself runs with. Deriving the launch label from the pre-projection env would disagree with the hint whenever routing rewrites `BEADS_ACTOR`, and a restart with the sidecar record lost would launch a duplicate pane.
 - With no sidecar record and no start env (`is-running`, `stop`), the fallback scan accepts a pane label whose parenthesised suffix names the session — the long `(<GC_SESSION_NAME>)` form (its suffix escaped with one `\` when the name starts with `#`), or the verified pool short form `Sanitize(agent)+"-"+bead id == name` (written `#<bead id>`) — as well as the exact name-derived label, so a live pane is found without any start env. A shortened short form names nobody: such a pane is left alone rather than risking another session's stop.
-- A pane started by a build before GCREX-72 still sits in a tab labelled `__town` or the bare rig name (`Indigo`). Resolution, discovery and `start` accept that label for a record with no stored tab label or a scan that finds no derived one, so an upgrade reuses the live pane instead of opening a second tab. A record that carries a stored tab label is scanned in that tab alone: the same pane label in another tab is a different binding, never an adoption. New tabs always use the labels above.
+- A pane or tab started by a build before GCREX-72 carried a pre-tag label
+  (`__town`, the bare rig name, `Rig: <rig>`, the untagged pane form). Those
+  labels are not read: a pre-tag pane is a different object from the current
+  session, so the provider does not adopt it, and `start` opens the canonical
+  tab instead of joining the old one. Restart the city after upgrading.
 - Starting more agents in the same rig splits panes into that rig's existing tab. Each new pane splits the largest-area pane along its longer axis (horizontal when width >= height, else vertical) at 50%, so panes stay balanced. If the layout has no usable geometry, it falls back to splitting the first block horizontally.
 - `stop` closes only the city-owned agent block (`rex block close`). Closing the last pane in a tab removes that tab automatically in Rex. Teardown never stops the shared Rex server and never destroys a session: the live probe hit the plan's approved skip branch because the Rex app is listed on every session of the shared server, so the empty canonical `[city] <city>` shell stays listed and the next `Start` reuses it (`docs/REX-CONTRACT.md` §12).
 
@@ -422,10 +426,9 @@ gc's adoption barrier and dead-session reconciler treat every name returned by
 `list-running` as a real session, so emitting an alias there would mint a
 phantom orphan session bead.
 
-Bindings written before this change (or without a start-config env) carry no
-stored aliases and keep resolving by the derived tab label (the town label for
-town-level names, `[rig] <rig>` or the legacy `Rig: <rig>` from the name split
-otherwise) and the pane label.
+Bindings written without a start-config env carry no stored aliases and keep
+resolving by the derived tab label (the town label for town-level names, or
+`[rig] <rig>` from the name split otherwise) and the pane label.
 
 ## Sidecar State and Environment Variables
 

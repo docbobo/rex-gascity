@@ -97,9 +97,6 @@ func TestRexSessionLabel(t *testing.T) {
 	if got := rexSessionLabel("paris"); got != "[city] paris" {
 		t.Errorf("rexSessionLabel = %q, want %q", got, "[city] paris")
 	}
-	if got := legacySessionLabel("paris"); got != "gc:paris" {
-		t.Errorf("legacySessionLabel = %q, want %q", got, "gc:paris")
-	}
 }
 
 // TestRexSessionLabelLongCitiesStayDistinct pins the identity guarantee for the
@@ -116,18 +113,17 @@ func TestRexSessionLabelLongCitiesStayDistinct(t *testing.T) {
 		t.Fatalf("labels lost the city tail: %q, %q", a, b)
 	}
 	labels := SessionLabels([]string{prefix + "-a", prefix + "-b"})
-	if len(labels) != 4 {
+	if len(labels) != 2 {
 		t.Fatalf("SessionLabels dropped a city: %v", labels)
 	}
 }
 
-// TestSessionLabelsKeepsLegacyNamespace pins the accepted set and its order:
-// the canonical "[city] X" label comes first so a new session is created under
-// it, and "gc:X" stays accepted so a session an older provider wrote is still
-// found. The set is deduplicated in order.
-func TestSessionLabelsKeepsLegacyNamespace(t *testing.T) {
+// TestSessionLabelsCanonicalOnly pins the accepted set and its order: each
+// city contributes its canonical "[city] X" label once. The set is
+// deduplicated in order.
+func TestSessionLabelsCanonicalOnly(t *testing.T) {
 	labels := SessionLabels([]string{"Shady_Sands", "Shady_Sands", "other"})
-	want := []string{"[city] Shady_Sands", "[city] other", "gc:Shady_Sands", "gc:other"}
+	want := []string{"[city] Shady_Sands", "[city] other"}
 	if len(labels) != len(want) {
 		t.Fatalf("SessionLabels = %v, want %v", labels, want)
 	}
@@ -138,5 +134,22 @@ func TestSessionLabelsKeepsLegacyNamespace(t *testing.T) {
 	}
 	if got := SessionLabels([]string{"a"})[0]; got != "[city] a" {
 		t.Errorf("canonical label = %q, want %q", got, "[city] a")
+	}
+}
+
+// TestSessionLabelsExcludeLegacySessionLabel pins one grammar for session
+// labels: SessionLabels accepts only the canonical "[city] <city>" label. A
+// pre-tag "gc:<city>" label names a different object after ADR-0022, so it is
+// not an alias and must not be accepted.
+func TestSessionLabelsExcludeLegacySessionLabel(t *testing.T) {
+	labels := SessionLabels([]string{"mycity"})
+	want := []string{"[city] mycity"}
+	if len(labels) != len(want) || labels[0] != want[0] {
+		t.Fatalf("SessionLabels = %v, want %v", labels, want)
+	}
+	for _, label := range labels {
+		if strings.HasPrefix(label, "gc:") {
+			t.Errorf("SessionLabels accepted the pre-tag label %q", label)
+		}
 	}
 }

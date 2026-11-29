@@ -323,11 +323,11 @@ func TestLegacyShortenedShortFormIsNotAnIdentity(t *testing.T) {
 	short := agent[:60] + paneLabelShortened
 	label := short + " (#" + bead + ")"
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	block := rex.BlockID("block:" + label)
 	fake.View = rex.SessionView{Windows: []rex.Window{{
 		ID:     "window:rig",
-		Label:  "Rig: rex-gascity",
+		Label:  "[rig] rex-gascity",
 		Blocks: []rex.Block{{ID: block, Label: label}},
 	}}}
 	fake.Processes = map[rex.BlockID]rex.ProcessInfo{
@@ -469,15 +469,15 @@ func TestRecordlessDiscoveryBySessionSuffix(t *testing.T) {
 	ctx := context.Background()
 	const (
 		name  = "rex-gascity--worker"
-		label = "worker (rex-gascity--worker)"
+		label = "[worker] (rex-gascity--worker)"
 		block = rex.BlockID("block:" + label)
 	)
 	newFake := func() *faketest.Fake {
 		f := faketest.New()
-		f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:rig",
-			Label:  "Rig: rex-gascity",
+			Label:  "[rig] rex-gascity",
 			Blocks: []rex.Block{{ID: block, Label: label}},
 		}}}
 		return f
@@ -502,22 +502,22 @@ func TestRecordlessDiscoveryBySessionSuffix(t *testing.T) {
 }
 
 // TestRecordlessCrossTabDiscovery is the GCREX-5qel round-2 fix for a no-`--`
-// session started with GC_RIG: it lives in a "Rig: <rig>" tab the name cannot
+// session started with GC_RIG: it lives in a "[rig] <rig>" tab the name cannot
 // derive, so a recordless resolve must find it by session identity across every
 // tab instead of scanning the town tab only.
 func TestRecordlessCrossTabDiscovery(t *testing.T) {
 	ctx := context.Background()
 	const (
 		name  = "pi-mc-wisp-ybq1"
-		label = "pi-agent (pi-mc-wisp-ybq1)"
+		label = "[pi-agent] (pi-mc-wisp-ybq1)"
 		block = rex.BlockID("block:" + label)
 	)
 	newFake := func() *faketest.Fake {
 		f := faketest.New()
-		f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:my-project",
-			Label:  "Rig: my-project",
+			Label:  "[rig] my-project",
 			Blocks: []rex.Block{{ID: block, Label: label}},
 		}}}
 		f.Processes = map[rex.BlockID]rex.ProcessInfo{
@@ -544,27 +544,27 @@ func TestRecordlessCrossTabDiscovery(t *testing.T) {
 	})
 }
 
-// TestRecordlessRigPaneNotAttributedThroughTownTab guards the CodeRabbit
-// finding on the recordless fallback: a legacy town tab holds the town pane
-// labelled "mayor", so a recordless resolve for the rig session
-// "Indigo--mayor" must not accept that bare label just because its agent part
-// is "mayor". The town tab is a candidate only for a town-level name, so the
-// actual town session still resolves.
+// TestRecordlessRigPaneNotAttributedThroughTownTab guards the recordless
+// fallback: a town tab holds the town pane labelled "[mayor] (mayor)", so a
+// recordless resolve for the rig session "Indigo--mayor" must not accept that
+// label just because its agent part is "mayor". The town tab is a candidate
+// only for a town-level name, so the actual town session still resolves.
 func TestRecordlessRigPaneNotAttributedThroughTownTab(t *testing.T) {
 	ctx := context.Background()
 	clearCityPin(t)
 	t.Setenv("GC_REX_CITY", "my-city")
 	const (
-		townName = "mayor"
-		ownBlock = rex.BlockID("block:mayor")
+		townName  = "mayor"
+		townLabel = "[mayor] (mayor)"
+		ownBlock  = rex.BlockID("block:mayor")
 	)
 	newFake := func() *faketest.Fake {
 		f := faketest.New()
-		f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:town",
-			Label:  "my-city",
-			Blocks: []rex.Block{{ID: ownBlock, Label: townName}},
+			Label:  "[town] my-city",
+			Blocks: []rex.Block{{ID: ownBlock, Label: townLabel}},
 		}}}
 		f.Processes = map[rex.BlockID]rex.ProcessInfo{
 			ownBlock: {Foreground: &rex.Process{PID: fakePID, Name: "pi"}},
@@ -594,13 +594,10 @@ func TestRecordlessRigPaneNotAttributedThroughTownTab(t *testing.T) {
 	})
 }
 
-// TestRecordlessTownRigNameCollision guards the CodeRabbit finding on
-// binding.go:574. When the city pin equals the rig name, the pre-GCREX-72 tab
-// label for the rig (its bare rig name) is the same string as the town tab's
-// bare name. A bare pane label in that tab cannot say which session owns the
-// pane: the town pane labelled "mayor" sits in "Indigo" exactly where a legacy
-// rig pane for "Indigo--mayor" would. The rig name must not adopt the town
-// pane, while the town name still resolves it.
+// TestRecordlessTownRigNameCollision guards cross-tab attribution when the city
+// pin equals the rig name: the town pane sits in "[town] <pin>", not in a tab
+// the rig name derives. The rig name must not adopt the town pane, while the
+// town name still resolves it.
 func TestRecordlessTownRigNameCollision(t *testing.T) {
 	ctx := context.Background()
 	clearCityPin(t)
@@ -609,17 +606,17 @@ func TestRecordlessTownRigNameCollision(t *testing.T) {
 		pin       = "Indigo"
 		rigName   = pin + "--mayor"
 		townName  = "mayor"
+		townLabel = "[mayor] (mayor)"
 		townBlock = rex.BlockID("block:mayor")
 	)
 	newFake := func() *faketest.Fake {
 		f := faketest.New()
-		f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
-		// The bare pin tab is the pre-GCREX-72 town tab; its pane carries the
-		// bare agent label.
+		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
+		// The town tab carries the canonical town label.
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:town",
-			Label:  pin,
-			Blocks: []rex.Block{{ID: townBlock, Label: townName}},
+			Label:  "[town] " + pin,
+			Blocks: []rex.Block{{ID: townBlock, Label: townLabel}},
 		}}}
 		f.Processes = map[rex.BlockID]rex.ProcessInfo{
 			townBlock: {Foreground: &rex.Process{PID: fakePID, Name: "pi"}},
@@ -772,10 +769,10 @@ func TestRecordlessPoolAndNamedSiblingResolveTheirOwnPane(t *testing.T) {
 	)
 	newFake := func() *faketest.Fake {
 		f := faketest.New()
-		f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:    "window:rig",
-			Label: "Rig: rex-gascity",
+			Label: "[rig] rex-gascity",
 			Blocks: []rex.Block{
 				{ID: poolBlock, Label: poolLabel},
 				{ID: namedBlock, Label: namedLabel},
@@ -865,10 +862,10 @@ func TestRecordlessBareLabelNotAdoptedGlobally(t *testing.T) {
 		block := rex.BlockID("block:" + label)
 		newFake := func() *faketest.Fake {
 			f := faketest.New()
-			f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+			f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 			f.View = rex.SessionView{Windows: []rex.Window{{
 				ID:     "window:rig",
-				Label:  "Rig: my-project",
+				Label:  "[rig] my-project",
 				Blocks: []rex.Block{{ID: block, Label: label}},
 			}}}
 			f.Processes = map[rex.BlockID]rex.ProcessInfo{
@@ -899,7 +896,7 @@ func TestRecordlessBareLabelNotAdoptedGlobally(t *testing.T) {
 // TestTabScopedBareLabelNotAdopted guards the CodeRabbit concern retained on
 // binding.go: the tab-scoped scan also accepted a bare label equal to the
 // session name. A legacy pane for "rig--rig--worker" is labelled "rig--worker"
-// and sits in "Rig: rig" — exactly the tab a recordless resolve for
+// and sits in "[rig] rig" — exactly the tab a recordless resolve for
 // "rig--worker" scans — so the scan adopted that other session's pane. Only the
 // expected pane label (the hint/stored PaneLabel or the name-derived one) is
 // accepted in the candidate tabs now.
@@ -912,10 +909,10 @@ func TestTabScopedBareLabelNotAdopted(t *testing.T) {
 	)
 	newFake := func() *faketest.Fake {
 		f := faketest.New()
-		f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:rig",
-			Label:  "Rig: rig",
+			Label:  "[rig] rig",
 			Blocks: []rex.Block{{ID: block, Label: label}},
 		}}}
 		f.Processes = map[rex.BlockID]rex.ProcessInfo{
@@ -987,9 +984,9 @@ func TestBareLabelPaneFoundWithAttribution(t *testing.T) {
 }
 
 // TestTabScopedScanPrefersSuffixLabel pins the precedence inside one tab: a
-// suffix-labelled pane names the session outright, while a bare label only
-// belongs to it through the hint/record. The suffix-labelled pane must win
-// whichever order Rex lists the panes in.
+// tagged suffix label names the session outright, while a bare label only
+// belongs to it through the hint. The tagged pane must win whichever order Rex
+// lists the panes in.
 func TestTabScopedScanPrefersSuffixLabel(t *testing.T) {
 	ctx := context.Background()
 	const (
@@ -998,13 +995,13 @@ func TestTabScopedScanPrefersSuffixLabel(t *testing.T) {
 		suffixed = rex.BlockID("block:agent (rex-gascity--worker)")
 	)
 	barePane := rex.Block{ID: bare, Label: "worker"}
-	suffixPane := rex.Block{ID: suffixed, Label: "agent (rex-gascity--worker)"}
+	suffixPane := rex.Block{ID: suffixed, Label: "[agent] (rex-gascity--worker)"}
 	newFake := func(blocks ...rex.Block) *faketest.Fake {
 		f := faketest.New()
-		f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:rig",
-			Label:  "Rig: rex-gascity",
+			Label:  "[rig] rex-gascity",
 			Blocks: blocks,
 		}}}
 		return f
@@ -1031,7 +1028,7 @@ func TestTabScopedScanPrefersSuffixLabel(t *testing.T) {
 		})
 	}
 
-	t.Run("bare alone still resolves", func(t *testing.T) {
+	t.Run("bare alone resolves through the hint", func(t *testing.T) {
 		fake := newFake(barePane)
 		if err := New("acme", fake).Stop(ctx, name); err != nil {
 			t.Fatalf("Stop(%s): %v", name, err)
@@ -1155,10 +1152,10 @@ func TestPaneLabelForInvariantFallback(t *testing.T) {
 	const block = rex.BlockID("block:fallback")
 	newFake := func() *faketest.Fake {
 		f := faketest.New()
-		f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:rig",
-			Label:  "Rig: rex-gascity",
+			Label:  "[rig] rex-gascity",
 			Blocks: []rex.Block{{ID: block, Label: want}},
 		}}}
 		return f
@@ -1187,13 +1184,13 @@ func TestIdentityMatch(t *testing.T) {
 		label string
 		want  bool
 	}{
-		{"legacy long form", "rex-gascity--worker", "worker (rex-gascity--worker)", true},
+		{"long form", "rex-gascity--worker", "[worker] (rex-gascity--worker)", true},
 		{"tagged long form", "rex-gascity--worker", "[worker] (rex-gascity--worker)", true},
 		{"tagged pool form", "gc__implementation-worker-mc-wisp-kvqib", "[gc.implementation-worker] (#mc-wisp-kvqib) #mc-wisp-kvqib", true},
 		{"tagged pool form without the id", "gc__implementation-worker-mc-wisp-kvqib", "[gc.implementation-worker] (#mc-wisp-kvqib)", true},
 		{"tagged unmarked pool-looking suffix names nobody", "gc__implementation-worker-mc-wisp-kvqib", "[gc.implementation-worker] (mc-wisp-kvqib)", false},
-		{"named form", "core__control-dispatcher-mc-wisp-vmecx", "core.control-dispatcher (core__control-dispatcher-mc-wisp-vmecx)", true},
-		{"pool short form", "gc__implementation-worker-mc-wisp-kvqib", "gc.implementation-worker (#mc-wisp-kvqib)", true},
+		{"named form", "core__control-dispatcher-mc-wisp-vmecx", "[core.control-dispatcher] (core__control-dispatcher-mc-wisp-vmecx)", true},
+		{"pool short form", "gc__implementation-worker-mc-wisp-kvqib", "[gc.implementation-worker] (#mc-wisp-kvqib)", true},
 		// A complete session name in the long form names only that session:
 		// "[worker] (seat)" is the named session seat, never the marked pool
 		// seat worker-seat (CodeRabbit, label.go).
@@ -1228,14 +1225,14 @@ func TestIdentityMatch(t *testing.T) {
 		// A short form at exactly the limit was not cut, so its bead id and
 		// agent still name the session. A name sharing the ends but not the
 		// middle is another session.
-		{"128-rune short form, exact name", strings.Repeat("a", 123) + "-id", strings.Repeat("a", 123) + " (#id)", true},
-		{"128-rune short form, longer name with the same ends", strings.Repeat("a", 123) + "-extra-id", strings.Repeat("a", 123) + " (#id)", false},
+		{"128-rune short form, exact name", strings.Repeat("a", 123) + "-id", "[" + strings.Repeat("a", 123) + "] (#id)", true},
+		{"128-rune short form, longer name with the same ends", strings.Repeat("a", 123) + "-extra-id", "[" + strings.Repeat("a", 123) + "] (#id)", false},
 		// A shortened agent is marked, so neither the visible prefix nor the
 		// marker text can be turned back into a name.
 		{"shortened label, name from its agent text", strings.Repeat("a", 84) + "-bid", strings.Repeat("a", 84) + paneLabelShortened + " (bid)", false},
 		{"shortened label, name including the marker", strings.Repeat("a", 84) + paneLabelShortened + "-bid", strings.Repeat("a", 84) + paneLabelShortened + " (bid)", false},
 		// The long form still names its session when only the agent was cut.
-		{"shortened long form", "gc__s", strings.Repeat("a", 50) + paneLabelShortened + " (gc__s)", true},
+		{"shortened long form", "gc__s", "[" + strings.Repeat("a", 50) + paneLabelShortened + "] (gc__s)", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1271,15 +1268,15 @@ func TestRecordlessDiscoveryByPoolIdentity(t *testing.T) {
 	ctx := context.Background()
 	const (
 		name  = "gc__implementation-worker-mc-wisp-kvqib"
-		label = "gc.implementation-worker (#mc-wisp-kvqib)"
+		label = "[gc.implementation-worker] (#mc-wisp-kvqib)"
 		block = rex.BlockID("block:pool")
 	)
 	newFake := func() *faketest.Fake {
 		f := faketest.New()
-		f.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+		f.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 		f.View = rex.SessionView{Windows: []rex.Window{{
 			ID:     "window:rig",
-			Label:  "Rig: rex-gascity",
+			Label:  "[rig] rex-gascity",
 			Blocks: []rex.Block{{ID: block, Label: label}},
 		}}}
 		return f
@@ -1327,61 +1324,5 @@ func TestPoolSeatAndNamedSessionRenderDistinctLabels(t *testing.T) {
 	}
 	if poolLabel == namedLabel {
 		t.Fatalf("pool seat and named session render the same label %q", poolLabel)
-	}
-}
-
-// TestLegacyPaneLabelForIsFullSession pins the pre-GC_TEMPLATE rule: the old
-// label is always "<agent> (<GC_SESSION_NAME>)", never the pool short form the
-// current rule may derive from the same env (CodeRabbit review, PR 19).
-func TestLegacyPaneLabelForIsFullSession(t *testing.T) {
-	tests := []struct {
-		name string
-		sess SessionName
-		env  map[string]string
-		want string
-	}{
-		{
-			// Pool-short derivable now, but the pre-change provider wrote the
-			// full session name.
-			name: "short form not applied",
-			sess: "pi-1",
-			env: map[string]string{"GC_RIG": "rig", "GC_AGENT": "worker",
-				"GC_SESSION_NAME": "worker-worker", "GC_TEMPLATE": "rig/new"},
-			want: "worker (worker-worker)",
-		},
-		{
-			name: "alias drives the agent",
-			sess: "rig--worker",
-			env: map[string]string{"GC_RIG": "rig", "GC_ALIAS": "w",
-				"GC_AGENT": "worker", "GC_SESSION_NAME": "rig--worker"},
-			want: "w (rig--worker)",
-		},
-		{
-			name: "town session keeps the name-derived label",
-			sess: "mayor",
-			env:  map[string]string{"GC_SESSION_NAME": "mayor"},
-			want: "mayor",
-		},
-		{
-			// Pre-change truncation cut the agent without the shortened marker.
-			// A live pane started before the upgrade carries that unmarked cut,
-			// so the legacy label must reproduce it: 100-rune agent and 40-rune
-			// session give an 85-rune agent plus the tail.
-			name: "pre-change unmarked truncation",
-			sess: SessionName(strings.Repeat("a", 100) + "-" + strings.Repeat("s", 40)),
-			env: map[string]string{
-				"GC_RIG":          "rig",
-				"GC_ALIAS":        strings.Repeat("a", 100),
-				"GC_SESSION_NAME": strings.Repeat("s", 40),
-			},
-			want: strings.Repeat("a", 85) + " (" + strings.Repeat("s", 40) + ")",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := legacyPaneLabelFor(tc.sess, tc.env); got != tc.want {
-				t.Errorf("legacyPaneLabelFor = %q, want %q", got, tc.want)
-			}
-		})
 	}
 }

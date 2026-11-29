@@ -37,17 +37,6 @@ func (i launchIdentity) IsTownTab() bool { return isTownStart(i.name, i.env) }
 // ClaimSessionID is the gc session bead id the start claims under.
 func (i launchIdentity) ClaimSessionID() string { return i.env["GC_SESSION_ID"] }
 
-// LegacyTabLabels lists the tab labels a record or pane from before the
-// GCREX-72 rule may carry: the name-derived label first, then the env-derived
-// one. Duplicates are dropped.
-func (i launchIdentity) LegacyTabLabels() []string {
-	tabs := []string{legacyTabLabelFor(i.name, nil)}
-	return appendLabel(tabs, legacyTabLabelFor(i.name, i.env))
-}
-
-// LegacyPaneLabel is the pane label a pane started before GC_TEMPLATE carries.
-func (i launchIdentity) LegacyPaneLabel() string { return legacyPaneLabelFor(i.name, i.env) }
-
 // providerName is the provider whose pack overlay a start stages. It lives here
 // with the other start-env reads so callers never index the map themselves.
 func providerName(env map[string]string) string { return env["GC_PROVIDER"] }
@@ -76,76 +65,10 @@ func tabLabel(name SessionName, env map[string]string, town string) string {
 	return clampRexLabel(taggedLabel(labelRig, name.Rig()))
 }
 
-// legacyRigTabFor is the tab label the provider derived before the bracketed
-// tags: "Rig: <rig>". A window started by an older build still carries it, so
-// resolution looks for it as well. Empty for a town-level name with no GC_RIG.
-// The old tab label was clamped to maxRexLabel, so the candidate is clamped
-// too: for a rig of 124 or more runes the stored tab ends in "…" and an
-// unclamped candidate would never match it.
-func legacyRigTabFor(n SessionName, env map[string]string) string {
-	if rig := env["GC_RIG"]; rig != "" {
-		return clampRexLabel(legacyRigTabPrefix + rig)
-	}
-	if rig := n.Rig(); rig != "" {
-		return clampRexLabel(legacyRigTabPrefix + rig)
-	}
-	return ""
-}
-
-// legacyTabLabel is the tab label gc wrote before GCREX-72: "__town" for a
-// town-level name, otherwise the bare rig. A record with no stored TabLabel or
-// a window that predates the upgrade still carries it, so resolution accepts it
-// as well as the derived label.
-func legacyTabLabel(n SessionName) string { return legacyTabLabelFor(n, nil) }
-
-// legacyTabLabelFor is the label the pre-GCREX-72 provider wrote for n: a
-// non-empty GC_RIG from the start env, otherwise __town for a town-level name
-// or the name-derived rig.
-func legacyTabLabelFor(n SessionName, env map[string]string) string {
-	// The old tabLabelFor read GC_RIG first, so a short pool name such as
-	// dog-1 sat in its rig tab, not __town.
-	if rig := env["GC_RIG"]; rig != "" {
-		return rig
-	}
-	if n.IsTown() {
-		return legacyTownTab
-	}
-	return n.Rig()
-}
-
 // paneLabelFor returns the Rex pane label for a started session. See
 // paneLabelForAgent: it is the one writer of the pane grammar.
 func paneLabelFor(n SessionName, env map[string]string) string {
 	return paneLabelForAgent(n, env, paneLabelAgent(env))
-}
-
-// legacyPaneLabelFor is the label the pre-GC_TEMPLATE rule produced: the agent
-// came from GC_ALIAS/GC_AGENT, not GC_TEMPLATE, and the suffix was always the
-// full GC_SESSION_NAME — the pool short form did not exist yet, so it must not
-// be applied here even when the current name shape would verify it. It is the
-// label a pane started before the change still carries, so an upgrade can
-// recognise it.
-func legacyPaneLabelFor(n SessionName, env map[string]string) string {
-	if env["GC_RIG"] == "" && n.IsTown() {
-		return n.PaneLabel()
-	}
-	session := strings.TrimSpace(env["GC_SESSION_NAME"])
-	agent := paneAgent(env)
-	if session == "" || agent == "" {
-		return n.PaneLabel()
-	}
-	// Pre-change truncation: cut the agent without the shortened marker. A
-	// pane started before the change carries that unmarked cut, so the legacy
-	// label must reproduce it exactly or the upgrade misses the live pane.
-	tail := " (" + session + ")"
-	budget := maxPaneLabelRunes - utf8.RuneCountInString(tail)
-	if budget < 1 {
-		return clampRexLabel(session)
-	}
-	if r := []rune(agent); len(r) > budget {
-		agent = string(r[:budget])
-	}
-	return agent + tail
 }
 
 // paneLabelForAgent is the one pane-label writer. A town-level start renders
@@ -224,6 +147,9 @@ func fitAgent(agent string, budget int) (string, bool) {
 // identity that does not fit returns ok=false and the caller falls back to the
 // long form, whose identity is the whole name.
 func fitPoolPaneLabel(agent, pool, id string) (string, bool) {
+	if !tagReadable(agent) {
+		return "", false
+	}
 	suffix := paneLabelShortForm + pool
 	if id != "" {
 		if label := newPaneParts(agent, suffix, id).String(); utf8.RuneCountInString(label) <= maxPaneLabelRunes {
@@ -244,6 +170,9 @@ func fitPoolPaneLabel(agent, pool, id string) (string, bool) {
 // with the pool marker is escaped in the suffix (paneSuffix), so it stays a
 // complete name instead of reading as the marked pool identity.
 func fitLongPaneLabel(agent, name, id string) (string, bool) {
+	if !tagReadable(agent) {
+		return "", false
+	}
 	suffix := paneSuffix(name)
 	ids := []string{id}
 	if id != "" {

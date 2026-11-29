@@ -11,7 +11,7 @@ import (
 
 func fullBinding(name SessionName) Binding {
 	return Binding{
-		Name: name, SessionID: "session:acme", SessionLabel: "gc:acme",
+		Name: name, SessionID: "session:acme", SessionLabel: "[city] acme",
 		WindowID: "window:Indigo", BlockID: "block:dog-1",
 		TabLabel:   "Indigo",
 		PaneLabel:  "dog-1",
@@ -28,7 +28,7 @@ func TestFileStoreLegacyRecordFallsBackToNameLabels(t *testing.T) {
 	dir := t.TempDir()
 	name := SessionName("Indigo--dog-1")
 	raw := `{"gc_name":"Indigo--dog-1","rex_session_id":"session:acme",` +
-		`"rex_session_label":"gc:acme","window_id":"window:Indigo",` +
+		`"rex_session_label":"[city] acme","window_id":"window:Indigo",` +
 		`"block_id":"block:dog-1","launch_mode":"window"}`
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -58,7 +58,7 @@ func TestFileStoreEmptyAliasesLoadAsNil(t *testing.T) {
 	dir := t.TempDir()
 	name := SessionName("Indigo--dog-1")
 	raw := `{"gc_name":"Indigo--dog-1","rex_session_id":"session:acme",` +
-		`"rex_session_label":"gc:acme","window_id":"window:Indigo",` +
+		`"rex_session_label":"[city] acme","window_id":"window:Indigo",` +
 		`"block_id":"block:dog-1","aliases":[],"launch_mode":"window"}`
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

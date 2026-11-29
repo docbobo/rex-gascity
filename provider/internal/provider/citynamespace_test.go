@@ -20,8 +20,8 @@ import (
 
 // CityFromEnv must not depend on the incidental GC_CITY_PATH/GC_CITY that only
 // some gc callers carry: start (a bare launchd controller) and the lookup ops
-// (a session or nudge-poller process) have to agree on one gc:<city> session
-// and one state directory. GC_REX_CITY stays the explicit per-city pin.
+// (a session or nudge-poller process) have to agree on one [city] <city>
+// session and one state directory. GC_REX_CITY stays the explicit per-city pin.
 // namespacesOption resolves cities and returns the one namespace option,
 // surfacing a state-dir error instead of letting the provider fall back to
 // memory.
@@ -58,7 +58,7 @@ func TestCityFromEnvIsCallerIndependent(t *testing.T) {
 // gc's per-op city contract names the city (GC_EXEC_CITY_NAME) and gives its
 // path (GC_EXEC_CITY_PATH): the name selects the canonical city, and a caller
 // that carries only the path is named by its last component. A pin is a name,
-// never a path — gc:<absolute path> is not a city name. Both outrank the
+// never a path — a path-shaped label is not a city name. Both outrank the
 // provider's own GC_REX_CITY pin, which stays as a fallback.
 func TestCityFromEnvPrefersExecCityName(t *testing.T) {
 	for _, tc := range []struct {
@@ -83,8 +83,8 @@ func TestCityFromEnvPrefersExecCityName(t *testing.T) {
 }
 
 // Whatever gc supplies, the pin is a name: the Rex session label never carries
-// a path separator. GCREX-40's review flagged the path-shaped label
-// (gc:<absolute path>) as unverified against the 128-char label rule.
+// a path separator. GCREX-40's review flagged a path-shaped label as
+// unverified against the 128-char label rule.
 func TestCityLabelIsNeverPathShaped(t *testing.T) {
 	for _, tc := range []struct{ name, exec string }{
 		{"my-city", "/a/b/mycity"},
@@ -95,8 +95,8 @@ func TestCityLabelIsNeverPathShaped(t *testing.T) {
 		t.Setenv("GC_EXEC_CITY_PATH", tc.exec)
 		t.Setenv("GC_REX_CITY", "")
 		labels := provider.SessionLabels(provider.CityCandidates())
-		if len(labels) != 2 {
-			t.Fatalf("name=%q exec=%q: labels = %v, want the canonical and the legacy label", tc.name, tc.exec, labels)
+		if len(labels) != 1 {
+			t.Fatalf("name=%q exec=%q: labels = %v, want the canonical label only", tc.name, tc.exec, labels)
 		}
 		for _, label := range labels {
 			if strings.Contains(label, "/") {
@@ -164,29 +164,29 @@ func TestLookupSpansCandidateNamespaces(t *testing.T) {
 	t.Setenv("GC_CITY", "")
 
 	name := provider.SessionName("Indigo--dog-1")
-	legacyDir, err := provider.StateDir("mycity")
+	incidentalDir, err := provider.StateDir("mycity")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A legacy record lives under the incidental mycity namespace, carrying
-	// the legacy session label.
-	provider.NewFileStore(filepath.Join(legacyDir, "bindings")).Save(provider.Binding{
+	// The record lives under the incidental mycity namespace, carrying the
+	// city's canonical session label.
+	provider.NewFileStore(filepath.Join(incidentalDir, "bindings")).Save(provider.Binding{
 		Name:         name,
-		SessionID:    "session:gc:mycity",
-		SessionLabel: "gc:mycity",
+		SessionID:    "session:mycity",
+		SessionLabel: "[city] mycity",
 		WindowID:     "window:Indigo",
 		BlockID:      "block:dog-1",
 		TabLabel:     "Indigo",
 		PaneLabel:    "dog-1",
 	})
-	if err := provider.NewFileMetaStore(filepath.Join(legacyDir, "meta")).Set(name, "GC_SESSION_ID", "legacy-1"); err != nil {
+	if err := provider.NewFileMetaStore(filepath.Join(incidentalDir, "meta")).Set(name, "GC_SESSION_ID", "incidental-1"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Rex still serves the legacy session.
+	// Rex serves the session under the city's canonical label.
 	fake := faketest.New()
-	fake.Formats = map[rex.BlockID]string{"block:dog-1": "legacy output\n"}
-	fake.Sessions = []rex.Session{{ID: "session:gc:mycity", Label: "gc:mycity"}}
+	fake.Formats = map[rex.BlockID]string{"block:dog-1": "incidental output\n"}
+	fake.Sessions = []rex.Session{{ID: "session:mycity", Label: "[city] mycity"}}
 	fake.View = rex.SessionView{
 		Windows: []rex.Window{{
 			ID:     "window:Indigo",
@@ -201,10 +201,10 @@ func TestLookupSpansCandidateNamespaces(t *testing.T) {
 	if err != nil || !running {
 		t.Fatalf("IsRunning across candidates = %v, %v; want true, nil", running, err)
 	}
-	if got, err := p.GetMeta(ctx, string(name), "GC_SESSION_ID"); err != nil || got != "legacy-1" {
-		t.Errorf("GetMeta across candidates = %q, %v; want %q", got, err, "legacy-1")
+	if got, err := p.GetMeta(ctx, string(name), "GC_SESSION_ID"); err != nil || got != "incidental-1" {
+		t.Errorf("GetMeta across candidates = %q, %v; want %q", got, err, "incidental-1")
 	}
-	if got, err := p.Peek(ctx, string(name)); err != nil || got != "legacy output\n" {
+	if got, err := p.Peek(ctx, string(name)); err != nil || got != "incidental output\n" {
 		t.Errorf("Peek across candidates = %q, %v", got, err)
 	}
 	if got, err := p.ListRunning(ctx, "Indigo--"); err != nil || !slices.Equal(got, []string{string(name)}) {
@@ -227,7 +227,7 @@ func TestLookupSpansCandidateNamespaces(t *testing.T) {
 		t.Fatalf("Stop across candidates: %v", err)
 	}
 	if !slices.Contains(fake.ClosedBlocks, rex.BlockID("block:dog-1")) {
-		t.Errorf("Stop did not close the legacy pane: %v", fake.ClosedBlocks)
+		t.Errorf("Stop did not close the incidental pane: %v", fake.ClosedBlocks)
 	}
 }
 
@@ -331,7 +331,7 @@ func savePinnedBinding(t *testing.T, city string, b provider.Binding, metaKey, m
 // An unpinned caller (no GC_REX_CITY/GC_CITY_PATH/GC_CITY) must discover the
 // pin a sibling controller wrote under. This is the GCREX-35 incident: the
 // binding lives in the pinned city's state dir and the Rex server has a live
-// gc:<city> session, but the caller's env names no city, so CityCandidates
+// [city] <city> session, but the caller's env names no city, so CityCandidates
 // alone only sees "default" and every lookup answers "not running".
 func TestUnpinnedLookupDiscoversPinnedCity(t *testing.T) {
 	ctx := context.Background()
@@ -344,8 +344,8 @@ func TestUnpinnedLookupDiscoversPinnedCity(t *testing.T) {
 	const name = "Indigo--dog-1"
 	savePinnedBinding(t, "my-city", provider.Binding{
 		Name:         name,
-		SessionID:    "session:gc:my-city",
-		SessionLabel: "gc:my-city",
+		SessionID:    "session:my-city",
+		SessionLabel: "[city] my-city",
 		WindowID:     "window:Indigo",
 		BlockID:      "block:dog-1",
 		TabLabel:     "Indigo",
@@ -353,7 +353,7 @@ func TestUnpinnedLookupDiscoversPinnedCity(t *testing.T) {
 	}, "GC_SESSION_ID", "pinned-1")
 
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:gc:my-city", Label: "gc:my-city"}}
+	fake.Sessions = []rex.Session{{ID: "session:my-city", Label: "[city] my-city"}}
 	fake.View = rex.SessionView{Windows: []rex.Window{{
 		ID:     "window:Indigo",
 		Label:  "Indigo",
@@ -428,8 +428,8 @@ func TestUnpinnedLookupKeepsDistinctCitiesApart(t *testing.T) {
 	const nameA, nameB = "RigA--agent-a", "RigB--agent-b"
 	savePinnedBinding(t, "alpha", provider.Binding{
 		Name:         nameA,
-		SessionID:    "session:gc:alpha",
-		SessionLabel: "gc:alpha",
+		SessionID:    "session:alpha",
+		SessionLabel: "[city] alpha",
 		WindowID:     "window:RigA",
 		BlockID:      "block:agent-a",
 		TabLabel:     "RigA",
@@ -437,8 +437,8 @@ func TestUnpinnedLookupKeepsDistinctCitiesApart(t *testing.T) {
 	}, "", "")
 	savePinnedBinding(t, "beta", provider.Binding{
 		Name:         nameB,
-		SessionID:    "session:gc:beta",
-		SessionLabel: "gc:beta",
+		SessionID:    "session:beta",
+		SessionLabel: "[city] beta",
 		WindowID:     "window:RigB",
 		BlockID:      "block:agent-b",
 		TabLabel:     "RigB",
@@ -448,17 +448,17 @@ func TestUnpinnedLookupKeepsDistinctCitiesApart(t *testing.T) {
 	fake := &perSessionViews{
 		Fake: faketest.New(),
 		views: map[rex.SessionID]rex.SessionView{
-			"session:gc:alpha": {Label: "gc:alpha", Windows: []rex.Window{{
+			"session:alpha": {Label: "[city] alpha", Windows: []rex.Window{{
 				ID: "window:RigA", Label: "RigA", Blocks: []rex.Block{{ID: "block:agent-a", Label: "agent-a"}},
 			}}},
-			"session:gc:beta": {Label: "gc:beta", Windows: []rex.Window{{
+			"session:beta": {Label: "[city] beta", Windows: []rex.Window{{
 				ID: "window:RigB", Label: "RigB", Blocks: []rex.Block{{ID: "block:agent-b", Label: "agent-b"}},
 			}}},
 		},
 	}
 	fake.Sessions = []rex.Session{
-		{ID: "session:gc:alpha", Label: "gc:alpha"},
-		{ID: "session:gc:beta", Label: "gc:beta"},
+		{ID: "session:alpha", Label: "[city] alpha"},
+		{ID: "session:beta", Label: "[city] beta"},
 	}
 
 	cities := provider.CityCandidates()
@@ -475,11 +475,11 @@ func TestUnpinnedLookupKeepsDistinctCitiesApart(t *testing.T) {
 		}
 	}
 	bdA, ok := mustBinding(t)(p.Binding(nameA))
-	if !ok || bdA.SessionID != "session:gc:alpha" {
+	if !ok || bdA.SessionID != "session:alpha" {
 		t.Errorf("Binding(%s) = %+v, %v; want alpha's session", nameA, bdA, ok)
 	}
 	bdB, ok := mustBinding(t)(p.Binding(nameB))
-	if !ok || bdB.SessionID != "session:gc:beta" {
+	if !ok || bdB.SessionID != "session:beta" {
 		t.Errorf("Binding(%s) = %+v, %v; want beta's session", nameB, bdB, ok)
 	}
 }
@@ -499,8 +499,8 @@ func TestUnpinnedLookupDuplicateNamePrecedence(t *testing.T) {
 	for _, city := range []string{"alpha", "beta"} {
 		savePinnedBinding(t, city, provider.Binding{
 			Name:         name,
-			SessionID:    rex.SessionID("session:gc:" + city),
-			SessionLabel: "gc:" + city,
+			SessionID:    rex.SessionID("session:" + city),
+			SessionLabel: "[city] " + city,
 			WindowID:     "window:Indigo",
 			BlockID:      "block:dog-1",
 			TabLabel:     "Indigo",
@@ -510,13 +510,13 @@ func TestUnpinnedLookupDuplicateNamePrecedence(t *testing.T) {
 	fake := &perSessionViews{
 		Fake: faketest.New(),
 		views: map[rex.SessionID]rex.SessionView{
-			"session:gc:alpha": {Label: "gc:alpha", Windows: []rex.Window{{ID: "window:Indigo", Label: "Indigo", Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}}}},
-			"session:gc:beta":  {Label: "gc:beta", Windows: []rex.Window{{ID: "window:Indigo", Label: "Indigo", Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}}}},
+			"session:alpha": {Label: "[city] alpha", Windows: []rex.Window{{ID: "window:Indigo", Label: "Indigo", Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}}}},
+			"session:beta":  {Label: "[city] beta", Windows: []rex.Window{{ID: "window:Indigo", Label: "Indigo", Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}}}}},
 		},
 	}
 	fake.Sessions = []rex.Session{
-		{ID: "session:gc:alpha", Label: "gc:alpha"},
-		{ID: "session:gc:beta", Label: "gc:beta"},
+		{ID: "session:alpha", Label: "[city] alpha"},
+		{ID: "session:beta", Label: "[city] beta"},
 	}
 
 	cities := provider.CityCandidates()
@@ -524,7 +524,7 @@ func TestUnpinnedLookupDuplicateNamePrecedence(t *testing.T) {
 	p := provider.New(provider.CityFromEnv(), fake, namespacesOption(t, cities))
 
 	bd, ok := mustBinding(t)(p.Binding(name))
-	if !ok || bd.SessionID != "session:gc:alpha" {
+	if !ok || bd.SessionID != "session:alpha" {
 		t.Errorf("duplicate name resolved %+v, %v; want the first sibling (alpha)", bd, ok)
 	}
 }

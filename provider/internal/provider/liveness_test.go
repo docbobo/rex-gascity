@@ -62,11 +62,11 @@ func TestProcessAlive(t *testing.T) {
 
 func TestIsRunningTreatsVanishedPaneAsStopped(t *testing.T) {
 	fake := faketest.New()
-	fake.Sessions = []rex.Session{{ID: "session:gc:acme", Label: "gc:acme"}}
+	fake.Sessions = []rex.Session{{ID: "session:acme", Label: "[city] acme"}}
 	fake.View = rex.SessionView{
 		Windows: []rex.Window{{
 			ID:     "window:Indigo",
-			Label:  "Rig: Indigo",
+			Label:  "[rig] Indigo",
 			Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}},
 		}},
 	}

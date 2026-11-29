@@ -250,7 +250,7 @@ func TestFileStoreOnDiskBytes(t *testing.T) {
 	b := fullBinding("n")
 	b.GCBin, b.WorkDir, b.ClaimSessionID = "gc", "/w", "c1"
 	NewFileStore(dir).Save(b)
-	const wantBinding = `{"gc_name":"n","rex_session_id":"session:acme","rex_session_label":"gc:acme","window_id":"window:Indigo","block_id":"block:dog-1","tab_label":"Indigo","pane_label":"dog-1","aliases":["Indigo--dog","Indigo--dog-1"],"launch_mode":"resume","created_at":"2026-11-17T19:00:00Z","gc_bin":"gc","work_dir":"/w","claim_session_id":"c1"}`
+	const wantBinding = `{"gc_name":"n","rex_session_id":"session:acme","rex_session_label":"[city] acme","window_id":"window:Indigo","block_id":"block:dog-1","tab_label":"Indigo","pane_label":"dog-1","aliases":["Indigo--dog","Indigo--dog-1"],"launch_mode":"resume","created_at":"2026-11-17T19:00:00Z","gc_bin":"gc","work_dir":"/w","claim_session_id":"c1"}`
 	if got := read(filepath.Join(dir, nameKey("n")+".json")); got != wantBinding {
 		t.Errorf("binding record:\n got %s\nwant %s", got, wantBinding)
 	}

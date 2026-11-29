@@ -351,9 +351,8 @@ func New(city string, client rex.Client, opts ...Option) *Provider {
 	}
 	labels := p.ns.labels
 	if len(labels) == 0 {
-		// No namespace (the dirs-only constructor): accept the canonical and
-		// the legacy city label, so a session an older provider wrote is still
-		// found.
+		// No namespace (the dirs-only constructor): derive the canonical city
+		// labels from the city name.
 		labels = SessionLabels([]string{city})
 	}
 	p.binder = NewBinderWithLabels(client, p.bindings, labels, p.townTab)
@@ -514,22 +513,14 @@ func (p *Provider) start(ctx context.Context, name string, cfg Config) (startRes
 	// owns that step, its lock order, the vanished-session retry and the
 	// rollback of everything this start seeded.
 	id := newLaunchIdentity(n, cfg.Env, p.townTab)
-	// A tab started by an older build carries its pre-bracketed-tags label
-	// ("Rig: <rig>", or the bare pin). Joining it instead of creating a
-	// second tab keeps an upgrade from splitting the rig across two tabs.
-	legacyTabs := id.LegacyTabLabels()
-	if tab := legacyRigTabFor(n, cfg.Env); tab != "" {
-		legacyTabs = append(legacyTabs, tab)
-	}
 	return p.launchPane(ctx, launchRequest{
-		name:      n,
-		attempt:   attempt,
-		session:   sid,
-		tab:       id.TabLabel(),
-		tabLegacy: legacyTabs,
-		spec:      plan.Spec,
-		relaunch:  relaunch,
-		cfg:       cfg,
+		name:     n,
+		attempt:  attempt,
+		session:  sid,
+		tab:      id.TabLabel(),
+		spec:     plan.Spec,
+		relaunch: relaunch,
+		cfg:      cfg,
 	})
 }
 
