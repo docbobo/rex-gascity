@@ -346,8 +346,33 @@ func TestMigrateMergeSkipsSourceWithUnreadableMarker(t *testing.T) {
 	if _, ok := NewFileStore(filepath.Join(betaDir, "bindings")).Load(migrateRecord("beta").Name); !ok {
 		t.Errorf("beta lost its own record")
 	}
-	if got := cityReport(t, rep, "beta"); got.To != StateVersion {
-		t.Errorf("beta = %+v, want it to reach %d without the unreadable source", got, StateVersion)
+	if got := cityReport(t, rep, "beta"); got.To != 0 {
+		t.Errorf("beta = %+v, want it held before the merge while the source stays unrepaired", got)
+	}
+	beta := cityReport(t, rep, "beta")
+	if len(beta.Manual) == 0 {
+		t.Errorf("beta report has no manual step: %+v", beta)
+	}
+	if fileExists(cityVersionPath(betaDir)) {
+		t.Errorf("beta recorded a version while its merge is blocked")
+	}
+
+	// Once the operator resolves the source, the next run plans the merge
+	// again and reaches the newest version.
+	if err := os.RemoveAll(alphaDir); err != nil {
+		t.Fatalf("remove alpha: %v", err)
+	}
+	second, err := MigrateCities(context.Background(), func(city string) rex.Client {
+		if city == "alpha" {
+			return alphaFake
+		}
+		return betaFake
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	if got := cityReport(t, second, "beta"); got.To != StateVersion || got.Err != "" {
+		t.Errorf("beta on retry = %+v, want it to reach %d", got, StateVersion)
 	}
 }
 

@@ -444,7 +444,10 @@ The provider advances a city one ordered step at a time:
 
 1. **merge fallback state** — a fallback directory that names the city is
    merged into the city's pinned directory. When both carry a version marker
-   they disagree, so it is reported as a manual step instead of guessed.
+   they disagree, so it is reported as a manual step instead of guessed. A
+   source whose marker cannot be read is left in place and reported; that city
+   stays at the version before this step, so the merge is planned again once
+   the marker is fixed or the directory is deleted.
 2. **tagged labels** — each binding record whose stored labels are pre-tag is
    rewritten to the tagged spellings, and the live session, tab and pane labels
    are renamed to match. A record converts all-or-nothing: with no Rex server

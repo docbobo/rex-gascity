@@ -54,6 +54,11 @@ type StepResult struct {
 	Touched []string
 	// Manual names work the step will not do for the operator.
 	Manual []string
+	// Retry asks the runner to leave the marker at the previous version: the
+	// step could not finish, so a later run must plan it again. A retryable
+	// step is idempotent, so re-running it is safe. The step still ran, so it
+	// is reported with its Touched and Manual entries.
+	Retry bool
 }
 
 // migrationSteps is the one ordered table. Step N runs only for a city whose
@@ -312,11 +317,6 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			}
 			break
 		}
-		if err := writeCityVersion(dir, step.Version); err != nil {
-			cm.Err = fmt.Sprintf("record version %d: %v", step.Version, err)
-			break
-		}
-		cm.To = step.Version
 		applied = append(applied, CityStep{
 			Version: step.Version,
 			Name:    step.Name,
@@ -324,6 +324,15 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			Manual:  res.Manual,
 		})
 		cm.Manual = append(cm.Manual, res.Manual...)
+		if res.Retry {
+			// The step could not finish, so it stays planned for the next run.
+			break
+		}
+		if err := writeCityVersion(dir, step.Version); err != nil {
+			cm.Err = fmt.Sprintf("record version %d: %v", step.Version, err)
+			break
+		}
+		cm.To = step.Version
 	}
 	cm.Steps = applied
 	return cm, nil
@@ -472,7 +481,10 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 		// would silently erase the very state the operator has to repair.
 		if _, err := readCityVersion(src); err != nil {
 			res.Manual = append(res.Manual, fmt.Sprintf(
-				"state dir %s: %v; fix or delete the marker by hand before migrating %q", src, err, p.city))
+				"state dir %s: %v; fix or delete the marker by hand, then run the migration again", src, err))
+			// Leave the destination at the version before this step so the merge
+			// is planned again after the marker is repaired.
+			res.Retry = true
 			continue
 		}
 		res.Touched = append(res.Touched, src)
