@@ -20,11 +20,18 @@ fi
 patch=$(mktemp -t golangci-patch.XXXXXX)
 trap 'rm -f "$patch"' EXIT
 
-git diff --cached --no-color --no-ext-diff --diff-filter=ACMR -- '*.go' >"$patch"
+# The Go module lives in provider/. Lint from there, and write the patch with
+# paths relative to the module root so they match golangci-lint's paths. Ask
+# for that prefix explicitly: while the hook runs GIT_DIR is set, and a bare
+# --relative then keeps the repository-root paths instead.
+root=$(git rev-parse --show-toplevel)
+git -C "$root" diff --cached --relative=provider --no-color --no-ext-diff \
+	--diff-filter=ACMR -- '*.go' >"$patch"
 
 # Nothing to lint when no Go files are staged.
 if [[ ! -s "$patch" ]]; then
 	exit 0
 fi
 
+cd "$root/provider"
 golangci-lint run --timeout=5m --new-from-patch="$patch" ./...

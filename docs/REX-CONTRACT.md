@@ -242,9 +242,9 @@ an interrupt send failure that may have written the request stays exit `1`
 at gc `544beb8d6` (#9137, post-`v1.5.1`) the stalled-claim backstop refunds
 the reservation as a busy deferral rather than spending one of
 `idleClaimNudgeMaxAttempts`. The key
-grammar follows herdr-core's `translate_key` (`internal/provider/keymap.go`,
+grammar follows herdr-core's `translate_key` (`provider/internal/provider/keymap.go`,
 pinned by `keymap_test.go`). `TestInputOutcomeMatrix`
-(`internal/provider/input_matrix_test.go`) pins the exit-80 words.
+(`provider/internal/provider/input_matrix_test.go`) pins the exit-80 words.
 
 gc reads the typed word only when the handshake declares `input-outcome` AND
 `carrier.ops`, and the driving ops carry the input (gc
@@ -615,7 +615,7 @@ and ADR-0014 (D3, D4).
 | D0 delivery form | Out-of-tree RPP v0 executable via pack `[runtimes.rex]`. §9 records the op set and handshake; `gc runtime check` is the verifier. |
 | D1 mapping | session = city, tab = rig, pane = agent. §1; supported by `session.create` + `session.new_window` + `session.new_split`. |
 | D2 transport | Shell out to the CLI behind `rex.Client`; the socket protocol is undocumented and revision-numbered (§7). |
-| D3 server ownership | Never destroy what we did not create: the shared server (`server.stop` exists and must not be called), other sessions, legacy-labelled sessions, human panes. Do destroy what we did: our panes. The canonical `[city] <city>` session (created in the `FindSession`-miss branch of `internal/provider/provider.go`; the legacy `gc:<city>` label is accepted on read) is ours and **is** destroyed once its last pane is gone, behind the fail-closed empty check (§12, GCREX-31). A server-wide Rex app client is listed on every session, so the client list cannot gate that removal. Never touch the server itself: the one exception is a server the city owns, named by its record (ADR-0026). The version skew in §0 is another reason: it only moves on restart. An opt-in city-owned server is addressable with `GC_REX_SERVER` (`-S`, `gcrex-d3m0i`). The default stays the shared server. Stage 3 (`gcrex-ijj2z`) registers `server-stop` behind the ownership record: it stops only the recorded server (ADR-0026). |
+| D3 server ownership | Never destroy what we did not create: the shared server (`server.stop` exists and must not be called), other sessions, legacy-labelled sessions, human panes. Do destroy what we did: our panes. The canonical `[city] <city>` session (created in the `FindSession`-miss branch of `provider/internal/provider/provider.go`; the legacy `gc:<city>` label is accepted on read) is ours and **is** destroyed once its last pane is gone, behind the fail-closed empty check (§12, GCREX-31). A server-wide Rex app client is listed on every session, so the client list cannot gate that removal. Never touch the server itself: the one exception is a server the city owns, named by its record (ADR-0026). The version skew in §0 is another reason: it only moves on restart. An opt-in city-owned server is addressable with `GC_REX_SERVER` (`-S`, `gcrex-d3m0i`). The default stays the shared server. Stage 3 (`gcrex-ijj2z`) registers `server-stop` behind the ownership record: it stops only the recorded server (ADR-0026). |
 | D4 scope | Local server via the default socket or `-S <host>`; agents run on gc's host. RPP has no declaration for this. |
 | D5 sleep tier | Aim for `full` via `report-activity` plus `program_status` (OSC 7501 — emitted by the pane program; Pi does, and gc-managed Pi panes report under Rex). Fall back to `timed_only` if classification proves unreliable. |
 | D6 v1 breadth | Core `Provider` + idle/wait + relaunch + metadata sidecar + activity + attachment; skip `ExecProvider` and `DialogProvider`. |
@@ -816,7 +816,7 @@ and ADR-0014 (D3, D4).
   with `block.close` and never calls `session.close_window`. An empty owned
   session is left in place (above); `Stop` never destroys.
 - **Delivery and handshake (resolved, GCREX-5).** `gc-runtime-rex`
-  (`cmd/gc-runtime-rex`) is the out-of-tree RPP v0 dispatcher; `pack/pack.toml`
+  (`provider/cmd/gc-runtime-rex`) is the out-of-tree RPP v0 dispatcher; `pack/pack.toml`
   declares `[runtimes.rex]` with `command = "bin/gc-runtime-rex"` and `protocol = 0`,
   and both `gc runtime check rex` and `gc runtime conformance rex` pass against
   `testdata/city` on the pinned edge build (18/18 checks; conformance 27 of 67

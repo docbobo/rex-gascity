@@ -1,7 +1,7 @@
 # golangci-lint v2 configuration.
 #
-# .githooks/pre-commit runs `golangci-lint run` from the repo root and picks
-# this file up automatically. Run it by hand with:
+# .githooks/pre-commit runs `golangci-lint run` from provider/ and picks this
+# file up automatically. Run it by hand from provider/ with:
 #
 #     golangci-lint run ./...
 version: "2"

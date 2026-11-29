@@ -9,10 +9,10 @@ The rules in this file are repo-wide. Each subsystem also has a nested
 nested context file only when the working directory is inside that subtree, so
 read the file before you touch that area:
 
-- `internal/provider/AGENTS.md` — RPP v0 runtime semantics: sessions, panes,
-  state, meta, overlays.
-- `internal/rex/AGENTS.md` — the `rex` CLI client and the fake the e2e suites
-  drive.
+- `provider/internal/provider/AGENTS.md` — RPP v0 runtime semantics: sessions,
+  panes, state, meta, overlays.
+- `provider/internal/rex/AGENTS.md` — the `rex` CLI client and the fake the e2e
+  suites drive.
 - `ui/AGENTS.md` — the Gas City UI Rex extension: its tests, its version
   rule, and the single installer.
 
@@ -111,7 +111,7 @@ brief.
 
 Every claim about the Rex provider, RPP v0, or gc behavior needs two sources.
 Check it before it lands in code, docs, task notes, or a review. The provider
-sources are listed in `internal/provider/AGENTS.md`.
+sources are listed in `provider/internal/provider/AGENTS.md`.
 
 - Cite file and line (gc source) or test name and run (conformance, provider
   tests) for each claim.
@@ -171,7 +171,7 @@ An existing test may be the proof when it already fails for the bug. Name it.
 
 The provider and rex e2e suites run against the in-repo fake `rex`, so they
 need no Rex install. The fake's coverage and the live-server escape hatch are
-in `internal/provider/AGENTS.md` and `internal/rex/AGENTS.md`.
+in `provider/internal/provider/AGENTS.md` and `provider/internal/rex/AGENTS.md`.
 
 Docs, comments, formatting, and script wiring do not need a new test when the
 behavior does not change. Say "no behavior change" in the notes. Name the check
@@ -198,11 +198,12 @@ Do not bypass a hook with `--no-verify` to get past a finding. Fix the finding.
 Use `--no-verify` only when the hook itself is broken. Record why in the task
 notes.
 
-`.golangci.yml` pins the enabled linters (errcheck, govet, ineffassign,
-staticcheck, unused) and the exclusion policy. Run the whole repo by hand with:
+`provider/.golangci.yml` pins the enabled linters (errcheck, govet,
+ineffassign, staticcheck, unused) and the exclusion policy. Run the whole
+module by hand from `provider/`:
 
 ```sh
-golangci-lint run ./...
+cd provider && golangci-lint run ./...
 ```
 
 ## Build workflows

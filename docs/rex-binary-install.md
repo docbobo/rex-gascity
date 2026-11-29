@@ -266,7 +266,7 @@ that conflict and names the installed file to remove first.
 
 ## Tests
 
-- `cmd/gc-runtime-rex/doctor_fix_test.go` drives the real `fix.sh` the way
+- `provider/cmd/gc-runtime-rex/doctor_fix_test.go` drives the real `fix.sh` the way
   gc does. It puts fake `curl` and `gh` scripts on PATH. It covers the
   install, the gh fallback after a curl 404, and the checksum abort. The
   release assets delegate every other op to a provider built from source,

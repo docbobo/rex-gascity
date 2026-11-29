@@ -5,7 +5,8 @@
 #
 # The source is a local bare repository, so the check needs no network and no
 # GitHub auth. A fake curl serves the release assets, which are a real build of
-# cmd/gc-runtime-rex stamped with the fixture pack version. Case C covers the
+# provider/cmd/gc-runtime-rex stamped with the fixture pack version. Case C
+# covers the
 # documented sha: failure: a commit whose [pack] version has no release fails
 # at install and names the tag.
 #
@@ -76,8 +77,8 @@ source_url="file://$remote"
 # --- release assets served by the fake curl ---------------------------------
 
 mkdir -p "$work/release"
-go build -ldflags "-X main.buildVersion=$version" \
-  -o "$work/release/provider" "$repo/cmd/gc-runtime-rex" ||
+go -C "$repo/provider" build -ldflags "-X main.buildVersion=$version" \
+  -o "$work/release/provider" ./cmd/gc-runtime-rex ||
   fail "go build failed"
 for asset in \
   gc-runtime-rex_darwin_amd64 gc-runtime-rex_darwin_arm64 \
@@ -172,7 +173,7 @@ mkdir -p "$work/rex-state"
 # above still links the developer's rex onto $dev_tools, off the case PATH.
 # Build the in-repo fake under a hidden name so the wrapper can delegate every
 # non-version op to it.
-go build -o "$work/tools/.fakerex" "$repo/internal/rex/fakerex/fakebinary" ||
+go -C "$repo/provider" build -o "$work/tools/.fakerex" ./internal/rex/fakerex/fakebinary ||
   fail "fake rex build failed"
 rexmin=$(tr -d '[:space:]' < "$repo/pack/rex-min-version")
 rexapi=$(tr -dc '0-9' < "$repo/pack/rex-min-api-revision")

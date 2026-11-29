@@ -34,7 +34,7 @@ exit 2
 // matching version (with or without a leading v, and a dirty tree) exits 0, a
 // determined mismatch exits 2, and an undeterminable version warns (exit 1).
 func TestRexBinaryDoctorCheckVersionComparison(t *testing.T) {
-	scriptBytes, err := os.ReadFile(filepath.Join("..", "..", "pack", "doctor", "rex-binary", "run.sh"))
+	scriptBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "pack", "doctor", "rex-binary", "run.sh"))
 	if err != nil {
 		t.Fatalf("read doctor script: %v", err)
 	}
@@ -106,7 +106,7 @@ func TestRexBinaryDoctorCheckVersionComparison(t *testing.T) {
 // names a path that is not executable, so the check must report the rex CLI
 // not executable and say how to fix it, not accept the bad value.
 func TestRexBinaryDoctorCheckBadRexBin(t *testing.T) {
-	scriptBytes, err := os.ReadFile(filepath.Join("..", "..", "pack", "doctor", "rex-binary", "run.sh"))
+	scriptBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "pack", "doctor", "rex-binary", "run.sh"))
 	if err != nil {
 		t.Fatalf("read doctor script: %v", err)
 	}

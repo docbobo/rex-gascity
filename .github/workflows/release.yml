@@ -20,8 +20,9 @@ permissions:
   contents: write
 
 env:
-  # go.mod has no toolchain line, so an unpinned setup-go picks whatever the
-  # runner defaults to and a toolchain bump can silently change the build.
+  # provider/go.mod has no toolchain line, so an unpinned setup-go picks
+  # whatever the runner defaults to and a toolchain bump can silently change the
+  # build.
   GO_VERSION: "1.27.3"
 
 jobs:
@@ -84,9 +85,9 @@ jobs:
         run: |
           asset="gc-runtime-rex_${GOOS}_${GOARCH}"
           mkdir -p dist
-          CGO_ENABLED=0 go build -trimpath \
+          CGO_ENABLED=0 go -C provider build -trimpath \
             -ldflags "-X main.buildVersion=$VERSION" \
-            -o "dist/$asset" ./cmd/gc-runtime-rex
+            -o "$GITHUB_WORKSPACE/dist/$asset" ./cmd/gc-runtime-rex
           echo "ASSET=$asset" >>"$GITHUB_ENV"
       # Each runner executes the binary for its own platform, so all four
       # assets are proved, not just the linux/amd64 one.

@@ -82,8 +82,8 @@ echo "release notes: $bullets per-PR bullet(s)"
 
 # Every per-PR bullet must be user-facing. A bullet for a PR that only touches
 # docs/ or adr/, or only Markdown files, is release-note noise: the operator
-# has rejected those. A mixed PR still passes; pack/commands/, ui/, cmd/ and
-# internal/ are user-facing. A PR whose file list cannot be read is skipped
+# has rejected those. A mixed PR still passes; pack/commands/, ui/ and
+# provider/ are user-facing. A PR whose file list cannot be read is skipped
 # with a warning, so a network blip does not fail the gate.
 for n in $(printf '%s\n' "$body" | sed -n 's/^- #\([0-9][0-9]*\) — .*/\1/p' | sort -u); do
   if ! files=$("$GH" pr view "$n" --repo "$slug" --json files -q '.files[].path' 2>/dev/null); then

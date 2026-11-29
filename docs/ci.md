@@ -45,7 +45,7 @@ cache and `pack-verify` lands near 105 s.
 ## Caches
 
 `actions/setup-go` runs with `cache: true` and
-`cache-dependency-path: go.mod`. This repository has no Go dependencies, so
+`cache-dependency-path: provider/go.mod`. This repository has no Go dependencies, so
 `go.sum` does not exist and the default cache key would be skipped. The Go
 build cache then makes `go install gc@pin` cheap once it is warm: the first
 cold build in the 45286698759 run took 301-338 s, and later runs link from

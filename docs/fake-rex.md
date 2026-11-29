@@ -1,6 +1,6 @@
 # Fake Rex for Tests
 
-`internal/rex/fakerex` builds a fake `rex` executable that the provider e2e
+`provider/internal/rex/fakerex` builds a fake `rex` executable that the provider e2e
 suites drive by default. The real `cli.Client` runs unmodified against this
 binary, so argv, wire shapes, paging, and child processes are exercised. No
 real Rex application, server, or network is involved.
@@ -20,8 +20,8 @@ explicit opt-in, not the normal path. Any other `REX_E2E` value fails the
 test, so `REX_E2E=1` never silently means the fake.
 
 ```sh
-REX_E2E=1 go test ./internal/provider -run TestE2E -v
-REX_E2E=1 go test ./cmd/gc-runtime-rex -run TestE2E -v
+REX_E2E=1 go -C provider test ./internal/provider -run TestE2E -v
+REX_E2E=1 go -C provider test ./cmd/gc-runtime-rex -run TestE2E -v
 ```
 
 ## What the fake emulates
@@ -58,10 +58,10 @@ REX_E2E=1 go test ./cmd/gc-runtime-rex -run TestE2E -v
 
 ## One model of session state
 
-`internal/rex/fakerex/fakestate` owns every session, window, and block
+`provider/internal/rex/fakerex/fakestate` owns every session, window, and block
 transition: focus advancing to the window's first surviving block on close,
 an emptied tab going away, the active-window id clearing with it, and
-`session.move_window`'s order. The binary fake and `internal/rex/faketest`
+`session.move_window`'s order. The binary fake and `provider/internal/rex/faketest`
 both call those transitions, so the in-process fake cannot drift from the
 binary on them.
 
@@ -71,7 +71,7 @@ transition, and projects the result back. There is no cached state, so a
 test's direct field write is authoritative for the next call. Geometry
 (`Block.Rect`) stays outside `fakestate` and is carried over by block id.
 
-`internal/rex/conformance` holds the acceptance suite both doubles run: the
+`provider/internal/rex/conformance` holds the acceptance suite both doubles run: the
 in-process `faketest.Fake` and the real `cli.Client` against the fake binary.
 A behavior belongs there once both must agree on it; a fake-specific quirk
 stays in that fake's own tests.
@@ -121,5 +121,5 @@ The CI conformance job installs the real rex archive for the
 the coverage a contributor gets without Rex. Conformance remains the gate on
 the real CLI and server.
 
-The fake's own contract test (`internal/rex/fakerex/contract_test.go`) reads
+The fake's own contract test (`provider/internal/rex/fakerex/contract_test.go`) reads
 `docs/REX-CONTRACT.md`. It fails when the fake and the pinned contract drift.

@@ -129,18 +129,18 @@ func fixLayout(t *testing.T, version string) (packDir, home, binDir, releaseDir 
 			t.Fatalf("mkdir %s: %v", d, err)
 		}
 	}
-	installBytes, err := os.ReadFile(filepath.Join("..", "..", "pack", "install.sh"))
+	installBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "pack", "install.sh"))
 	if err != nil {
 		t.Fatalf("read install.sh: %v", err)
 	}
-	fixBytes, err := os.ReadFile(filepath.Join("..", "..", "pack", "doctor", "rex-binary", "fix.sh"))
+	fixBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "pack", "doctor", "rex-binary", "fix.sh"))
 	if err != nil {
 		t.Fatalf("read fix.sh: %v", err)
 	}
 	writeExecutable(t, filepath.Join(packDir, "install.sh"), installBytes)
 	writeExecutable(t, filepath.Join(checkDir, "fix.sh"), fixBytes)
 	writeExecutable(t, filepath.Join(binDir, "curl"), []byte(fakeCurl))
-	libBytes, err := os.ReadFile(filepath.Join("..", "..", "pack", "bin", "_lib.sh"))
+	libBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "pack", "bin", "_lib.sh"))
 	if err != nil {
 		t.Fatalf("read _lib.sh: %v", err)
 	}
