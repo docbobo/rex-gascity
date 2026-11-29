@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -500,4 +502,62 @@ func TestCloseExpandsSurvivingPane(t *testing.T) {
 	if got, want := leaf(next).Rect, [4]float64{0.5, 0, 0.5, 0.5}; got != want {
 		t.Errorf("next rect = %v, want %v", got, want)
 	}
+}
+
+// TestDestroyHangsUpEveryPane keeps destroy from removing a session while its
+// panes still run. A cleanup can only kill pids the state still records, so a
+// pane that outlived destroy was never reaped, and its wrapper's exit record
+// landed in the state dir while t.TempDir's RemoveAll was running -- the
+// cleanup then failed with ENOTEMPTY on the out/ directory.
+func TestDestroyHangsUpEveryPane(t *testing.T) {
+	f := fakerex.New(t)
+	c, sid, stubborn := start(t, f, "stubborn", "/bin/sh", "-c", "trap '' TERM; echo ready; sleep 60")
+	_, graceful, err := c.NewWindow(ctx(t), sid, "Rig: Graceful",
+		spec("graceful", "/bin/sh", "-c", `trap 'sleep 0.3; exit 0' TERM; echo ready; sleep 60`))
+	if err != nil {
+		t.Fatalf("NewWindow: %v", err)
+	}
+	// "ready" is echoed after the trap is installed, so the panes are past
+	// their startup before destroy hangs them up.
+	for _, id := range []rex.BlockID{stubborn, graceful} {
+		waitReady(t, c, sid, id)
+	}
+	_, _, gb, err := f.State(t).Block(string(graceful))
+	if err != nil {
+		t.Fatalf("block %s: %v", graceful, err)
+	}
+	_, _, sb, err := f.State(t).Block(string(stubborn))
+	if err != nil {
+		t.Fatalf("block %s: %v", stubborn, err)
+	}
+	t.Cleanup(func() {
+		for _, pid := range []int{sb.PID, gb.PID} {
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
+	})
+
+	if err := c.DestroySession(ctx(t), sid); err != nil {
+		t.Fatalf("DestroySession: %v", err)
+	}
+	if !groupGone(sb.PID) {
+		t.Errorf("stubborn pane process group %d still runs after DestroySession", sb.PID)
+	}
+	// The graceful pane's own trap exits shortly after SIGTERM; its wrapper
+	// records that exit before destroy returns.
+	if _, err := os.Stat(fakestate.ExitPath(f.Dir, string(graceful))); err != nil {
+		t.Errorf("graceful pane %s has no exit record after DestroySession: %v", graceful, err)
+	}
+}
+
+// waitReady polls the block's output until it has echoed ready.
+func waitReady(t *testing.T, c *cli.Client, sid rex.SessionID, bid rex.BlockID) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if out, err := c.BlockFormat(ctx(t), sid, bid); err == nil && strings.Contains(out, "ready") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("block %s did not echo ready within 10s", bid)
 }

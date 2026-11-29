@@ -39,6 +39,10 @@ import (
 // 983040 content bytes and pages larger captures through blob_read.
 const formatCap = 983040
 
+// paneGrace bounds how long a pane gets to hang up before its process group is
+// killed.
+const paneGrace = 2 * time.Second
+
 // blobDefault is blob_read's default page size, clamped to formatCap.
 const blobDefault = 49152
 
@@ -995,7 +999,7 @@ func stopPane(dir, blockID string, pid int) {
 		return
 	}
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(paneGrace)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(fakestate.ExitPath(dir, blockID)); err == nil {
 			return
@@ -1005,12 +1009,62 @@ func stopPane(dir, blockID string, pid int) {
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 }
 
+// killSession hangs up every pane in the session and returns only once those
+// panes are gone. destroy and `session kill` drop the session from state, so a
+// later cleanup can no longer find these pids: a pane left running would write
+// its wrapper's exit record into the state dir while t.TempDir's RemoveAll is
+// running, and the cleanup then fails with ENOTEMPTY on out/.
 func killSession(dir string, s *fakestate.Session) {
+	var blocks []*fakestate.Block
 	for _, w := range s.Windows {
 		for _, b := range w.Blocks {
-			signalPane(b, syscall.SIGTERM)
+			if b.PID <= 0 {
+				continue
+			}
+			_ = syscall.Kill(-b.PID, syscall.SIGTERM)
+			blocks = append(blocks, b)
 		}
 	}
+	if len(blocks) == 0 {
+		return
+	}
+	// The wrapper records the exit in its TERM trap, so wait for every record
+	// before killing a pane that refused to hang up.
+	deadline := time.Now().Add(paneGrace)
+	for time.Now().Before(deadline) && !allExited(dir, blocks) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, b := range blocks {
+		_ = syscall.Kill(-b.PID, syscall.SIGKILL)
+	}
+	for deadline = time.Now().Add(paneGrace); time.Now().Before(deadline); {
+		if !anyGroupAlive(blocks) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// allExited reports whether every pane's wrapper recorded its exit.
+func allExited(dir string, blocks []*fakestate.Block) bool {
+	for _, b := range blocks {
+		if _, err := os.Stat(fakestate.ExitPath(dir, b.ID)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// anyGroupAlive reports whether any pane's process group still has a live
+// member. A zombie is not live: it still answers a group signal but has
+// already exited.
+func anyGroupAlive(blocks []*fakestate.Block) bool {
+	for _, b := range blocks {
+		if groupAlive(b.PID) {
+			return true
+		}
+	}
+	return false
 }
 
 // startPane launches the block's argv detached. The output file is created
@@ -1046,18 +1100,38 @@ func startPane(dir string, b *fakestate.Block) (*fakestate.Block, error) {
 	// The wrapper records the program's exit code, which outlives this CLI
 	// process; "$@" is the launched argv. The trap keeps a group signal from
 	// killing the wrapper before it can record the exit. The record is moved
-	// into place so a poller never reads a half-written file.
+	// into place so a poller never reads a half-written file. The ready marker
+	// is created once the traps are installed, so a signal sent right after
+	// the launch cannot beat them and leave the pane without an exit record.
 	const wrapper = `put_exit() { printf '%d' "$1" > "$FAKEREX_EXIT.tmp" && mv "$FAKEREX_EXIT.tmp" "$FAKEREX_EXIT"; }
 trap 'put_exit 130; exit 130' INT TERM
+: > "$FAKEREX_READY"
 "$@"; put_exit $?`
+	ready := fakestate.ReadyPath(dir, b.ID)
+	_ = os.Remove(ready)
 	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, "fakerex"}, b.Command...)...)
-	cmd.Env = append(os.Environ(), "FAKEREX_EXIT="+fakestate.ExitPath(dir, b.ID))
+	cmd.Env = append(os.Environ(),
+		"FAKEREX_EXIT="+fakestate.ExitPath(dir, b.ID),
+		"FAKEREX_READY="+ready)
 	cmd.Dir = b.Cwd
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("%w: launch %v: %v", fakestate.ErrFail, b.Command, err)
 	}
+	deadline := time.Now().Add(paneGrace)
+	for {
+		if _, err := os.Stat(ready); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+			return nil, fmt.Errorf("%w: pane %s did not start", fakestate.ErrFail, b.ID)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	_ = os.Remove(ready)
 	b.PID = cmd.Process.Pid
 	_ = cmd.Process.Release()
 	return b, nil
