@@ -26,7 +26,14 @@ are the provider's public start, peek and nudge surface;
 `Start`, `Peek`, `Nudge` and `NudgeImmediate` are deleted. The idempotent start
 is deleted as a representable state, not deprecated: a second `StartNew` for a
 live pane is refused with `ErrAlreadyRunning`, and a caller that must replace a
-pane calls `Stop` first. `TestProviderExposesOnlyPortEntryPoints`
+pane calls `Stop` first. Two qualifiers belong to that refusal:
+
+- `FreshOnly` with any stored record, live or dead, returns
+  `ErrFreshCollision` before the liveness check, so callers must handle both
+  errors.
+- A stale record can hide a live pane from the liveness gate. `StartNew` then
+  resolves and adopts that pane instead of returning `ErrAlreadyRunning`, so a
+  successful return does not prove the pane was newly created. `TestProviderExposesOnlyPortEntryPoints`
 (`provider/internal/provider/entrypoints_test.go`) reflects on the exported
 method set, so a deleted method cannot quietly return.
 
