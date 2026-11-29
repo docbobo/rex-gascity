@@ -1,55 +1,85 @@
 -- Gas City UI for Rex.
 --
--- ~/.config/rex/user.lua loads this file with dofile. Settings come from
--- ~/.config/rex/gascity.lua, or from the file $REX_GASCITY_CONFIG names.
+-- The Control Center is the Gas City extension's single entry point. It opens a
+-- menu of Gas City actions and runs the one that is picked. Today it holds one
+-- placeholder entry.
+
+-- The prompt API landed in control API revision 17. An older server has no
+-- rex.ui, or a rex.ui without the function. That is "unsupported", not a crash
+-- and not an error: the caller returns without sending anything.
+local function prompt(kind, opts)
+	local ui = rex.ui
+	local fn = type(ui) == "table" and ui[kind] or nil
+	if type(fn) ~= "function" then
+		rex.log(
+			"warn",
+			"rex.ui." .. kind .. " needs control API revision 17. This server is older"
+		)
+		return nil, "unsupported"
+	end
+	return fn(opts)
+end
+
+-- The Control Center entries, in the order the menu shows them.
 --
--- Rex has no notion of an extension directory, so the checkout is found from
--- this file's own path. Modules are resolved against lua/ and their cache
--- entries are dropped first, so `rex config reload` picks up edits.
+-- Each entry has a stable id and a title, and does its work in `run`. The menu
+-- calls `run` directly rather than through rex.invoke, because a prompt does not
+-- work in an action that rex.invoke runs.
+--- One Control Center entry.
+---@class GascityMenuEntry
+---@field id string
+---@field title string
+---@field subtitle? string
+---@field icon? string
+---@field run fun(ctx: RexContext): any
 
--- Rex reports the source without the leading "@" the stand-alone Lua
--- interpreter adds, so both forms are accepted.
-local source = (debug.getinfo(1, "S") or {}).source or ""
-local root = source:gsub("^@", ""):match("^(.*)/[^/]+$")
-if root == nil then
-	rex.log("error", "gascity: cannot find the extension directory from " .. source)
-	return
-end
+---@type GascityMenuEntry[]
+local entries = {
+	{
+		id = "hello_world",
+		title = "Hello World",
+		run = function()
+			rex.log("info", "gascity: Hello World")
+			return { output = "Hello World" }
+		end,
+	},
+}
 
-package.path = root .. "/lua/?.lua;" .. root .. "/lua/?/init.lua;" .. package.path
-for _, name in ipairs({
-	"text",
-	"ansi",
-	"config",
-	"pane",
-	"gc",
-	"probe",
-	"machine",
-	"rigs",
-	"run",
-	"mail",
-	"send",
-	"report",
-	"status",
-	"catalogue",
-	"client",
-	"stopcity",
-	"actions",
-}) do
-	package.loaded["gascity." .. name] = nil
-end
+rex.action({
+	name = "gascity_control_center",
+	title = "Gas City: Control Center",
+	description = "Open the Gas City Control Center.",
+	category = "Gas City",
+	keywords = "gascity control center menu",
+	run = function(ctx)
+		local items = {}
+		for _, entry in ipairs(entries) do
+			items[#items + 1] = {
+				id = entry.id,
+				title = entry.title,
+				subtitle = entry.subtitle,
+				icon = entry.icon,
+			}
+		end
 
-local config = require("gascity.config")
-local actions = require("gascity.actions")
+		local picked, why = prompt("pick", {
+			title = "Gas City",
+			placeholder = "Filter commands",
+			confirm = "Run",
+			items = items,
+		})
+		if picked == nil then
+			if why ~= "cancelled" and why ~= "unsupported" then
+				rex.log("warn", "gascity_control_center: " .. tostring(why or "no answer"))
+			end
+			return nil
+		end
 
-actions.register({
-	root = root,
-	config = config.resolve(os.getenv("REX_GASCITY_CONFIG") or config.default_path()),
-	pane = require("gascity.pane"),
-	machine = require("gascity.machine"),
-	rigs = require("gascity.rigs"),
-	run = require("gascity.run"),
-	send = require("gascity.send"),
-	report = require("gascity.report"),
-	status = require("gascity.status"),
+		for _, entry in ipairs(entries) do
+			if entry.id == picked then
+				return entry.run(ctx)
+			end
+		end
+		return nil
+	end,
 })

@@ -1,37 +1,305 @@
-## Scope
+# Rex Configuration
 
-`ui/` is the Gas City UI, a Rex Lua extension. The repo-wide rules in the root
-`AGENTS.md` apply here; this file adds only local invariants. User docs are
-`ui/README.md` and `docs/rex-gascity-ui.md`.
+Rex configuration is Lua. It lives in one file, `init.lua`, and is read by
+the **Rex server**, not the client. Rex runs without any configuration; add a
+file when you want to change something.
 
-## Tests
+Upstream docs: <https://www.superlogical.com/rex/docs/customize> (every page is
+also available as markdown by appending `.md`, and all pages in one file at
+<https://www.superlogical.com/rex/docs/llms-full.txt>).
 
-- Run `lua ui/tests/run.lua` from the repo root (Lua 5.1 or LuaJIT). It uses a
-  stub `rex`, so it needs no Rex install.
-- The installer is POSIX sh. Its tests are shell tests:
-  `pack/tests/check-ui-installer.sh` and `pack/tests/check-doctor-rex-ui.sh`.
-- A behavior change lands with the named test that fails without it.
+## Location and reload
 
-## Invariants
+- macOS/Linux: `$XDG_CONFIG_HOME/rex/init.lua`, else `~/.config/rex/init.lua`.
+- Windows: `%AppData%\rex\init.lua`.
+- `REX_CONFIG` overrides the path. It must be set in the **server** process
+  environment, since the server reads the file.
+- Rex does **not** watch the file. After editing, run `rex config reload` on
+  the machine running the server. It is refused over a remote connection.
+- `require("keys")` loads other Lua files stored beside `init.lua`.
+- Lua 5.1 with the full standard library, except `io.popen` and `os.execute`
+  (they raise an error). Use `rex.exec` instead.
 
-- `ui/version` must equal `[pack] version` in `pack/pack.toml`.
-  `pack/tests/check-ui-version.sh` enforces it. Bump `pack/pack.toml` and
-  `ui/version` only in release prep, never in a feature change.
-- The README release block (the `## Status:` heading, the current-release
-  paragraph and the install version pins) belongs to `pack/mark-released.sh`
-  alone. Do not edit it by hand or in a feature change.
-- The extension never edits `init.lua` or any other Rex config file. Lua code
-  here only reads settings (`~/.config/rex/gascity.lua`).
-- `ui/install.sh` is the only host-side writer. It writes the stub
-  `gascity-ui.lua`, one marked block in `init.lua`, and the cache copy. It never
-  writes `gascity.lua` or a file that `init.lua` loads. Do not add a second
-  writer, and do not copy this logic into `pack/doctor/rex-ui/`: the doctor
-  fix calls `ui/install.sh`.
-- The installer decides with `rex config check --json`, never with the
-  server's action list. Keep it that way: the list is stale until
-  `rex config reload`. The list may only decide whether to try that reload
-  once after the block is appended. A failed reload never changes the verdict.
-- Never index `rex.ui` outside the `prompt` helper in
-  `lua/gascity/actions.lua`. A server older than control API revision 17 has no
-  `rex.ui`; the helper logs once and returns `nil, "unsupported"`.
-- `ui/` carries no Go and no pack files. `pack/` carries no Lua.
+Validate without applying, on any file:
+
+```sh
+rex config check              # your own file
+rex config check draft.lua    # another file
+```
+
+It prints the loaded changes (`bindings`, `removals`, `modes`, `actions`,
+`settings`, `resume rules`) and exits 1 on any error.
+
+## Execution model
+
+`init.lua` runs top to bottom on every load. Load-time is for **defining**
+things (`rex.bind`, `rex.action`, `rex.set`, `rex.host`). Callbacks (`run`
+functions, key functions, event handlers) are deferred until invoked. Rex API
+calls such as `rex.session.new_window` do **not** work at load time (no client
+yet); they warn and the rest of the file still loads.
+
+- A bad `rex` call is skipped; the rest of the file loads. A Lua syntax error
+  fails the whole load; on reload the last good load's bindings and actions
+  stay in force.
+- To run Lua once, top to bottom, against a live session, write a script and
+  run it with `rex do` instead.
+
+### Where each function works
+
+| Function | Config (load) | Config (later) | Script (load) | Script (later) |
+| --- | --- | --- | --- | --- |
+| `rex.bind`, `rex.unbind` | yes | functions only | no effect | no effect |
+| `rex.mode`, `rex.bindings`, `rex.modes` | yes | error | no effect | error |
+| `rex.action` | yes | error | yes | error |
+| `rex.host`, `rex.set`, `rex.match.*` | yes | `match.*` only | no effect | `match.*` only |
+| `rex.on` | warning | error | yes | error |
+| `rex.call`, `rex.session.*`, `rex.block.call` | fails | yes | yes | yes |
+| `rex.invoke`, `rex.client.queue` | warning / error | yes | yes | yes |
+| `rex.exec`, `rex.exec.start`, `rex.layout.*`, `rex.json.*`, `rex.log` | yes | yes | yes | yes |
+| `rex.sleep`, `rex.wait`, `rex.stop`, `rex.after`, `rex.every` | missing | missing | yes | yes |
+| `rex.args`, `rex.session_id`, `rex.block_id` | missing | missing | yes | yes |
+
+`no effect` = accepted but useless (a script's bindings never reach the
+server). `missing` = the name is `nil`. `fails` = returns `nil` + error and
+warns.
+
+## Keyboard shortcuts
+
+```lua
+rex.bind(key, action[, args])
+rex.bind(key, fn)          -- fn(ctx, ev), return true if handled; not allowed in a mode
+rex.unbind(key[, target])  -- target = action name or function; removes this file's bindings
+```
+
+- Key syntax: zero or more modifiers plus one key, joined by `+`, e.g.
+  `shift+cmd+d`. Case and modifier order don't matter.
+- Modifiers and aliases: `cmd` (`command`, `super`, `meta`, `win`), `ctrl`
+  (`control`), `alt` (`opt`, `option`), `shift`.
+- Key names: `a`, `1`, `,`, plus `enter`, `escape`, `tab`, `space`,
+  `backspace`, `delete`, arrows, `home`, `end`, `pageup`, `pagedown`,
+  `f1`–`f12`.
+- Keys follow keyboard layout. For a physical key, use its US-layout name in
+  brackets, e.g. `ctrl+[KeyA]` (W3C `KeyboardEvent.code` values). Write the
+  key **without** shift applied (`cmd+shift+=`, not `cmd++`).
+- Resolution order, low to high: client defaults → configuration file →
+  shortcuts set in the app itself. The newest binding for a key wins.
+- Actions come from the client: `rex client ls` then
+  `rex -C <label> actions`. Custom actions are listed by `rex actions`.
+
+Debug: `rex keymap` prints each loaded binding with its source file:line and
+the modes loaded.
+
+## Key sequences
+
+Two or more keys pressed in turn, joined by `>`:
+
+```lua
+rex.bind("ctrl+b>c", "client.tab.new")
+rex.bind("ctrl+x>ctrl+k>s", "session.switch")
+```
+
+- Escape cancels a sequence partway.
+- A key either runs an action immediately or starts a sequence, never both.
+  If bound both ways, the newer binding wins. A file sequence also hides a
+  client default for its first key.
+- `rex.unbind("ctrl+b>c")` removes that sequence; `rex.unbind("ctrl+b")`
+  removes only the plain binding. A future change will allow prefix removal.
+- In a function, `ev.keybinding` is the last key and `ev.prefix` lists keys
+  before it.
+
+## Key modes
+
+A named set of shortcuts active only while the mode is on. Bind with
+`mode/key`:
+
+```lua
+rex.bind("cmd+r", "client.mode.enter", { name = "resize" })
+rex.bind("resize/left", "pane.resize", { direction = "left" })
+
+rex.mode("resize", { exclusive = true })  -- ignore unbound keys while active
+```
+
+- Mode names: lowercase letters, digits, `_`, `-`.
+- Actions: `client.mode.enter` (`name`, optional `once = true`),
+  `client.mode.exit`, `client.mode.exit_all`. Escape leaves the current mode
+  unless rebound.
+- Modes nest; the most recent is checked first. A binding in a mode must name
+  an action.
+- `rex.unbind("resize/left")` removes and **blocks** the key in the mode;
+  add an action name to remove without blocking. `rex.unbind{ mode = "resize" }`
+  removes the whole mode.
+
+## Custom actions
+
+```lua
+rex.action{
+  name  = "scratch",                 -- lowercase letters, digits, underscores; no dot
+  title = "Open Scratch Window",     -- command palette text
+  run   = function(ctx, args) ... end,
+  description = "...", category = "Actions", keywords = "...",
+  args  = { file = "string", ratio = "number?" },  -- or a JSON Schema table
+  repeats = false,
+}
+rex.bind("shift+cmd+n", "scratch")
+```
+
+- Dotted names (`pane.split`) belong to clients/blocks; custom names never
+  contain a dot.
+- Arg types: `string`, `number`, `integer`, `boolean`, `object`, `array`,
+  `any`; trailing `?` optional. Declared args are type-checked (client warns,
+  CLI rejects).
+- `run(ctx, args)`: `ctx` has `session_id`, `block_id`, `client_id`,
+  `origin` (`key`/`palette`/`cli`/`api`/`script`), `server`. API calls
+  default to the action's session. The return value is the action result
+  (printed as JSON by the CLI).
+- A failed API call returns `nil, err` and does not raise; check the second
+  value when it matters. `error(msg)` fails the action and reports it.
+- Run it: bind a key, search the palette by title, or `rex do <name> k=v`.
+  `rex actions` lists loaded custom actions. `rex do <file> --action <name> k=v`
+  loads a file and runs one action without touching the running config.
+- `rex.invoke(name[, args])` calls another action (nests up to 16 deep).
+- `rex.client.queue(name[, args])` asks the client to run one of its own
+  actions (e.g. `pane.zoom`); queued actions run after `run` returns and are
+  discarded if it fails. Requires a client (needs Remote Control on).
+- `rex.exec(argv[, opts])` runs a command and returns `code`, `signal`,
+  `stdout`, `stderr`, `timed_out`, `ok`. A non-zero exit is a result, not an
+  error. `opts`: `cwd`, `env`, `clear_env`, `stdin`, `timeout`, `stdout`,
+  `stderr`, `text`. While an action waits, the server still handles keys.
+  Use `rex.exec.start(argv, { detach = true })` for a command that outlives
+  the action.
+
+## Custom UI
+
+An action can pause and ask the person, in the command palette:
+
+```lua
+local name, why = rex.ui.input{ title = "New branch", placeholder = "feature/", value = "feature/", confirm = "Create branch" }
+local dir, why  = rex.ui.pick{ title = "Open project", items = { { id = "/p", title = "p", subtitle = "~/p", icon = "folder" } } }
+```
+
+- `rex.ui.input` fields: `title` (required), `placeholder`, `value`,
+  `confirm`, `timeout` (default 300s, max 3600).
+- `rex.ui.pick` adds `items` (max 2000); each item: `id` (required, unique),
+  `title`, `subtitle`, `icon`, `detail`, `selected`. Item may be a plain
+  string. Icons: `document`, `folder`, `branch`, `terminal`, `code`,
+  `server`, `database`, `package`, `globe`, `link`, `person`, `tag`, `clock`,
+  `star`, `gear`, `plus`.
+- `multiple = true` ticks many, returns ids in `items` order.
+  `allow_other = true` accepts typed text, returns `{ text = "..." }`. The two
+  can't combine.
+- No answer returns `nil, reason, detail`; reason is one of `cancelled`,
+  `timeout`, `no_client`, `unsupported`, `busy`, `failed`. Check the reason,
+  not `detail`.
+- A prompt only works inside an action's `run` and functions it calls
+  directly — not in a key function, `rex.on` handler, config top level,
+  `pcall`/`xpcall`, `rex.invoke`, or library callbacks. To ask from a key,
+  define an action and bind the key to its name.
+- Every connected app is asked; first answer wins. `rex do` waits too
+  (`--timeout`).
+- Apps see `client_prompt_requested` / `client_prompt_ended` and answer with
+  `client.reply` (control API revision 17).
+
+## Settings and resume rules
+
+`rex.set(key, value)` sets a dot-delimited setting. Unknown keys warn, not
+error. Settings only apply while the file loads. Today settings are only used
+for resume rules; a future Rex will use the same interface for general
+settings.
+
+Resume rules decide which programs Rex resumes when it restores a session.
+Built-ins: `claude`, `codex`, `copilot`, `crush`, `gemini`, `opencode`, `pi`.
+
+```lua
+rex.set("resume.defaults", false)                      -- turn off all built-ins
+rex.set("resume.trust.codex", false)                   -- remove one rule
+rex.set("resume.trust.claude.dir", "~/code")           -- restrict to directories
+rex.set("resume.trust.claude.dir", { "~/code", "/srv/work" })
+rex.set("resume.trust.claude.flags.--model", "drop")   -- keep/drop/refuse a flag
+rex.set("resume.trust.claude.flags.--dangerously-skip-permissions", false)
+```
+
+- A rule has `command` (list: program name/path, then fixed strings,
+  alternates `{ "--resume", "-r" }`, and matchers), `flags`, `dir`.
+- Matchers: `rex.match.uuid`, `rex.match.id`, `rex.match.name` (all take
+  `{ prefix = "..." }`), `rex.match.under(dir)`, `rex.match.any` (detect
+  rules only). `~` is the server user's home.
+- With `flags`, a program started with an unlisted flag is not resumed.
+  Flag value kinds: `"none"`, `1`, `"optional"`, `"many"`; action is
+  `"keep"`/`"drop"`/`"refuse"` (or `false`).
+- `except = { "run", "server" }` excludes subcommands (needs `flags`).
+- `detect = true` resumes a program that doesn't report (e.g. `ssh`, `htop`);
+  `run = { ... }` says what to start when the process list differs from the
+  launch command (e.g. `npm run dev`).
+- Changing a built-in: set only the member you want
+  (`resume.trust.<rule>.<member>`). Setting the whole rule replaces it.
+
+Debug: `rex config check` lists rules in force and warnings; `rex block call -b
+"$REX_BLOCK" program_resume_records` shows `untrusted_reason` values.
+
+## Events (`rex.on`) — scripts only
+
+`rex.on` works only in a script run with `rex do`, never in `init.lua`:
+
+```lua
+rex.on("terminal.pwd_changed", function(ctx, ev) ... end)
+```
+
+- `ev` holds event fields; `ctx` has `session_id`, and `block_id` for a block
+  event. API calls default to the event's session.
+- Event names: session/server types (`window_created`, `block_closed`, ...),
+  per-block kinds (`terminal.pwd_changed`, `terminal.bell`,
+  `terminal.child_exited`, ...), or `block_event` for all. A misspelled name
+  is not an error — it is simply never called.
+- Scope: the current session, `-s <label>`, or `--all`.
+- Stop with `rex.stop(code)`, `--for 10m`, session destruction, or Ctrl-C.
+- A handler error is printed and the script keeps running (`--fail-fast` to
+  stop). Use `rex.after`/`rex.every` for deferred work instead of sleeping.
+- `rex.wait(event[, filter][, timeout])` blocks for one event; use it for
+  sequential scripts.
+
+## Lua API quick index
+
+- Key bindings: `rex.bind`, `rex.unbind`, `rex.mode`, `rex.bindings`,
+  `rex.modes`.
+- Actions: `rex.action`, `rex.invoke`, `rex.client.queue`.
+- Rex calls (return result or `nil, err`): `rex.session.<method>(args)`
+  (`view`, `new_window`, `new_split`, `new_layer`, `focus_direction`,
+  `set_block_label`, `resize_pane`, ...), `rex.call(method[, args])`,
+  `rex.block.call(creator, method[, args])`.
+  Terminal methods: `format`, `process`, `pwd`, `title`, `size`, `write`,
+  `reset`, `resize`, `set_theme`, `program_status`, `list_dir`.
+- Layouts: `rex.layout.block{ flavor, options }`,
+  `rex.layout.horizontal(ratio, a, b)`, `rex.layout.vertical(ratio, a, b)`.
+  Terminal options: `command`, `shell`, `cwd`, `initial_input`, `exit`.
+- Events/timers/values (scripts): `rex.on`, `rex.wait`, `rex.sleep`,
+  `rex.stop`, `rex.after`, `rex.every`, `rex.args`, `rex.session_id`,
+  `rex.block_id`.
+- Commands/util: `rex.exec`, `rex.exec.start`, `rex.json.encode/decode`,
+  `rex.log`.
+- Hosts: `rex.host{ label, endpoints|endpoint, id, icon }`, `rex.servers()`,
+  `rex.server(label)`.
+- Discover the API: `rex api list`, `rex api describe <method>`,
+  `rex actions`, `rex client ls`, `rex --help`, `rex COMMAND --help`.
+
+## Documentation links
+
+- Customize index: <https://www.superlogical.com/rex/docs/customize>
+- Configuration file: <https://www.superlogical.com/rex/docs/customize/config>
+- Keyboard shortcuts: <https://www.superlogical.com/rex/docs/customize/keyboard-shortcuts>
+- Key sequences: <https://www.superlogical.com/rex/docs/customize/key-sequences>
+- Key modes: <https://www.superlogical.com/rex/docs/customize/key-modes>
+- Custom actions: <https://www.superlogical.com/rex/docs/customize/actions>
+- Custom UI: <https://www.superlogical.com/rex/docs/customize/custom-ui>
+- Resume rules: <https://www.superlogical.com/rex/docs/customize/resume-rules>
+- Lua API reference: <https://www.superlogical.com/rex/docs/reference/lua>
+- Events reference: <https://www.superlogical.com/rex/docs/reference/events>
+- CLI commands: <https://www.superlogical.com/rex/docs/reference/cli>
+- Server API methods: <https://www.superlogical.com/rex/docs/reference/api>
+- Mac actions: <https://www.superlogical.com/rex/docs/reference/mac-actions>
+- Mac settings: <https://www.superlogical.com/rex/docs/reference/mac-settings>
+- Automate (CLI, agents, Lua scripts/events, shell): <https://www.superlogical.com/rex/docs/automate/cli>
+- Session restore: <https://www.superlogical.com/rex/docs/features/session-restore>
+- Program resume protocol: <https://www.superlogical.com/rex/docs/build/program-resume>
+- Program status protocol: <https://www.superlogical.com/rex/docs/build/program-status>
+- All pages in one file: <https://www.superlogical.com/rex/docs/llms-full.txt>
+- Search endpoint: <https://www.superlogical.com/rex/docs/search.json?q=your+query>
