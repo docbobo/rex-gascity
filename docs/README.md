@@ -30,4 +30,4 @@ The target shape of a subsystem, with its diagrams and the facts behind it.
 Each doc lists the decisions it rests on; those become ADRs when the work is
 scheduled.
 
-- [arch/ui-architecture.md](arch/ui-architecture.md): the target shape of the UI extension and the provider's `ui` subcommands.
+- [arch/ui-architecture.md](arch/ui-architecture.md): the target shape of the UI extension and its `gc rex ui` backend.
