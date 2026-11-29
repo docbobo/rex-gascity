@@ -381,7 +381,64 @@ end
 -- gc's provider launches its own panes with (provider/internal/launch/launch.go).
 local terminal_flavor = "com.superlogical.terminal.shell"
 
--- open_pane opens a terminal pane beside ctx.block_id and returns its id.
+-- client_views_session reports whether a client is attached to `session_id`.
+---@param client table
+---@param session_id string
+---@return boolean
+local function client_views_session(client, session_id)
+	local ids = client.session_ids
+	if type(ids) ~= "table" then
+		return false
+	end
+	for _, id in ipairs(ids) do
+		if id == session_id then
+			return true
+		end
+	end
+	return false
+end
+
+-- app_client_action asks the Rex app showing `session_id` to run one of its own
+-- actions. A server marks a new block focused, but the app follows only its own
+-- actions, not the server's focus, so a focus request has to reach the app. The
+-- app is a client of every server whose sessions it shows, and `srv` is the
+-- session's server, so the app is a client there too. Best effort: a `rex do`
+-- run with no app has no client to ask.
+---@param srv table
+---@param session_id string
+---@param action string
+---@param args table
+local function app_client_action(srv, session_id, action, args)
+	local result, err = srv.call("client.list", {})
+	if result == nil then
+		rex.log("warn", "gascity: " .. action .. ": " .. tostring(err))
+		return
+	end
+	for _, client in ipairs(result.clients or {}) do
+		local info = client.info or {}
+		if info.kind == "app" and client_views_session(client, session_id) then
+			pcall(srv.call, "client.perform", {
+				client_id = client.client_id,
+				action = action,
+				session_id = session_id,
+				args = args,
+			})
+		end
+	end
+end
+
+-- focus_pane moves the app's focus into the pane open_pane just made. The new
+-- block sits to the right of its anchor (`side = "after"`), so the app looks
+-- right; `wrap` off keeps it from jumping elsewhere when it has nowhere to go.
+---@param srv table
+---@param session_id string
+local function focus_pane(srv, session_id)
+	app_client_action(srv, session_id, "pane.focus", { direction = "right", wrap = false })
+end
+
+-- open_pane splits the block the action ran from, in `spec`'s directory and
+-- running `spec.command`, and returns the new block's id. It then asks the app
+-- to focus the new block, since the app does not follow the focus the server set.
 ---@param ctx RexContext
 ---@param spec { command?: string[], cwd?: string }
 ---@return string?
@@ -400,7 +457,6 @@ local function open_pane(ctx, spec)
 		options = opts,
 	})
 
-	local srv = session_server(ctx)
 	local session_id = ctx and ctx.session_id
 	if session_id == nil or session_id == "" then
 		rex.log("error", "gascity: open pane: no session to open it in")
@@ -409,11 +465,12 @@ local function open_pane(ctx, spec)
 
 	-- The session may live on another server, reached the same way the probe
 	-- reaches it: attach its stream, then call through it.
+	local srv = session_server(ctx)
 	srv.call("session.attach", { session_id = session_id })
 
 	local result, err = srv.session.new_split({
 		session_id = session_id,
-		anchor_id = ctx.block_id,
+		anchor_id = ctx and ctx.block_id or nil,
 		direction = "horizontal",
 		side = "after",
 		focus = true,
@@ -423,14 +480,11 @@ local function open_pane(ctx, spec)
 		rex.log("error", "gascity: open pane: " .. tostring(err))
 		return nil
 	end
+
+	focus_pane(srv, session_id)
+
 	local ids = result.block_ids
-	local id = ids and ids[1]
-	-- Creating the split focuses it, but the app can leave focus on the pane
-	-- the Control Center opened from, so focus the new pane again.
-	if id ~= nil then
-		srv.session.focus_block({ session_id = session_id, block_id = id })
-	end
-	return id
+	return ids and ids[1]
 end
 
 --#region Control Center
