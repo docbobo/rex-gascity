@@ -58,3 +58,4 @@ live in the `AGENTS.md` files.
 | [0026](0026-server-stop-only-behind-a-city-ownership-record.md) | `server-stop` only behind a city ownership record | Accepted |
 | [0027](0027-one-go-module-in-provider-driven-by-a-root-makefile.md) | One Go module in `provider/` driven by a root Makefile | Accepted |
 | [0028](0028-one-op-error-table-in-the-wire-layer.md) | One op error table in the wire layer | Accepted |
+| [0029](0029-pre-tag-labels-get-one-explicit-migration-not-a-second-grammar.md) | Pre-tag labels get one explicit migration, not a second grammar | Accepted |

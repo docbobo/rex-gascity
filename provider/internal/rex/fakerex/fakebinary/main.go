@@ -1047,11 +1047,23 @@ func startPane(dir string, b *fakestate.Block) (*fakestate.Block, error) {
 	// process; "$@" is the launched argv. The trap keeps a group signal from
 	// killing the wrapper before it can record the exit. The record is moved
 	// into place so a poller never reads a half-written file.
+	//
+	// The ready marker is written only after the trap is installed, and
+	// startPane waits for it before returning the block. Without that handshake
+	// an immediate ctrl+c (the very next CLI call) can land in the gap between
+	// exec and `trap`, and the default SIGINT action kills the shell before it
+	// records anything, so the pane looks live forever.
+	readyPath := readyFile(dir, b.ID)
+	_ = os.Remove(readyPath)
 	const wrapper = `put_exit() { printf '%d' "$1" > "$FAKEREX_EXIT.tmp" && mv "$FAKEREX_EXIT.tmp" "$FAKEREX_EXIT"; }
 trap 'put_exit 130; exit 130' INT TERM
+: > "$FAKEREX_READY"
 "$@"; put_exit $?`
 	cmd := exec.Command("/bin/sh", append([]string{"-c", wrapper, "fakerex"}, b.Command...)...)
-	cmd.Env = append(os.Environ(), "FAKEREX_EXIT="+fakestate.ExitPath(dir, b.ID))
+	cmd.Env = append(os.Environ(),
+		"FAKEREX_EXIT="+fakestate.ExitPath(dir, b.ID),
+		"FAKEREX_READY="+readyPath,
+	)
 	cmd.Dir = b.Cwd
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -1060,7 +1072,28 @@ trap 'put_exit 130; exit 130' INT TERM
 	}
 	b.PID = cmd.Process.Pid
 	_ = cmd.Process.Release()
+	waitReady(readyPath)
 	return b, nil
+}
+
+// readyFile is the marker a pane wrapper writes once its INT/TERM trap is in
+// place. It sits beside the exit file and shares its lifetime.
+func readyFile(dir, blockID string) string {
+	return fakestate.ExitPath(dir, blockID) + ".ready"
+}
+
+// waitReady blocks until the wrapper has installed its trap, or gives up
+// after a bounded wait so a shell that cannot start still returns its block
+// (the pane then reads as running with no exit, which is what a failed
+// launch looks like).
+func waitReady(path string) {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
 }
 
 func foreground(b *fakestate.Block) map[string]any {

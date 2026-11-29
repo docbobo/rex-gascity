@@ -288,7 +288,7 @@ label carries a bracketed kind tag; the name after it is the identity.
 
 | Gas City | Rex | Label / Rule |
 |---|---|---|
-| City | Session | `[city] <city>` (one Rex session per city namespace); the pre-tag `gc:<city>` is still accepted |
+| City | Session | `[city] <city>` (one Rex session per city namespace); the pre-tag `gc:<city>` is still accepted on read, and `gc doctor --fix` converts it (ADR-0029) |
 | Rig | Tab (window) | `[rig] <GC_RIG>` whenever `GC_RIG` is non-empty; otherwise `[rig] <rig>` for `<rig>--<agent>`, or `[city] <pin>` for town-level names with no `--` (`[city] Gas City` when no pin is set). The pane label never decides the tab |
 | Agent | Pane (block) | `[<agent>] (<session>)`; the agent is the agent part of `GC_TEMPLATE` (else `GC_ALIAS`, then `GC_AGENT`, then the `BEADS_ACTOR` segment after the first `/`). An unaliased pool seat whose session name verifies as `<agent>-<bead id>` gets `[<agent>] (#<bead id>) #<session id>`; every other session keeps the long `(<GC_SESSION_NAME>)` form, and a town-level start keeps `[<agent>] (<name>)`. A start with no resolvable agent keeps the bare session name |
 
@@ -426,6 +426,41 @@ Bindings written before this change (or without a start-config env) carry no
 stored aliases and keep resolving by the derived tab label (the town label for
 town-level names, `[rig] <rig>` or the legacy `Rig: <rig>` from the name split
 otherwise) and the pane label.
+
+## Pre-tag labels and state directories
+
+Builds before the bracketed kind tags wrote a session label `gc:<city>`, a tab
+label `Rig: <rig>`, and untagged pane labels `<agent> (<identity>)`. Some cities
+also keep their state under a fallback directory name (`default`, or the city
+name a caller inferred from its cwd) instead of the pinned one. Both spellings
+are read, so a pre-tag city keeps working until someone looks.
+
+The provider converts them once through two subcommands,
+`doctor --check pretag-labels` and `doctor --fix pretag-labels`. The check is
+read-only and reports what would change; the fix merges a fallback state
+directory into the pinned one, renames the live labels, and rewrites each
+binding record to match. Both print a human-readable report: a headline, the
+`dirs`, `sessions`, `windows`, `blocks` and `records` lists, and the
+state/format marker (`<state base>/format`, current generation 2) before and
+after the run. A manual step the conversion will not take goes to stderr and
+keeps the exit code non-zero.
+
+The fix records the generation marker when it finishes, so a converted city
+reads as converted without re-deriving it from the labels. The marker is a
+hint, not proof: the scan still runs, and a city whose sidecars still look
+pre-tag is converted again.
+
+The pack registers this as the `rex-gascity-runtime:rex-pretag-labels` doctor
+check (`pack/doctor/rex-pretag-labels/`). It is a warning (exit 1), because a
+pre-tag label renders oddly but nothing breaks, and an error (exit 2) only when
+the provider cannot be resolved or its report cannot be read.
+
+`gc doctor --fix` converts. Nothing converts automatically, because renaming
+live labels is not something a session start should do. A record converts
+all-or-nothing: with no Rex server the state directory still merges, every
+record and live label is left untouched, and the check stays red with the
+reason. A record whose live window is gone is reported as a manual step rather
+than guessed at. A second run finds nothing left to do.
 
 ## Sidecar State and Environment Variables
 

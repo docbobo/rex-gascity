@@ -259,6 +259,9 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	// version reports the build identity for the pack's doctor check. It is
 	// local and needs no city, state dir or Rex server, so it is answered
 	// before the provider is built.
+	if op == "doctor" {
+		return runDoctor(ctx, rest, stdout, stderr, d)
+	}
 	if op == "version" {
 		line, err := json.Marshal(versionReportFrom(currentBuildInfo(), buildVersion))
 		if err != nil {
@@ -493,6 +496,112 @@ func opKillObject(ctx context.Context, p rppProvider, args []string, stdin io.Re
 // signalled.
 func opServerStop(ctx context.Context, p rppProvider, _ []string, _ io.Reader, _ io.Writer) error {
 	return p.ServerStop(ctx)
+}
+
+// runDoctor answers the pack's doctor rows: `doctor --check <name>` runs the
+// read-only pass, `doctor --fix <name>` applies it. All behavior lives in the
+// provider; a pack's run.sh/fix.sh only resolves this binary and passes the
+// mode through. <name> is the row's short name, without the runtime prefix.
+//
+// Exit codes follow gc doctor: 0 clean, 1 warning (something still remains),
+// 2 usage or an unreadable state.
+func runDoctor(ctx context.Context, args []string, stdout, stderr io.Writer, d deps) int {
+	mode, name := "", ""
+	for _, arg := range args {
+		switch {
+		case arg == "--check" || arg == "--fix":
+			mode = strings.TrimPrefix(arg, "--")
+		case mode != "" && name == "":
+			name = arg
+		case mode == "" && name == "":
+			name = arg
+		default:
+			fmt.Fprintf(stderr, "gc-runtime-rex: doctor: unexpected argument %q\n", arg)
+			return exitUnknown
+		}
+	}
+	if mode == "" || name == "" {
+		fmt.Fprintln(stderr, "gc-runtime-rex: doctor: usage: gc-runtime-rex doctor --check|--fix <name>")
+		return exitUnknown
+	}
+	if name != "pretag-labels" {
+		fmt.Fprintf(stderr, "gc-runtime-rex: doctor: unknown check %q; this pack registers pretag-labels\n", name)
+		return exitUnknown
+	}
+	city, ns, err := provider.NamespaceForCaller()
+	if err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: doctor: state dir: %v\n", err)
+		return exitUnknown
+	}
+	opts := append([]provider.Option{provider.WithNamespace(ns), provider.WithWarnings(stderr)}, d.providerOptions...)
+	prov := provider.New(city, d.newClient(), opts...)
+	rep, err := prov.PretagMigrate(ctx, mode == "check")
+	if err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: doctor: %v\n", err)
+		return exitUnknown
+	}
+	reportPretag(mode, rep, stdout, stderr)
+	if rep.Remaining() {
+		return exitFail
+	}
+	return exitOK
+}
+
+// reportPretag writes the doctor row's verdict: the first stdout line is the
+// message, later lines name what remains or what was converted, and manual
+// steps go to stderr for gc doctor to print on a failed fix.
+func reportPretag(mode string, rep provider.PretagReport, stdout, stderr io.Writer) {
+	var detail []string
+	for _, dir := range rep.Dirs {
+		detail = append(detail, "state dir: "+dir)
+	}
+	for _, sid := range rep.Sessions {
+		detail = append(detail, "session label: "+sid)
+	}
+	for _, w := range rep.Windows {
+		detail = append(detail, "tab label: "+w)
+	}
+	for _, b := range rep.Blocks {
+		detail = append(detail, "pane label: "+b)
+	}
+	for _, rec := range rep.Records {
+		detail = append(detail, "binding record: "+rec)
+	}
+	marker := fmt.Sprintf("state format marker %d (current %d)", rep.Format, rep.FormatCurrent)
+	if rep.Format == 0 {
+		marker = fmt.Sprintf("state format marker missing (current %d)", rep.FormatCurrent)
+	}
+
+	switch {
+	case mode == "check" && rep.Artifacts():
+		fmt.Fprintln(stdout, "pre-tag labels remain in the Rex session or its binding records")
+		fmt.Fprintf(stdout, "%s\n", marker)
+		for _, line := range detail {
+			fmt.Fprintln(stdout, line)
+		}
+		fmt.Fprintln(stdout, "run `gc doctor --fix` to convert them once; nothing converts automatically")
+	case mode == "check" && rep.Format < rep.FormatCurrent:
+		fmt.Fprintln(stdout, "the city's state format was never recorded; run `gc doctor --fix` once")
+		fmt.Fprintf(stdout, "%s\n", marker)
+	case mode == "check":
+		fmt.Fprintln(stdout, "no pre-tag labels or state directories remain")
+		fmt.Fprintf(stdout, "%s\n", marker)
+	case rep.Artifacts():
+		fmt.Fprintln(stdout, "converted the pre-tag labels and state directories")
+		fmt.Fprintf(stdout, "%s\n", marker)
+		for _, line := range detail {
+			fmt.Fprintln(stdout, line)
+		}
+	default:
+		fmt.Fprintln(stdout, "nothing pre-tag remained; no label or record was changed")
+		fmt.Fprintf(stdout, "%s\n", marker)
+	}
+	if rep.Rex != "ok" {
+		fmt.Fprintln(stderr, "the Rex server is unavailable: live labels were not read and no binding record was rewritten")
+	}
+	for _, step := range rep.Manual {
+		fmt.Fprintln(stderr, step)
+	}
 }
 
 // opAttach answers gc's attach call with a hint instead of a pty passthrough.
