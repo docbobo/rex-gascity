@@ -275,8 +275,8 @@ func TestMigrateMergeReportsTwoMarkers(t *testing.T) {
 
 	p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
 	res, err := stepMergeFallbackState(context.Background(), p)
-	if err != nil {
-		t.Fatalf("merge: %v", err)
+	if err == nil {
+		t.Fatal("merge: want an error so the city keeps its version")
 	}
 	if len(res.Manual) != 1 {
 		t.Fatalf("manual = %v, want one report", res.Manual)
@@ -305,8 +305,8 @@ func TestMigrateMergeRefusesUnlabeledBinding(t *testing.T) {
 
 	p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
 	res, err := stepMergeFallbackState(context.Background(), p)
-	if err != nil {
-		t.Fatalf("merge: %v", err)
+	if err == nil {
+		t.Fatal("merge: want an error so the city keeps its version")
 	}
 	if len(res.Manual) != 1 {
 		t.Fatalf("manual = %v, want one report", res.Manual)
@@ -320,6 +320,162 @@ func TestMigrateMergeRefusesUnlabeledBinding(t *testing.T) {
 	for _, name := range []SessionName{migrateRecord("acme").Name, unlabeled.Name} {
 		if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(name); !ok {
 			t.Errorf("record %q left its source dir despite the manual report", name)
+		}
+	}
+}
+
+// TestMigrateMergeRefusesMultiCitySource proves a source whose records name
+// more than one city is reported for manual work and the step returns an error,
+// so the city's version stays where it was until the source is split.
+func TestMigrateMergeRefusesMultiCitySource(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	other := migrateRecord("other")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(other.Name, other); err != nil {
+		t.Fatalf("seed second city: %v", err)
+	}
+
+	p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
+	res, err := stepMergeFallbackState(context.Background(), p)
+	if err == nil {
+		t.Fatal("merge: want an error so the city keeps its version")
+	}
+	if len(res.Manual) != 1 {
+		t.Fatalf("manual = %v, want one report", res.Manual)
+	}
+	if len(res.Touched) != 0 {
+		t.Errorf("touched = %v, want nothing moved", res.Touched)
+	}
+	if !dirExists(legacy) {
+		t.Errorf("merged %s although it named more than one city", legacy)
+	}
+}
+
+// TestMigratePartialMergeDirectoryObstruction proves a directory where a
+// destination record file must go counts as an incomplete transfer: the
+// binding records stay in the source and the city keeps its version instead of
+// recording a merge that left a store behind.
+func TestMigratePartialMergeDirectoryObstruction(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(legacy, "activity"), 0o755); err != nil {
+		t.Fatalf("seed activity: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(legacy, "activity", "activity.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatalf("seed activity file: %v", err)
+	}
+	canonical := filepath.Join(base, "acme")
+	// A directory at the destination record's path cannot receive the source
+	// file; the merge must report it as incomplete, not as a canonical copy.
+	if err := os.MkdirAll(filepath.Join(canonical, "activity", "activity.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("directory obstruction advanced the marker or hid the failure: %+v", got)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Fatalf("the binding record left the source before every store moved")
+	}
+
+	// Clear the obstruction: the retained binding records still name acme, so
+	// this run finishes the merge and removes the source.
+	if err := os.RemoveAll(filepath.Join(canonical, "activity")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+}
+
+// TestMigratePartialMergeKeepsOwnershipForRetry proves a merge that transfers
+// one store but cannot move another leaves the binding records in the source,
+// so the next run can still derive the destination city from them. Without
+// that, the binding records are gone but the version marker never advances,
+// and the stranded store sits in a dir nothing can attribute to a city.
+func TestMigratePartialMergeKeepsOwnershipForRetry(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	for _, store := range []string{"meta", "activity"} {
+		if err := os.MkdirAll(filepath.Join(legacy, store), 0o755); err != nil {
+			t.Fatalf("seed %s: %v", store, err)
+		}
+		if err := os.WriteFile(filepath.Join(legacy, store, store+".json"), []byte("{}"), 0o644); err != nil {
+			t.Fatalf("seed %s file: %v", store, err)
+		}
+	}
+	canonical := filepath.Join(base, "acme")
+	// A regular file where the destination's activity dir must go makes that
+	// store impossible to move. The merge moves meta before it stops, so this
+	// reproduces the reported shape: a store already transferred, a store the
+	// merge could not take, and the binding records still in the source.
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(canonical, "activity"), []byte("blocked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("partial merge advanced the marker or hid the failure: %+v", got)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Fatalf("the binding record left the source before every other store moved")
+	}
+	if !fileExists(filepath.Join(canonical, "meta", "meta.json")) {
+		t.Errorf("meta did not move before the blocked store")
+	}
+
+	// Clear the obstruction: the retained binding records still name acme, so
+	// this run finishes the merge and removes the source.
+	if err := os.Remove(filepath.Join(canonical, "activity")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	for _, store := range []string{"bindings", "meta", "activity"} {
+		if !dirExists(filepath.Join(canonical, store)) {
+			t.Errorf("%s store missing from the destination", store)
 		}
 	}
 }

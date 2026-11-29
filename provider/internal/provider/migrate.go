@@ -415,6 +415,13 @@ func writeCityVersion(dir string, generation int) error {
 // the source, leaving one surviving marker.
 func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) {
 	var res StepResult
+	// refuse records a manual item and returns it as the step's error: a
+	// refusal that needs a person must leave the city's version where it was,
+	// so the merge runs again once the operator has split the source.
+	refuse := func(msg string) error {
+		res.Manual = append(res.Manual, msg)
+		return fmt.Errorf("migrate: %s", strings.Join(res.Manual, "; "))
+	}
 	canonical := p.ns.CanonicalDir()
 	if canonical == "" {
 		return res, nil
@@ -445,22 +452,27 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			continue
 		}
 		if len(names) > 1 {
-			res.Manual = append(res.Manual, fmt.Sprintf(
+			return res, refuse(fmt.Sprintf(
 				"state dir %s holds records for more than one city; split it by hand before migrating %q", src, p.city))
-			continue
 		}
 		if unnamed > 0 {
-			res.Manual = append(res.Manual, fmt.Sprintf(
+			return res, refuse(fmt.Sprintf(
 				"state dir %s holds %d binding record(s) with no city label; split it by hand before migrating %q", src, unnamed, p.city))
-			continue
 		}
 		if canonicalMarked && fileExists(cityVersionPath(src)) {
-			res.Manual = append(res.Manual, fmt.Sprintf(
+			return res, refuse(fmt.Sprintf(
 				"state dirs %s and %s both carry a version and both name city %q; merge them by hand", src, canonical, p.city))
-			continue
 		}
 		res.Touched = append(res.Touched, src)
-		res.Manual = append(res.Manual, mergeStateDir(src, canonical)...)
+		manual, done := mergeStateDir(src, canonical)
+		res.Manual = append(res.Manual, manual...)
+		if !done {
+			// Keep the city's version before this step: the binding records
+			// still in src name the destination, and only a retry that can read
+			// them can finish the merge.
+			return res, refuse(fmt.Sprintf(
+				"state dir %s was not fully merged into %s; its binding records stay in the source so a retry can finish it", src, canonical))
+		}
 	}
 	return res, nil
 }
@@ -491,51 +503,93 @@ func stateDirCityNames(dir string) (map[string]bool, int, error) {
 // wins, and the operator decides about the other. The source's own version
 // marker is discarded, never copied: the destination keeps its version. The
 // directories the merge empties are removed, so a second run finds nothing.
-func mergeStateDir(from, to string) []string {
-	var manual []string
+//
+// The binding records are the ownership evidence: they are what names the city
+// a source belongs to. They move last, and only after every other store has
+// transferred, so a partial move never strands a store in a source that can no
+// longer be attributed to to. done is false when a store could not transfer;
+// the caller must then keep the city's version before this step so a retry
+// reads the retained records and finishes the merge.
+func mergeStateDir(from, to string) (manual []string, done bool) {
 	entries, err := os.ReadDir(from)
 	if err != nil {
-		return []string{fmt.Sprintf("state dir %s: %v", from, err)}
+		return []string{fmt.Sprintf("state dir %s: %v", from, err)}, false
 	}
+	done = true
+	bindings := false
 	for _, entry := range entries {
 		name := entry.Name()
 		if name == stateVersionFile {
 			continue
 		}
-		if !entry.IsDir() || (name != "bindings" && name != "activity" && name != "meta") {
+		if name == "bindings" {
+			bindings = true
+			continue
+		}
+		if !entry.IsDir() || (name != "activity" && name != "meta") {
 			manual = append(manual, fmt.Sprintf("state dir %s holds %q; move or delete it by hand", from, name))
 			continue
 		}
-		src := filepath.Join(from, name)
-		dst := filepath.Join(to, name)
-		if err := os.MkdirAll(dst, 0o755); err != nil {
-			manual = append(manual, fmt.Sprintf("state dir %s: %v", from, err))
-			continue
+		left, moveManual := moveStoreDir(from, to, name)
+		manual = append(manual, moveManual...)
+		if left {
+			done = false
 		}
-		files, err := os.ReadDir(src)
-		if err != nil {
-			manual = append(manual, fmt.Sprintf("state dir %s: %v", src, err))
-			continue
-		}
-		for _, file := range files {
-			s, d := filepath.Join(src, file.Name()), filepath.Join(dst, file.Name())
-			if _, err := os.Lstat(d); err == nil {
-				manual = append(manual, fmt.Sprintf("%s/%s exists in both %s and %s; the canonical copy wins", name, file.Name(), from, to))
-				continue
-			}
-			if err := os.Rename(s, d); err != nil {
-				manual = append(manual, fmt.Sprintf("state dir %s: %v", from, err))
-			}
-		}
-		removeEmptyDir(src)
 	}
-	// The source's marker described the source's generation, not the
-	// destination's. Drop it so the source does not survive as a second marker.
+	if !done {
+		return manual, false
+	}
+	if bindings {
+		left, moveManual := moveStoreDir(from, to, "bindings")
+		manual = append(manual, moveManual...)
+		if left {
+			return manual, false
+		}
+	}
+	// Every store transferred: drop the source's marker so the source does not
+	// survive as a second marker.
 	if err := os.Remove(cityVersionPath(from)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		manual = append(manual, fmt.Sprintf("state dir %s: remove version marker: %v", from, err))
 	}
 	removeEmptyDir(from)
-	return manual
+	return manual, true
+}
+
+// moveStoreDir moves every file of from/name into to/name, creating the
+// destination store. left is true when a file could neither be moved nor found
+// in the destination, so the store did not fully transfer. A name in both is a
+// collision: the destination copy wins and the source copy is left for the
+// operator; because the destination already holds that record, the store's
+// data is transferred. A directory where a record file must go is an
+// obstruction, not a canonical copy: it leaves the store incomplete.
+func moveStoreDir(from, to, name string) (left bool, manual []string) {
+	src := filepath.Join(from, name)
+	dst := filepath.Join(to, name)
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		return true, []string{fmt.Sprintf("state dir %s: %v", from, err)}
+	}
+	files, err := os.ReadDir(src)
+	if err != nil {
+		return true, []string{fmt.Sprintf("state dir %s: %v", src, err)}
+	}
+	for _, file := range files {
+		s, d := filepath.Join(src, file.Name()), filepath.Join(dst, file.Name())
+		if info, err := os.Lstat(d); err == nil {
+			if info.IsDir() {
+				manual = append(manual, fmt.Sprintf("%s/%s is a directory in %s; move it by hand before the merge", name, file.Name(), to))
+				left = true
+				continue
+			}
+			manual = append(manual, fmt.Sprintf("%s/%s exists in both %s and %s; the canonical copy wins", name, file.Name(), from, to))
+			continue
+		}
+		if err := os.Rename(s, d); err != nil {
+			manual = append(manual, fmt.Sprintf("state dir %s: %v", from, err))
+			left = true
+		}
+	}
+	removeEmptyDir(src)
+	return left, manual
 }
 
 // stepTaggedLabels rewrites the pre-tag label spellings ADR-0022 replaced: the

@@ -45,6 +45,14 @@ run records it as a manual step, does not write that city's version, and moves
 on to the next city. After a city's steps succeed the runner writes its
 `format-version`, so a second run skips it. A step is idempotent.
 
+A partial merge never advances the city's version. `mergeStateDir` moves the
+`meta` and `activity` stores first and the `bindings` store last, so a store it
+cannot transfer leaves the records that name the city in the source. The step
+then returns an error instead of nil: the runner keeps the version, and a retry
+re-derives the destination from those records and finishes the merge. The
+alternative — moving the binding records first and persisting the association
+somewhere else — was rejected (see below).
+
 The walk trusts a directory name only when it round-trips through the state-name
 encoding, and skips an empty stray directory: writing a marker into it would
 invent state. A legacy `default` directory is not its own canonical when its
@@ -67,6 +75,9 @@ is not kept as a compatibility shim.
   The others reach version 2 in the same run.
 - Progress is per city. A city added after a migration starts at the current
   version once it is walked; a half-converted city resumes from its own marker.
+- A merge that cannot finish resumes from the source's retained binding
+  records. The city stays below the newest version until the obstruction (a
+  destination path that is not a directory, a permission) is cleared.
 - Each step is covered by a named test that fails without it: the version
   marker, the merge (including both-markers manual), the label step with a
   stalled and a missing window, and the dry run writing nothing.
@@ -75,6 +86,14 @@ is not kept as a compatibility shim.
   this ADR does not decide to read the old spellings forever.
 
 ## Alternatives rejected
+
+- **Persist a source-to-destination association file before moving files.**
+  A second record of ownership can disagree with the binding records it is
+  meant to explain, and it needs its own leak and cleanup rules when a merge
+  finishes or an operator edits the source by hand. Keeping the real records
+  until the last move has one source of truth and reuses the reader the merge
+  already needs. It also closes the reported gap: the merge moved the last
+  binding and then stopped, so a retry could no longer name the city.
 
 - **One-shot whole-base conversion with a single `format` marker.** One marker
   cannot name the city that is half-done, and one Rex failure blocks every
