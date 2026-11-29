@@ -115,10 +115,10 @@ func TestMigrateCLICompleteMigrationExitsZero(t *testing.T) {
 	}
 }
 
-// TestMigrateCLIWorkLeftOverStaysAWarning proves a real run that applied every
-// step still exits 1 when work is left for the operator: a deferred step (Rex
-// unavailable) and a stale record both stay visible, so exit 0 never hides
-// them.
+// TestMigrateCLIWorkLeftOverStaysAWarning proves a real run that leaves work
+// for the operator exits 1 and keeps that work visible: a deferred step (Rex
+// unavailable) keeps the marker before it, and manual work holds the marker
+// before the step that reported it, so exit 0 never hides either.
 func TestMigrateCLIWorkLeftOverStaysAWarning(t *testing.T) {
 	rec := provider.Binding{
 		Name:         provider.SessionName("alpha--worker"),
@@ -163,11 +163,14 @@ func TestMigrateCLIWorkLeftOverStaysAWarning(t *testing.T) {
 		if code != exitFail {
 			t.Fatalf("manual exit = %d, want %d; stdout=%q stderr=%q", code, exitFail, stdout, stderr)
 		}
-		if got := readFileString(t, marker); got != "2" {
-			t.Fatalf("marker = %q, want 2 (both steps ran)", got)
+		if got := readFileString(t, marker); got != "1" {
+			t.Fatalf("marker = %q, want 1 (labels held before the manual step)", got)
 		}
 		if !strings.Contains(stdout, "still need attention") {
 			t.Fatalf("stdout = %q, want the attention verdict", stdout)
+		}
+		if !strings.Contains(stdout, "stops before tagged-labels (manual step)") {
+			t.Fatalf("stdout = %q, want the blocked step", stdout)
 		}
 		if !strings.Contains(stderr, "is stale") {
 			t.Fatalf("stderr = %q, want the stale-record step", stderr)

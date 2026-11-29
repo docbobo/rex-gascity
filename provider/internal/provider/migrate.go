@@ -108,6 +108,10 @@ type CityMigration struct {
 	// Deferred is the step a city stopped short of because Rex was
 	// unreachable. The marker stays before that step.
 	Deferred string `json:"deferred,omitempty"`
+	// Blocked is the step a city stopped short of because the step reported
+	// manual work. The marker stays before that step, so the step runs again,
+	// and reports the same manual work, on the next run.
+	Blocked string `json:"blocked,omitempty"`
 	// Err is a hard failure that stopped this city. Other cities keep going.
 	Err string `json:"err,omitempty"`
 }
@@ -306,6 +310,15 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 			} else {
 				cm.Err = err.Error()
 			}
+			break
+		}
+		if len(res.Manual) > 0 {
+			// Manual work leaves the city before this step's marker: the
+			// record the step could not convert stays readable in its old
+			// shape and the step retries, instead of the runner recording a
+			// conversion it did not make and skipping the step for good.
+			cm.Blocked = step.Name
+			cm.Manual = append(cm.Manual, res.Manual...)
 			break
 		}
 		if err := writeCityVersion(dir, step.Version); err != nil {
@@ -634,6 +647,13 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 
 	for _, sid := range order {
 		recs := bySession[sid]
+		anyRecordNeeds := false
+		for _, rec := range recs {
+			if _, _, _, needs := p.pretagRecordNeeds(rec); needs {
+				anyRecordNeeds = true
+				break
+			}
+		}
 		canonicalSession := rexSessionLabel(p.city)
 		renameSession := false
 		// The live label names the city under either grammar. Deriving it from
@@ -674,6 +694,12 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 		if err != nil {
 			if errors.Is(err, rex.ErrUnavailable) {
 				return res, fmt.Errorf("migrate: read live labels for session %s: %w", sid, err)
+			}
+			if !anyRecordNeeds {
+				// Every record already carries the tag grammar, so a session
+				// Rex no longer has needs no rewrite. Skip it instead of
+				// reporting manual work forever and holding the city behind.
+				continue
 			}
 			// A record for a session Rex no longer has is stale, not a reason to
 			// stop: the operator gets a precise step.

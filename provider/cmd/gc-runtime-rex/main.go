@@ -573,7 +573,7 @@ func runMigrate(ctx context.Context, args []string, stdout, stderr io.Writer, d 
 func reportMigrateDoctor(rep provider.MigrationReport, stdout, stderr io.Writer) {
 	behind := 0
 	for _, c := range rep.Cities {
-		if c.To < provider.StateVersion || len(c.Manual) > 0 || c.Deferred != "" || c.Err != "" {
+		if c.To < provider.StateVersion || len(c.Manual) > 0 || c.Deferred != "" || c.Blocked != "" || c.Err != "" {
 			behind++
 		}
 	}
@@ -601,6 +601,9 @@ func reportMigrateDoctor(rep provider.MigrationReport, stdout, stderr io.Writer)
 		}
 		if c.Deferred != "" {
 			line += "; stops before " + c.Deferred + " (Rex server unavailable)"
+		}
+		if c.Blocked != "" {
+			line += "; stops before " + c.Blocked + " (manual step)"
 		}
 		fmt.Fprintln(stdout, line)
 		if c.Err != "" {

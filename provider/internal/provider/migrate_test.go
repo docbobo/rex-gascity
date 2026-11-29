@@ -611,6 +611,107 @@ func TestMigrateTaggedLabelsReportsPaneOutsideItsWindow(t *testing.T) {
 	}
 }
 
+// TestMigrateCitiesManualStepDoesNotAdvanceMarker proves a step that reports
+// manual work holds the city before its marker. A foreign live pane leaves the
+// record unconverted and the city at the merge step; a retry reports the same
+// manual work instead of skipping the label step; once the operator repairs
+// the pane the retry converts the record and advances.
+func TestMigrateCitiesManualStepDoesNotAdvanceMarker(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("alpha")
+	dir := seedMigrateCity(t, base, "alpha", rec)
+	fake := migrateFake("alpha")
+	setPane := func(label string) {
+		view := fake.Views[rec.SessionID]
+		view.Windows[0].Blocks[0].Label = label
+		fake.Views[rec.SessionID] = view
+	}
+	setPane("helper (alpha--helper)")
+	clients := func(string) rex.Client { return fake }
+
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != 1 || alpha.Blocked != "tagged-labels" {
+		t.Fatalf("first run = %+v, want blocked before tagged-labels at version 1", alpha)
+	}
+	if len(alpha.Manual) != 1 || !strings.Contains(alpha.Manual[0], "helper (alpha--helper)") {
+		t.Errorf("manual = %v, want the foreign pane report", alpha.Manual)
+	}
+	if len(alpha.Steps) != 1 || alpha.Steps[0].Name != "merge-fallback-state" {
+		t.Errorf("steps = %+v, want only the applied merge step", alpha.Steps)
+	}
+	if got, _ := readCityVersion(dir); got != 1 {
+		t.Fatalf("marker on disk = %d, want 1 (before tagged-labels)", got)
+	}
+	if !rep.Pending() || !rep.Behind() {
+		t.Errorf("report should stay pending and behind: %+v", rep)
+	}
+	if got, _ := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name); got.PaneLabel != rec.PaneLabel {
+		t.Errorf("record pane label = %q, want the stored %q", got.PaneLabel, rec.PaneLabel)
+	}
+
+	// A second run retries the label step and reports the same manual work
+	// instead of reporting the city clean.
+	second, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	again := cityReport(t, second, "alpha")
+	if again.From != 1 || again.To != 1 || again.Blocked != "tagged-labels" || len(again.Manual) != 1 {
+		t.Errorf("second run = %+v, want it blocked at 1 again", again)
+	}
+
+	// The operator relabels the pane; the retry converts the record and
+	// advances the marker.
+	setPane("worker (alpha--worker)")
+	fixed, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("repair migrate: %v", err)
+	}
+	done := cityReport(t, fixed, "alpha")
+	if done.To != StateVersion || done.Blocked != "" || len(done.Manual) != 0 {
+		t.Errorf("after repair = %+v, want the newest version", done)
+	}
+	if got, _ := readCityVersion(dir); got != StateVersion {
+		t.Errorf("marker after repair = %d, want %d", got, StateVersion)
+	}
+	if got, _ := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name); got.PaneLabel != "[worker] (alpha--worker)" {
+		t.Errorf("record pane label after repair = %q, want canonical", got.PaneLabel)
+	}
+}
+
+// TestMigrateCitiesStaleTaggedRecordAdvances proves the manual-step hold does
+// not over-block: a record already in the tag grammar whose session Rex no
+// longer has needs no rewrite, so it is skipped and the city advances instead
+// of reporting manual work forever.
+func TestMigrateCitiesStaleTaggedRecordAdvances(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("alpha")
+	rec.SessionLabel = "[city] alpha"
+	rec.TabLabel = "[rig] alpha"
+	rec.PaneLabel = "[worker] (alpha--worker)"
+	dir := seedMigrateCity(t, base, "alpha", rec)
+	fake := migrateFake("alpha")
+	fake.Sessions = nil
+	fake.Views = nil
+	fake.NotFoundSessions = map[rex.SessionID]bool{rec.SessionID: true}
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != StateVersion || alpha.Blocked != "" || len(alpha.Manual) != 0 {
+		t.Errorf("alpha = %+v, want the newest version with no manual work", alpha)
+	}
+	if got, _ := readCityVersion(dir); got != StateVersion {
+		t.Errorf("marker = %d, want %d", got, StateVersion)
+	}
+}
+
 // TestMigrateCitiesDefaultDirMergesIntoPinnedCity proves the legacy "default"
 // dir is a source for the city its records name, not a canonical dir: the
 // records move into the pinned spelling, "default" is removed, and the one
