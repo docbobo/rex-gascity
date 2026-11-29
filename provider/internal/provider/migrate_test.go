@@ -323,6 +323,78 @@ func TestMigrateMergeRefusesUnlabeledBinding(t *testing.T) {
 	}
 }
 
+// TestMigratePartialMergeKeepsOwnershipForRetry proves a merge that transfers
+// one store but cannot move another leaves the binding records in the source,
+// so the next run can still derive the destination city from them. Without
+// that, the binding records are gone but the version marker never advances,
+// and the stranded store sits in a dir nothing can attribute to a city.
+func TestMigratePartialMergeKeepsOwnershipForRetry(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	for _, store := range []string{"meta", "activity"} {
+		if err := os.MkdirAll(filepath.Join(legacy, store), 0o755); err != nil {
+			t.Fatalf("seed %s: %v", store, err)
+		}
+		if err := os.WriteFile(filepath.Join(legacy, store, store+".json"), []byte("{}"), 0o644); err != nil {
+			t.Fatalf("seed %s file: %v", store, err)
+		}
+	}
+	canonical := filepath.Join(base, "acme")
+	// A regular file where the destination's activity dir must go makes that
+	// store impossible to move. The merge moves meta before it stops, so this
+	// reproduces the reported shape: a store already transferred, a store the
+	// merge could not take, and the binding records still in the source.
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(canonical, "activity"), []byte("blocked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("partial merge advanced the marker or hid the failure: %+v", got)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Fatalf("the binding record left the source before every other store moved")
+	}
+	if !fileExists(filepath.Join(canonical, "meta", "meta.json")) {
+		t.Errorf("meta did not move before the blocked store")
+	}
+
+	// Clear the obstruction: the retained binding records still name acme, so
+	// this run finishes the merge and removes the source.
+	if err := os.Remove(filepath.Join(canonical, "activity")); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	for _, store := range []string{"bindings", "meta", "activity"} {
+		if !dirExists(filepath.Join(canonical, store)) {
+			t.Errorf("%s store missing from the destination", store)
+		}
+	}
+}
+
 func TestMigrateEffectiveCityFromDefault(t *testing.T) {
 	base := migrateBase(t)
 	dir := filepath.Join(base, "default")
