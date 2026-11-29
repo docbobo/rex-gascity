@@ -288,6 +288,41 @@ func TestMigrateMergeReportsTwoMarkers(t *testing.T) {
 	}
 }
 
+// TestMigrateMergeRefusesUnlabeledBinding proves a source whose records do not
+// all name the destination city is reported for manual work, not merged: one
+// recognized city is not proof that every record belongs to it.
+func TestMigrateMergeRefusesUnlabeledBinding(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	unlabeled := migrateRecord("stray")
+	unlabeled.Name = SessionName("stray--worker")
+	unlabeled.SessionLabel = "worker (stray--worker)"
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(unlabeled.Name, unlabeled); err != nil {
+		t.Fatalf("seed unlabeled binding: %v", err)
+	}
+
+	p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
+	res, err := stepMergeFallbackState(context.Background(), p)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
+	}
+	if len(res.Manual) != 1 {
+		t.Fatalf("manual = %v, want one report", res.Manual)
+	}
+	if len(res.Touched) != 0 {
+		t.Errorf("touched = %v, want nothing moved", res.Touched)
+	}
+	if !dirExists(legacy) {
+		t.Errorf("merged %s although one binding named no city", legacy)
+	}
+	for _, name := range []SessionName{migrateRecord("acme").Name, unlabeled.Name} {
+		if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(name); !ok {
+			t.Errorf("record %q left its source dir despite the manual report", name)
+		}
+	}
+}
+
 func TestMigrateEffectiveCityFromDefault(t *testing.T) {
 	base := migrateBase(t)
 	dir := filepath.Join(base, "default")
