@@ -1,8 +1,9 @@
 # Documentation
 
-`docs/` holds reference docs and decision records only. Plans, specs and
-research notes live in issues and beads, and their decisions become ADRs.
-`pack/tests/check-doc-links.sh` fails when a doc is missing from this index.
+`docs/` holds reference docs, decision records, and architecture docs in
+`arch/`. Plans, specs and research notes live in issues and beads, and their
+decisions become ADRs. `pack/tests/check-doc-links.sh` fails when a doc is
+missing from this index.
 
 ## For users
 
@@ -22,3 +23,11 @@ Maintainers and agents working on this repository.
 - [fake-rex.md](fake-rex.md): what the in-repo fake `rex` covers, its limits, and the live-server escape hatch (`REX_E2E`).
 - [ci.md](ci.md): the CI job map, the measured cost and the time budgets.
 - [adr/](adr/README.md): architecture decision records. Each one holds one decision and the alternatives it rejected.
+
+## Architecture
+
+The target shape of a subsystem, with its diagrams and the facts behind it.
+Each doc lists the decisions it rests on; those become ADRs when the work is
+scheduled.
+
+- [arch/ui-architecture.md](arch/ui-architecture.md): the target shape of the UI extension and its `gc rex ui` backend.

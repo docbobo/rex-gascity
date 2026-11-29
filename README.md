@@ -39,6 +39,8 @@ rex-gascity/
     tests/                          check-*.sh (pack checks), conformance.sh
   ui/                               the Gas City UI, a Rex Lua extension, and its installer
   docs/                             operator and reference docs
+    adr/                            architecture decision records
+    arch/                           architecture docs: target shapes of a subsystem
   testdata/city/                    a scratch city for gc runtime check and conformance
   Makefile                          build, test, verify, check, conformance (Go targets run go -C provider)
 ```

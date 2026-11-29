@@ -138,9 +138,15 @@ writes the next one from the template.
 Say in the task notes why a decision does not need one. Do not write an ADR
 that only restates what the code does.
 
-`docs/` holds reference docs and `docs/adr/` only, each listed in
-`docs/README.md`. Plans, designs, specs and research notes live in the task
-notes, the workflow artifact root, or an issue. When a formula offers to mirror
+`docs/` holds reference docs, `docs/adr/`, and `docs/arch/` only. Every doc
+in `docs/` and `docs/arch/` is listed in `docs/README.md`. Plans, specs and
+research notes live in the task notes, the workflow artifact root, or an issue.
+
+`docs/arch/` holds architecture docs: the target shape of a subsystem, its
+diagrams, the facts it was verified against, and the decisions it rests on.
+It has no subdirectories. An architecture doc is not a plan: it names no
+steps, owners or dates. Each decision in it becomes an ADR when the work is
+scheduled. When a formula offers to mirror
 a spec into `docs/superpowers/specs/`, keep it under the artifact root. When the
 work lands, its decisions go to ADRs and the reference docs absorb the
 behavior. `pack/tests/check-doc-links.sh` enforces the layout and the index.
