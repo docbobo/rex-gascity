@@ -550,6 +550,49 @@ func TestMigrateVersionedDestinationRetriesTaggedStep(t *testing.T) {
 	}
 }
 
+// TestMigrateCheckpointFailureReportsNoSteps proves a city whose lowering
+// checkpoint cannot be written reports an error and no steps: the planned steps
+// never ran, and Steps is only the applied steps (or the planned ones in a dry
+// run).
+func TestMigrateCheckpointFailureReportsNoSteps(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	if err := writeCityVersion(canonical, StateVersion); err != nil {
+		t.Fatalf("mark canonical: %v", err)
+	}
+	seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+
+	// A read-only city dir lets the marker be read but makes the checkpoint
+	// write fail. Root ignores the mode, so the check needs an unprivileged run.
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes; the write cannot be made to fail")
+	}
+	if err := os.Chmod(canonical, 0o555); err != nil {
+		t.Fatalf("lock canonical: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(canonical, 0o755) })
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
+		return migrateFake("acme")
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	acme := cityReport(t, rep, "acme")
+	if acme.Err == "" {
+		t.Fatalf("acme = %+v, want a checkpoint write error", acme)
+	}
+	if len(acme.Steps) != 0 {
+		t.Errorf("acme steps = %+v, want none: the planned steps never ran", acme.Steps)
+	}
+	if acme.To != StateVersion {
+		t.Errorf("acme to = %d, want the unchanged marker %d", acme.To, StateVersion)
+	}
+	if rep.Pending() {
+		t.Errorf("a failed checkpoint is not pending or planned work: %+v", rep)
+	}
+}
+
 // TestMigrateVersionedDestinationReportsTwoMarkers proves resolving a source
 // for an already-versioned destination does not hide the two-marker refusal: a
 // readable source marker is a manual step, not a reason to skip the merge.
