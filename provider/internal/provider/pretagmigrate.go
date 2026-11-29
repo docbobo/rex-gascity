@@ -231,8 +231,26 @@ func (p *Provider) pretagConvert(ctx context.Context, rep PretagReport, dryRun b
 		canonicalSession := rexSessionLabel(p.city)
 		renameSession := false
 		if !unavailable {
-			switch live[sid] {
-			case legacySessionLabel(p.city):
+			// The live label names the city under either grammar. An unpinned
+			// caller (the doctor runs without gc's per-op city env) falls back to
+			// "default", so trusting p.city would rename the session, and rewrite
+			// its records, to "[city] default". With a pin, p.city stays
+			// authoritative and only the exact legacy spelling is renamed.
+			if cityPin() == "" {
+				if city, ok := cityOfSessionLabel(live[sid]); ok && city != "" {
+					canonicalSession = rexSessionLabel(city)
+					renameSession = live[sid] != canonicalSession
+				} else {
+					// No city in the live label: keep the city a record names
+					// rather than the caller's fallback.
+					for _, rec := range recs {
+						if city, ok := cityOfSessionLabel(rec.SessionLabel); ok && city != "" {
+							canonicalSession = rexSessionLabel(city)
+							break
+						}
+					}
+				}
+			} else if live[sid] == legacySessionLabel(p.city) {
 				renameSession = true
 			}
 			if renameSession {
@@ -366,13 +384,34 @@ func (p *Provider) pretagConvert(ctx context.Context, rep PretagReport, dryRun b
 // pane label the grammar cannot reconstruct (a bare agent with no identity
 // parenthesis) leaves pane empty and does not by itself mark the record.
 func (p *Provider) pretagRecordNeeds(rec Binding) (session, tab, pane string, needs bool) {
+	// The stored session label names the city under either grammar. Deriving it
+	// from the label keeps an unpinned caller (p.city "default") from rewriting
+	// the record to "[city] default" and mislabelling the city.
 	session = rexSessionLabel(p.city)
+	sessionNeeds := false
+	if city, legacy := preTagCity(rec.SessionLabel); legacy {
+		session = rexSessionLabel(city)
+		sessionNeeds = true
+	} else {
+		if city, ok := cityOfSessionLabel(rec.SessionLabel); ok {
+			session = rexSessionLabel(city)
+		}
+		sessionNeeds = rec.SessionLabel != "" && rec.SessionLabel != session
+	}
 	tab = pretagTabLabel(rec.Name, rec.TabLabel, p.townTab)
 	pane, _ = pretagPaneLabel(rec.PaneLabel)
-	needs = (rec.SessionLabel != "" && rec.SessionLabel != session) ||
+	needs = sessionNeeds ||
 		(rec.TabLabel != "" && rec.TabLabel != tab) ||
 		(rec.PaneLabel != "" && pane != "" && rec.PaneLabel != pane)
 	return session, tab, pane, needs
+}
+
+// preTagCity returns the city a pre-tag "gc:<city>" label names.
+func preTagCity(label string) (string, bool) {
+	if rest, ok := strings.CutPrefix(label, "gc:"); ok && rest != "" {
+		return rest, true
+	}
+	return "", false
 }
 
 // pretagTabLabel renders the canonical tab label for a record's stored (or
@@ -391,6 +430,11 @@ func pretagTabLabel(name SessionName, stored, town string) string {
 	}
 	if stored == legacyTownTab || (name.IsTown() && stored == town) {
 		return townTabLabel(town)
+	}
+	if name.IsTown() {
+		// A town-level record's bare label is the pin itself, so it names the
+		// town even when the caller is unpinned.
+		return townTabLabel(stored)
 	}
 	return clampRexLabel(taggedLabel(labelRig, stored))
 }

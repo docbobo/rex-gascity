@@ -369,6 +369,66 @@ func TestPretagMigrateUnpinnedDerivesCityFromLabels(t *testing.T) {
 	}
 }
 
+// TestPretagMigrateUnpinnedTagsPartiallyConvertedRecord proves a half-converted
+// city keeps its city: the live session is already tagged, but the record's tab
+// label is still pre-tag. The rewrite must follow the label's city, not fall
+// back to the unpinned caller's "default".
+func TestPretagMigrateUnpinnedTagsPartiallyConvertedRecord(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("GC_REX_STATE_DIR", base)
+	t.Setenv("GC_EXEC_CITY_NAME", "")
+	t.Setenv("GC_REX_CITY", "")
+	t.Setenv("GC_CITY", "")
+	t.Setenv("GC_CITY_PATH", "")
+	canonical := filepath.Join(base, "default")
+	rec := pretagRecord()
+	rec.SessionLabel = "[city] Shady_Sands"
+	rec.TabLabel = "Rig: acme"
+	rec.PaneLabel = "[worker] (acme--worker)"
+	store := NewFileStore(filepath.Join(canonical, "bindings"))
+	if err := store.Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed record: %v", err)
+	}
+	fake := faketest.New()
+	fake.Sessions = []rex.Session{{ID: "session:x", Label: "[city] Shady_Sands"}}
+	fake.Views = map[rex.SessionID]rex.SessionView{
+		"session:x": {
+			SessionID: "session:x",
+			Label:     "[city] Shady_Sands",
+			Windows: []rex.Window{{
+				ID:    "window:acme",
+				Label: "Rig: acme",
+				Blocks: []rex.Block{{
+					ID:    "block:1",
+					Label: "[worker] (acme--worker)",
+				}},
+			}},
+		},
+	}
+	ns, err := NewNamespace([]string{"default"})
+	if err != nil {
+		t.Fatalf("namespace: %v", err)
+	}
+	p := New("default", fake, WithNamespace(ns))
+
+	if _, err := p.PretagMigrate(context.Background(), false); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if got := fake.Sessions[0].Label; got != "[city] Shady_Sands" {
+		t.Errorf("live session label = %q, want [city] Shady_Sands", got)
+	}
+	got, ok, err := store.Read(rec.Name)
+	if err != nil || !ok {
+		t.Fatalf("read record: ok=%v err=%v", ok, err)
+	}
+	if got.SessionLabel != "[city] Shady_Sands" {
+		t.Errorf("record session label = %q, want [city] Shady_Sands", got.SessionLabel)
+	}
+	if got.TabLabel != "[rig] acme" {
+		t.Errorf("record tab label = %q, want [rig] acme", got.TabLabel)
+	}
+}
+
 // TestPretagMigrateStaleMarkerIsAHint proves a marker that already names the
 // current generation does not skip the scan: a city whose sidecars still look
 // pre-tag is converted again rather than silently ignored.

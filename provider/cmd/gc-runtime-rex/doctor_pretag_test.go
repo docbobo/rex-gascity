@@ -119,3 +119,69 @@ func TestDoctorPretagLabels(t *testing.T) {
 		}
 	}
 }
+
+// TestDoctorPretagLabelsUnpinnedCity pins the real doctor path: a pack check
+// script runs without gc's per-op city env, so the provider's city falls back
+// to "default". The conversion must still name the city from the pre-tag
+// labels it finds, not rewrite the session and records to "[city] default".
+func TestDoctorPretagLabelsUnpinnedCity(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("GC_REX_STATE_DIR", base)
+	t.Setenv("GC_EXEC_CITY_NAME", "")
+	t.Setenv("GC_REX_CITY", "")
+	t.Setenv("GC_CITY", "")
+	t.Setenv("GC_CITY_PATH", "")
+	dir := filepath.Join(base, "default")
+	rec := provider.Binding{
+		Name:         "acme--worker",
+		SessionID:    "session:x",
+		SessionLabel: "[city] Shady_Sands",
+		WindowID:     "window:acme",
+		BlockID:      "block:1",
+		TabLabel:     "[rig] acme",
+		PaneLabel:    "[worker] (acme--worker)",
+	}
+	store := provider.NewFileStore(filepath.Join(dir, "bindings"))
+	if err := store.Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed record: %v", err)
+	}
+	fake := faketest.New()
+	fake.Sessions = []rex.Session{{ID: "session:x", Label: "gc:Shady_Sands"}}
+	fake.Views = map[rex.SessionID]rex.SessionView{
+		"session:x": {
+			SessionID: "session:x",
+			Label:     "gc:Shady_Sands",
+			Windows: []rex.Window{{
+				ID:    "window:acme",
+				Label: "[rig] acme",
+				Blocks: []rex.Block{{
+					ID:    "block:1",
+					Label: "[worker] (acme--worker)",
+				}},
+			}},
+		},
+	}
+	d := deps{newClient: func() rex.Client { return fake }}
+
+	var out, errb bytes.Buffer
+	if code := runDoctor(context.Background(), []string{"--check", "pretag-labels"}, &out, &errb, d); code != exitFail {
+		t.Fatalf("check exit = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, exitFail, out.String(), errb.String())
+	}
+	if !strings.Contains(out.String(), "session label: session:x") {
+		t.Errorf("check does not report the live session:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "[city] default") || strings.Contains(out.String(), "binding record:") {
+		t.Errorf("check names the wrong city or rewrites an already-tagged record:\n%s", out.String())
+	}
+
+	out.Reset()
+	if code := runDoctor(context.Background(), []string{"--fix", "pretag-labels"}, &out, &errb, d); code != exitOK {
+		t.Fatalf("fix exit = %d, want %d\nstdout:\n%s\nstderr:\n%s", code, exitOK, out.String(), errb.String())
+	}
+	if got := fake.Sessions[0].Label; got != "[city] Shady_Sands" {
+		t.Errorf("live session label = %q, want [city] Shady_Sands", got)
+	}
+	if got, ok, err := store.Read(rec.Name); err != nil || !ok || got.SessionLabel != "[city] Shady_Sands" {
+		t.Errorf("record = %+v ok=%v err=%v, want [city] Shady_Sands", got, ok, err)
+	}
+}
