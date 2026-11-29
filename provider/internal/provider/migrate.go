@@ -41,11 +41,14 @@ const stateVersionFile = "format-version"
 // generation the step produces. Run must be safe to call again on a city that
 // already carries the shape: it re-checks instead of corrupting, so a crashed
 // run can resume. A Run that wraps rex.ErrUnavailable leaves the city's marker
-// where it was and is retried on the next run.
+// where it was and is retried on the next run. NeedsRex marks a step that reads
+// or writes the city's live Rex server, so a city whose endpoint cannot be
+// determined defers it instead of probing another server.
 type MigrationStep struct {
-	Version int
-	Name    string
-	Run     func(ctx context.Context, p *Provider) (StepResult, error)
+	Version  int
+	Name     string
+	Run      func(ctx context.Context, p *Provider) (StepResult, error)
+	NeedsRex bool
 }
 
 // StepResult reports what one step touched or could not finish.
@@ -66,7 +69,7 @@ type StepResult struct {
 // produced, so the runner never skips a version.
 var migrationSteps = []MigrationStep{
 	{Version: 1, Name: "merge-fallback-state", Run: stepMergeFallbackState},
-	{Version: 2, Name: "tagged-labels", Run: stepTaggedLabels},
+	{Version: 2, Name: "tagged-labels", Run: stepTaggedLabels, NeedsRex: true},
 }
 
 // MigrateOptions selects planning versus applying and bounds the steps.
@@ -110,8 +113,9 @@ type CityMigration struct {
 	Steps []CityStep `json:"steps,omitempty"`
 	// Manual names work this run leaves to the operator.
 	Manual []string `json:"manual,omitempty"`
-	// Deferred is the step a city stopped short of because Rex was
-	// unreachable. The marker stays before that step.
+	// Deferred is the step a city stopped short of because its live Rex server
+	// was unreachable or its endpoint could not be determined. The marker stays
+	// before that step.
 	Deferred string `json:"deferred,omitempty"`
 	// Blocked is the step a city stopped short of because the step reported
 	// manual work. The marker stays before that step, so the step runs again,
@@ -163,12 +167,14 @@ func (r MigrationReport) Failed() bool {
 }
 
 // MigrateCities walks every city dir under the state base and advances each one
-// independently. A per-city failure is reported in the city's entry, not
-// returned: one stalled city must not hold the others back. That includes a
-// city dir whose bindings cannot be inspected: the walk reports it as a failed
-// city instead of letting it disappear from the report. An unreadable base is
-// returned as an error.
-func MigrateCities(ctx context.Context, newClient func(city string) rex.Client, opts MigrateOptions) (MigrationReport, error) {
+// independently. newClient builds the Rex client for one city and its state
+// dir; ok is false when the city's endpoint cannot be determined, which defers
+// every step that needs Rex instead of reading a different server. A per-city
+// failure is reported in the city's entry, not returned: one stalled city must
+// not hold the others back. That includes a city dir whose bindings cannot be
+// inspected: the walk reports it as a failed city instead of letting it
+// disappear from the report. An unreadable base is returned as an error.
+func MigrateCities(ctx context.Context, newClient func(city, dir string) (rex.Client, bool), opts MigrateOptions) (MigrationReport, error) {
 	if opts.To == 0 {
 		opts.To = StateVersion
 	}
@@ -416,7 +422,7 @@ func fallbackCycle(dir, decoded string) []string {
 // migrateCity runs the step table for one city. It always returns a report
 // entry; an error means that city's own marker could not be read, which the
 // caller records on the entry so the remaining cities still run.
-func migrateCity(ctx context.Context, newClient func(city string) rex.Client, dir string, opts MigrateOptions) (CityMigration, error) {
+func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Client, bool), dir string, opts MigrateOptions) (CityMigration, error) {
 	decoded, ok := decodeSafeName(filepath.Base(dir))
 	if !ok {
 		decoded = filepath.Base(dir)
@@ -488,10 +494,11 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 		cm.To = checkpoint
 	}
 
+	client, clientOK := newClient(city, dir)
 	provOpts := make([]Option, 0, len(opts.ProviderOptions)+1)
 	provOpts = append(provOpts, WithNamespace(NewNamespaceForDirs(dir)))
 	provOpts = append(provOpts, opts.ProviderOptions...)
-	p := New(city, newClient(city), provOpts...)
+	p := New(city, client, provOpts...)
 	// The per-city provider has no process city pin (a doctor run carries no
 	// gc per-op env), so its town tab is the city it is migrating. A town-level
 	// record then gains "[city] <city>" instead of the unpinned fallback.
@@ -499,6 +506,13 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 
 	applied := make([]CityStep, 0, len(planned))
 	for _, step := range planned {
+		if step.NeedsRex && !clientOK {
+			// The city owns a server whose address is not recorded. Probing the
+			// shared server would report its healthy live labels as stale, so the
+			// step stays pending until the address is recorded.
+			cm.Deferred = step.Name
+			break
+		}
 		res, err := step.Run(ctx, p)
 		if err != nil {
 			// A step that stops still reports the manual work and any store it

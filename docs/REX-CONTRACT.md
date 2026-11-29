@@ -292,7 +292,10 @@ Operations — 18 rows:
 
 `server-stop` stops only a server the city owns. The ownership record
 `<state-dir>/rex-server.json` names the server's `state_dir`, `instance_id`
-and `pid`; the op requires the record's state dir to be the city's, requires
+and `pid`, and may carry the `endpoint` a client addresses with `-S`; the state
+migration reads that endpoint so each city's live-label step reads that city's
+server. A record without an `endpoint` leaves that step pending rather than
+substituting another server. The op requires the record's state dir to be the city's, requires
 the pid to be live on the host, and sends it `SIGTERM` (Rex's clean session-save
 stop). No record is exit 2, the unknown-op refusal; a malformed or foreign
 record and a pid that is gone are exit 1. The provider never writes the record,

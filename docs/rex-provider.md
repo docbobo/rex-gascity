@@ -274,7 +274,7 @@ compares that `version` against the `[pack] version` in
 
 Implemented RPP operations: `protocol`, `start`, `stop`, `attach`, `is-running`, `interrupt`, `nudge`, `send-keys`, `clear-scrollback`, `process-alive`, `peek`, `list-running`, `get-last-activity`, `idle`, `program-status`, `is-attached`, `set-meta`, `get-meta`, `remove-meta`, `observe`, `inventory`, `kill-object`, `server-stop`.
 
-`server-stop` is registered but `server-lifecycle` stays undeclared. The op stops only the Rex server the city owns, named by the ownership record `<state-dir>/rex-server.json` (`state_dir`, `instance_id`, `pid`): it checks the pid is live, then sends `SIGTERM`, Rex's clean session-save stop (ADR-0026). Without the record it answers exit 2, the unknown-op refusal it gave before registration, so the shared user server is never signalled. The token stays undeclared until the supervision change that writes the record lands: a declared token makes gc run `server-stop` on every `gc stop`, including a city on the shared server, where the refusal would be a teardown failure. `gc 1.5.1` ignores the token either way.
+`server-stop` is registered but `server-lifecycle` stays undeclared. The op stops only the Rex server the city owns, named by the ownership record `<state-dir>/rex-server.json` (`state_dir`, `instance_id`, `pid`, plus an optional `endpoint`): it checks the pid is live, then sends `SIGTERM`, Rex's clean session-save stop (ADR-0026). The state migration also reads `endpoint` to address that city's own server; a record with no `endpoint` leaves the city's live-label step pending instead of probing another server. Without the record it answers exit 2, the unknown-op refusal it gave before registration, so the shared user server is never signalled. The token stays undeclared until the supervision change that writes the record lands: a declared token makes gc run `server-stop` on every `gc stop`, including a city on the shared server, where the refusal would be a teardown failure. `gc 1.5.1` ignores the token either way.
 
 Two of these are Rex-only, and `docs/REX-CONTRACT.md` §9 has their contract:
 
@@ -473,13 +473,21 @@ The provider advances a city one ordered step at a time:
    planned again after the source is gone.
 2. **tagged labels** — each binding record whose stored labels are pre-tag is
    rewritten to the tagged spellings, and the live session, tab and pane labels
-   are renamed to match. A record converts all-or-nothing: with no Rex server
-   the record and its live label are left untouched and the city stays behind. A
-   record whose live window is gone is reported, not rewritten. Before a live
-   pane is retagged it must sit in the record's window and carry a label that
-   names the record's session (or exactly the label the record stores); a pane
-   that names another session is a manual step, because copying its label into
-   the record would make the Binder accept a pane it rejects.
+   are renamed to match. The step reads each city's own server address from
+   `<state-dir>/rex-server.json`: a record names the address passed to `rex -S`.
+   A record still sitting in a legacy fallback dir that names only this city is
+   read too, so the step never probes the shared server while the city's record
+   waits to be merged. A city with no ownership record is on the shared server;
+   only the process's pinned city substitutes `GC_REX_SERVER`, so an unpinned
+   process applies it to no city. A city-owned record that does not name an
+   `endpoint` defers the step instead of reading a different server. A record
+   converts all-or-nothing: with no Rex server the record and its live label are
+   left untouched and the city stays behind. A record whose live window is gone
+   is reported, not rewritten.
+   Before a live pane is retagged it must sit in the record's window and carry a
+   label that names the record's session (or exactly the label the record
+   stores); a pane that names another session is a manual step, because copying
+   its label into the record would make the Binder accept a pane it rejects.
 
 After a city's steps succeed the runner writes its `format-version`, so the next
 run skips it. A step is idempotent: a second run finds nothing to do. The walk
@@ -521,7 +529,7 @@ Base directory precedence:
 2. `$XDG_STATE_HOME/rex-gascity` (if `XDG_STATE_HOME` is set)
 3. `~/.local/state/rex-gascity`
 
-Within that base directory, each city uses `<base>/<encoded-city>/` (percent-encoded so distinct city names always map to distinct directories, including on case-insensitive filesystems such as macOS APFS: only `a-z`, `0-9` and `-` stay literal, and every other byte, including uppercase letters, becomes `%XX`), containing `bindings/`, `activity/`, `meta/`, an optional `rex-server.json` ownership record for `server-stop`, and an
+Within that base directory, each city uses `<base>/<encoded-city>/` (percent-encoded so distinct city names always map to distinct directories, including on case-insensitive filesystems such as macOS APFS: only `a-z`, `0-9` and `-` stay literal, and every other byte, including uppercase letters, becomes `%XX`), containing `bindings/`, `activity/`, `meta/`, an optional `rex-server.json` ownership record for `server-stop` and the city's own Rex endpoint, and an
 `flock` file `lock`. Starts and stops also take a per-name flock under
 `locks/<name>.lock`, and the launch takes a per-rig flock under
 `locks/tab-<rig>.lock`; those serialize one name (or one shared tab) without

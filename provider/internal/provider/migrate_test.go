@@ -88,7 +88,7 @@ func cityReport(t *testing.T, rep MigrationReport, city string) CityMigration {
 func migrateCityOnce(t *testing.T, city string) CityMigration {
 	t.Helper()
 	fake := migrateFake(city)
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -109,11 +109,11 @@ func TestMigrateCitiesIndependentVersions(t *testing.T) {
 	alphaFake, betaFake := migrateFake("alpha"), migrateFake("beta")
 	betaFake.ListSessionsErr = rex.ErrUnavailable // proves beta is never read
 
-	clients := func(city string) rex.Client {
+	clients := func(city, _ string) (rex.Client, bool) {
 		if city == "beta" {
-			return betaFake
+			return betaFake, true
 		}
-		return alphaFake
+		return alphaFake, true
 	}
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
@@ -176,11 +176,11 @@ func TestMigrateCitiesKeepsGoingWhenMarkerUnreadable(t *testing.T) {
 	betaDir := seedMigrateCity(t, base, "beta", migrateRecord("beta"))
 	alphaFake, betaFake := migrateFake("alpha"), migrateFake("beta")
 
-	rep, err := MigrateCities(context.Background(), func(city string) rex.Client {
+	rep, err := MigrateCities(context.Background(), func(city, _ string) (rex.Client, bool) {
 		if city == "alpha" {
-			return alphaFake
+			return alphaFake, true
 		}
-		return betaFake
+		return betaFake, true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate returned the city error instead of reporting it: %v", err)
@@ -220,11 +220,11 @@ func TestMigrateCitiesStalledRexStopsBeforeLabelStep(t *testing.T) {
 	alphaFake, betaFake := migrateFake("alpha"), migrateFake("beta")
 	betaFake.ListSessionsErr = rex.ErrUnavailable
 
-	rep, err := MigrateCities(context.Background(), func(city string) rex.Client {
+	rep, err := MigrateCities(context.Background(), func(city, _ string) (rex.Client, bool) {
 		if city == "beta" {
-			return betaFake
+			return betaFake, true
 		}
-		return alphaFake
+		return alphaFake, true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -258,6 +258,47 @@ func TestMigrateCitiesStalledRexStopsBeforeLabelStep(t *testing.T) {
 	}
 }
 
+// TestMigrateCitiesUnknownEndpointDefersLabelStep proves a city whose Rex
+// endpoint cannot be determined applies only the record-only step: the label
+// step stays pending instead of reading another city's server.
+func TestMigrateCitiesUnknownEndpointDefersLabelStep(t *testing.T) {
+	base := migrateBase(t)
+	alphaDir := seedMigrateCity(t, base, "alpha", migrateRecord("alpha"))
+	betaDir := seedMigrateCity(t, base, "beta", migrateRecord("beta"))
+	alphaFake := migrateFake("alpha")
+
+	rep, err := MigrateCities(context.Background(), func(city, _ string) (rex.Client, bool) {
+		if city == "beta" {
+			return nil, false // the city owns a server whose address is not recorded
+		}
+		return alphaFake, true
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != StateVersion || alpha.Deferred != "" || alpha.Err != "" {
+		t.Errorf("alpha = %+v, want it fully migrated", alpha)
+	}
+	beta := cityReport(t, rep, "beta")
+	if beta.To != 1 || beta.Deferred != "tagged-labels" {
+		t.Errorf("beta = %+v, want version 1 with tagged-labels deferred", beta)
+	}
+	if beta.Err != "" {
+		t.Errorf("beta ended with a hard error: %+v", beta)
+	}
+	if got, _ := NewFileStore(filepath.Join(betaDir, "bindings")).Load(migrateRecord("beta").Name); got.SessionLabel != "gc:beta" {
+		t.Errorf("beta record = %q, want it untouched", got.SessionLabel)
+	}
+	if got, _ := readCityVersion(betaDir); got != 1 {
+		t.Errorf("beta marker on disk = %d, want 1", got)
+	}
+	if got, _ := NewFileStore(filepath.Join(alphaDir, "bindings")).Load(migrateRecord("alpha").Name); got.SessionLabel != "[city] alpha" {
+		t.Errorf("alpha record = %q, want the resolvable city converted", got.SessionLabel)
+	}
+}
+
 // TestMigrateCitiesDryRunWritesNothing proves a dry run names each city's
 // version and planned steps without touching a marker, a record or a live
 // label.
@@ -266,7 +307,7 @@ func TestMigrateCitiesDryRunWritesNothing(t *testing.T) {
 	alphaDir := seedMigrateCity(t, base, "alpha", migrateRecord("alpha"))
 	fake := migrateFake("alpha")
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{DryRun: true})
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return fake, true }, MigrateOptions{DryRun: true})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -339,11 +380,11 @@ func TestMigrateMergeSkipsSourceWithUnreadableMarker(t *testing.T) {
 	betaDir := seedMigrateCity(t, base, "beta", migrateRecord("beta"))
 	alphaFake, betaFake := migrateFake("alpha"), migrateFake("beta")
 
-	rep, err := MigrateCities(context.Background(), func(city string) rex.Client {
+	rep, err := MigrateCities(context.Background(), func(city, _ string) (rex.Client, bool) {
 		if city == "alpha" {
-			return alphaFake
+			return alphaFake, true
 		}
-		return betaFake
+		return betaFake, true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -379,11 +420,11 @@ func TestMigrateMergeSkipsSourceWithUnreadableMarker(t *testing.T) {
 	if err := os.RemoveAll(alphaDir); err != nil {
 		t.Fatalf("remove alpha: %v", err)
 	}
-	second, err := MigrateCities(context.Background(), func(city string) rex.Client {
+	second, err := MigrateCities(context.Background(), func(city, _ string) (rex.Client, bool) {
 		if city == "alpha" {
-			return alphaFake
+			return alphaFake, true
 		}
-		return betaFake
+		return betaFake, true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("second migrate: %v", err)
@@ -408,8 +449,8 @@ func TestMigrateCitiesRetriesMarkedDestinationWithUnreadableSource(t *testing.T)
 		t.Fatalf("write bad marker: %v", err)
 	}
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return migrateFake("alpha")
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return migrateFake("alpha"), true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -476,8 +517,8 @@ func TestMigrateVersionedDestinationMergesUnmarkedSource(t *testing.T) {
 	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
 
 	fake := migrateFake("acme")
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return fake
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return fake, true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -531,8 +572,8 @@ func TestMigrateVersionedDestinationRetiresCollidingSource(t *testing.T) {
 	// The unmarked source holds the same binding filename.
 	legacy := seedMigrateCity(t, base, "legacy", rec)
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return migrateFake("acme")
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return migrateFake("acme"), true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -552,8 +593,8 @@ func TestMigrateVersionedDestinationRetiresCollidingSource(t *testing.T) {
 	// pending work, a second run plans nothing and needs no Rex.
 	fake := migrateFake("acme")
 	fake.LabelErr = rex.ErrUnavailable
-	retry, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return fake
+	retry, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return fake, true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -578,8 +619,8 @@ func TestMigrateVersionedDestinationRetriesTaggedStep(t *testing.T) {
 
 	fake := migrateFake("acme")
 	fake.LabelErr = rex.ErrUnavailable
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return fake
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return fake, true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -596,8 +637,8 @@ func TestMigrateVersionedDestinationRetriesTaggedStep(t *testing.T) {
 	}
 
 	// The source is gone, but the lowered marker still plans the tag step.
-	retry, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return migrateFake("acme")
+	retry, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return migrateFake("acme"), true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -637,8 +678,8 @@ func TestMigrateCheckpointFailureReportsNoSteps(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(canonical, 0o755) })
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return migrateFake("acme")
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return migrateFake("acme"), true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -672,8 +713,8 @@ func TestMigrateVersionedDestinationReportsTwoMarkers(t *testing.T) {
 		t.Fatalf("mark legacy: %v", err)
 	}
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return migrateFake("acme")
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return migrateFake("acme"), true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -697,8 +738,8 @@ func TestMigrateReportsFallbackOwnershipCycle(t *testing.T) {
 	alpha := seedMigrateCity(t, base, "alpha", migrateRecord("beta"))
 	beta := seedMigrateCity(t, base, "beta", migrateRecord("alpha"))
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
-		return migrateFake("alpha")
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return migrateFake("alpha"), true
 	}, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -803,7 +844,7 @@ func TestMigratePartialMergeDirectoryObstruction(t *testing.T) {
 	}
 
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -867,7 +908,7 @@ func TestMigratePartialMergeKeepsOwnershipForRetry(t *testing.T) {
 	}
 
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -928,7 +969,7 @@ func TestMigrateCitiesRetriesSourceWithUnnamedBinding(t *testing.T) {
 	}
 	fake := migrateFake("acme")
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return fake, true }, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -954,7 +995,7 @@ func TestMigrateCitiesRetriesSourceWithUnnamedBinding(t *testing.T) {
 	// Once the operator splits the source, the next run plans the merge again
 	// and reaches the newest version.
 	NewFileStore(filepath.Join(legacy, "bindings")).Delete(unlabeled.Name)
-	second, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	second, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return fake, true }, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("second migrate: %v", err)
 	}
@@ -990,7 +1031,7 @@ func TestMigrateBlockedFallbackSourceDoesNotGetOwnMarker(t *testing.T) {
 	}
 
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -1041,7 +1082,7 @@ func TestMigratePartialMergeDanglingSymlinkObstruction(t *testing.T) {
 	}
 
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -1096,7 +1137,7 @@ func TestMigratePartialMergeLiveSymlinkObstruction(t *testing.T) {
 	}
 
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -1164,7 +1205,7 @@ func TestMigratePartialMergeLinkedDestinationStoreObstruction(t *testing.T) {
 	}
 
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -1235,7 +1276,7 @@ func TestMigratePartialMergeUnreadableDestinationObstruction(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(destFile, 0o600) })
 
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -1288,7 +1329,7 @@ func TestMigratePartialMergeUndecodableDestinationObstruction(t *testing.T) {
 	}
 
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
@@ -1634,7 +1675,7 @@ func TestMigrateCitiesManualStepDoesNotAdvanceMarker(t *testing.T) {
 		fake.Views[rec.SessionID] = view
 	}
 	setPane("helper (alpha--helper)")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
@@ -1709,7 +1750,7 @@ func TestMigrateCitiesStaleTaggedRecordAdvances(t *testing.T) {
 	fake.Views = nil
 	fake.NotFoundSessions = map[rex.SessionID]bool{rec.SessionID: true}
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return fake, true }, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -1737,7 +1778,7 @@ func TestMigrateCitiesUnexpectedViewErrorStillBlocks(t *testing.T) {
 	fake.Sessions = []rex.Session{{ID: rec.SessionID, Label: rec.SessionLabel}}
 	fake.SessionViewErr = errors.New("view exploded")
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return fake, true }, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -1769,7 +1810,7 @@ func TestMigrateCitiesUnknownEntryKeepsMergeManual(t *testing.T) {
 		t.Fatalf("seed unknown entry: %v", err)
 	}
 	fake := migrateFake("acme")
-	clients := func(string) rex.Client { return fake }
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
 
 	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
 	if err != nil {
@@ -1826,7 +1867,7 @@ func TestMigrateCitiesDefaultDirMergesIntoPinnedCity(t *testing.T) {
 	canonical := filepath.Join(base, safeName("Shady_Sands"))
 	fake := migrateFake("Shady_Sands")
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return fake, true }, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -1864,7 +1905,7 @@ func TestMigrateCitiesLeavesEmptyStrayDirsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return nil }, MigrateOptions{})
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return nil, true }, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -1893,7 +1934,7 @@ func TestMigrateCitiesReportsUnreadableCityDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return nil }, MigrateOptions{})
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return nil, true }, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -1925,7 +1966,7 @@ func TestMigrateCitiesMissingBindingsIsAbsent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return nil }, MigrateOptions{})
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return nil, true }, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -1954,7 +1995,7 @@ func TestMigrateCitiesUnreadableFallbackReportsOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return nil }, MigrateOptions{})
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return nil, true }, MigrateOptions{})
 	if err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
