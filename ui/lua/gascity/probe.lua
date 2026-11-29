@@ -20,6 +20,38 @@ local NAP = "0.05"
 local TURNS = 60 -- a turn is 50 ms, so three seconds at most
 local PATIENCE = 400 -- and twenty seconds for something slow
 
+-- The session to run in. An action run over `rex do -S` may carry no
+-- session_id, even though the server has sessions. One session is unambiguous,
+-- so use it; several need a choice, and the caller must name one with -s.
+local function session_for(ctx)
+	ctx = ctx or {}
+	if ctx.session_id ~= nil and ctx.session_id ~= "" then
+		return ctx.session_id
+	end
+
+	local listed, err = rex.call("session.list", {})
+	if listed == nil then
+		return nil, "no session to probe in: " .. tostring(err)
+	end
+	local sessions = type(listed) == "table" and listed.sessions or {}
+	if type(sessions) ~= "table" then
+		sessions = {}
+	end
+	if #sessions == 0 then
+		return nil, "no session to probe in"
+	end
+	if #sessions == 1 then
+		return sessions[1].session_id
+	end
+
+	local labels = {}
+	for _, session in ipairs(sessions) do
+		labels[#labels + 1] = session.label or session.session_id
+	end
+	return nil,
+		"no session to probe in: choose one with -s (" .. table.concat(labels, ", ") .. ")"
+end
+
 -- Runs `script` in a hidden block of the session `ctx` names.
 --
 -- `opts.cwd` sets the directory it runs in, and `opts.patience` allows a longer
@@ -28,8 +60,24 @@ local PATIENCE = 400 -- and twenty seconds for something slow
 function M.run(ctx, script, opts)
 	opts = opts or {}
 
+	local session_id, reason = session_for(ctx)
+	if session_id == nil then
+		return nil, reason
+	end
+
+	-- A connection that named no session is not attached to one either, and
+	-- session.new_block needs an attached stream. Attach to the session the
+	-- list made unambiguous, then leave it as it was.
+	local attached = ctx == nil or ctx.session_id == nil or ctx.session_id == ""
+	if attached then
+		local view, attach_err = rex.call("session.attach", { session_id = session_id })
+		if view == nil then
+			return nil, "cannot attach to session " .. session_id .. ": " .. tostring(attach_err)
+		end
+	end
+
 	local block, err = rex.session.new_block({
-		session_id = ctx.session_id,
+		session_id = session_id,
 		flavor = TERMINAL .. ".shell",
 		label = "gascity-probe",
 		options = {
@@ -39,12 +87,18 @@ function M.run(ctx, script, opts)
 		},
 	})
 	if block == nil then
+		if attached then
+			rex.call("session.detach", { session_id = session_id })
+		end
 		return nil, tostring(err)
 	end
 
 	local block_id = block.block_id
 	local function close()
-		rex.call("block.close", { session_id = ctx.session_id, block_id = block_id })
+		rex.call("block.close", { session_id = session_id, block_id = block_id })
+		if attached then
+			rex.call("session.detach", { session_id = session_id })
+		end
 	end
 
 	for _ = 1, opts.patience and PATIENCE or TURNS do

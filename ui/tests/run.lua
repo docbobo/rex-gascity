@@ -74,6 +74,13 @@ local stub = {
 	format = nil,
 	block_error = nil,
 	split_error = nil,
+	-- Tests that do not name a session see a server with one, like a probe
+	-- against a host that has exactly one.
+	session_list = { sessions = { { session_id = "session:default", label = "default" } } },
+	session_list_error = nil,
+	attached = {},
+	detached = {},
+	attach_error = nil,
 	json_text = nil,
 	json_value = nil,
 	json_error = nil,
@@ -111,6 +118,11 @@ function stub.reset()
 	stub.pick_answers = nil
 	stub.block_error = nil
 	stub.split_error = nil
+	stub.session_list = { sessions = { { session_id = "session:default", label = "default" } } }
+	stub.session_list_error = nil
+	stub.attached = {}
+	stub.detached = {}
+	stub.attach_error = nil
 	stub.json_text = nil
 	stub.json_value = nil
 	stub.json_error = nil
@@ -194,6 +206,23 @@ rex = {
 		if method == "block.close" then
 			stub.closed[#stub.closed + 1] = args.block_id
 			return { closed = true }
+		end
+		if method == "session.list" then
+			if stub.session_list_error ~= nil then
+				return nil, stub.session_list_error
+			end
+			return stub.session_list or { sessions = {} }
+		end
+		if method == "session.attach" then
+			if stub.attach_error ~= nil then
+				return nil, stub.attach_error
+			end
+			stub.attached[#stub.attached + 1] = args.session_id
+			return { client_id = "client:probe", session_id = args.session_id }
+		end
+		if method == "session.detach" then
+			stub.detached[#stub.detached + 1] = args.session_id
+			return { detached = true }
 		end
 		return nil, "unexpected call " .. tostring(method)
 	end,
@@ -1302,6 +1331,50 @@ test("probe: reports a block that could not be made", function()
 	contains(err, "session not found", "the reason")
 end)
 
+test("probe: uses the only session when the context names none", function()
+	stub.format = probe_answer({ "x" })
+	stub.session_list = { sessions = { { session_id = "session:only", label = "only" } } }
+	local answer, err = probe.run({}, "echo hi")
+	equal(err, nil, "no error")
+	truthy(answer ~= nil, "an answer")
+	equal(stub.blocks[1].session_id, "session:only", "the only session")
+	equal(stub.attached[1], "session:only", "attached before making a block")
+	equal(stub.detached[1], "session:only", "and detached after closing it")
+end)
+
+test("probe: detaches when the block cannot be made", function()
+	stub.block_error = "session not found"
+	stub.session_list = { sessions = { { session_id = "session:only", label = "only" } } }
+	local answer, err = probe.run({}, "echo hi")
+	equal(answer, nil, "no answer")
+	contains(err, "session not found", "the reason")
+	equal(stub.attached[1], "session:only", "attached first")
+	equal(stub.detached[1], "session:only", "and detached again")
+end)
+
+test("probe: names the missing session when several are listed", function()
+	stub.session_list = {
+		sessions = {
+			{ session_id = "session:one", label = "one" },
+			{ session_id = "session:two", label = "two" },
+		},
+	}
+	local answer, err = probe.run({}, "echo hi")
+	equal(answer, nil, "no answer")
+	contains(err, "no session to probe in", "the absence")
+	contains(err, "choose one with -s", "and how to choose")
+	contains(err, "one, two", "the sessions to choose from")
+	equal(#stub.blocks, 0, "no block was made")
+end)
+
+test("probe: no session at all is the same plain absence", function()
+	stub.session_list = { sessions = {} }
+	local answer, err = probe.run({}, "echo hi")
+	equal(answer, nil, "no answer")
+	equal(err, "no session to probe in", "the absence")
+	equal(#stub.blocks, 0, "no block was made")
+end)
+
 test("machine: reads the name, the pane's city, and the listed cities", function()
 	local answer = machine.parse(
 		"@@host|Mac-Mini\n@@pane|/work/city\n@@city|/a\n@@city|/b\n@@city|/a"
@@ -1614,6 +1687,22 @@ test("rigs: named rigs skip the question and the probe", function()
 		"\'rig\' \'suspend\' \'alpha\' && \"$gc\" \'rig\' \'suspend\' \'beta\'",
 		"both, in order"
 	)
+end)
+
+-- The server's Lua VM panics when gmatch iterates a temporary string and the
+-- loop body allocates. A long list of names must split without that crash, so
+-- named_rigs binds the list to a local first.
+test("rigs: many named rigs survive allocation during iteration", function()
+	local names = {}
+	for i = 1, 200 do
+		names[#names + 1] = "rig-" .. i
+	end
+	stub.format = probe_answer({ "suspended" }, 0)
+	local ok, result = run_rig("suspend", { rigs = table.concat(names, ",") })
+	truthy(ok, "no error: " .. tostring(result))
+	equal(#result.rigs, 200, "every rig split")
+	equal(result.rigs[1], "rig-1", "the first")
+	equal(result.rigs[200], "rig-200", "and the last")
 end)
 
 test("rigs: a named city is used with named rigs", function()
@@ -2760,6 +2849,32 @@ test("doctor: run without a person, it opens nothing", function()
 	equal(stub.pick_count, 1, "only the menu was asked")
 	equal(#stub.layers, 0, "no pane")
 	truthy(result.output ~= nil, "the text is the result")
+end)
+
+test("doctor: without a session, asks the only one on the target host", function()
+	stub.pane_cwd = "/work"
+	stub.session_list = { sessions = { { session_id = "session:only", label = "only" } } }
+	stub.format = probe_answer({ "@@host|remote", "@@pane|/work", "@@city|-" })
+	local ok, result = run_menu("doctor", { origin = "api" })
+	truthy(ok, "no error: " .. tostring(result))
+	contains(result.output, "remote  (the session's machine)", "the pane-owning host")
+	contains(result.output, "test-machine  (this action)", "this action's host")
+	equal(stub.blocks[1].session_id, "session:only", "the only session")
+end)
+
+test("doctor: without a session and several listed, says so plainly", function()
+	stub.pane_cwd = "/work"
+	stub.session_list = {
+		sessions = {
+			{ session_id = "session:one", label = "one" },
+			{ session_id = "session:two", label = "two" },
+		},
+	}
+	local ok, result = run_menu("doctor", { origin = "api" })
+	truthy(ok, "no error: " .. tostring(result))
+	contains(result.output, "no session to probe in", "the absence")
+	contains(result.output, "choose one with -s", "and how to choose")
+	equal(#stub.blocks, 0, "no block was made")
 end)
 
 test("menu: cancelling runs nothing", function()

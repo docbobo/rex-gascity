@@ -63,7 +63,10 @@ local function named_rigs(list)
 		return nil
 	end
 	local names = {}
-	for name in tostring(list):gmatch("[^,]+") do
+	-- Bind the string before gmatch: the server's Lua VM panics when gmatch
+	-- iterates a temporary that the loop body allocates over.
+	local list_text = tostring(list)
+	for name in list_text:gmatch("[^,]+") do
 		name = text.trim(name)
 		if name ~= "" then
 			names[#names + 1] = name
