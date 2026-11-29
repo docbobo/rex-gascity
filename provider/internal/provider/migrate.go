@@ -417,11 +417,14 @@ func migrateCity(ctx context.Context, newClient func(city string) rex.Client, di
 		start = 0
 	}
 	planned := plannedSteps(start, opts.To)
-	cm.Steps = make([]CityStep, 0, len(planned))
-	for _, step := range planned {
-		cm.Steps = append(cm.Steps, CityStep{Version: step.Version, Name: step.Name})
-	}
 	if opts.DryRun {
+		// Only a dry run reports planned steps. A real run's Steps is set from
+		// what it applied, so a run that stops before the first step (a failed
+		// checkpoint) must not claim the rest.
+		cm.Steps = make([]CityStep, 0, len(planned))
+		for _, step := range planned {
+			cm.Steps = append(cm.Steps, CityStep{Version: step.Version, Name: step.Name})
+		}
 		return cm, nil
 	}
 
