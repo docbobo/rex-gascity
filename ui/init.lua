@@ -97,11 +97,22 @@ local GC_PLACES = {
 	"$HOME/go/bin/gc",
 }
 
--- gc_script is the POSIX sh a probe block runs: find gc, then print
--- `gc cities --json` between the two markers. The end marker carries gc's exit
--- status, so a failure is not read as empty output.
+-- sh_quote wraps a value as a single-quoted POSIX sh word, so a path or an id
+-- with spaces or quotes reaches the command whole.
+---@param value string
 ---@return string
-local function gc_script(linger)
+local function sh_quote(value)
+	return "'" .. tostring(value):gsub("'", "'\\''") .. "'"
+end
+
+-- gc_run_script is the POSIX sh a probe block runs: find gc, then run
+-- `command` (already-quoted shell that follows `"$gc"`) and print its output
+-- between the two markers. The end marker carries the command's exit status, so
+-- a failure is not read as empty output.
+---@param command string
+---@param linger boolean
+---@return string
+local function gc_run_script(command, linger)
 	local places = {}
 	for _, place in ipairs(GC_PLACES) do
 		places[#places + 1] = '"' .. place .. '"'
@@ -118,7 +129,7 @@ local function gc_script(linger)
 		"exit 127",
 		"fi",
 		"echo '" .. BEGIN_MARK .. "'",
-		'"$gc" cities --json',
+		'"$gc" ' .. command,
 		"status=$?",
 		'echo "' .. END_MARK .. ' $status>>"',
 	}
@@ -128,6 +139,48 @@ local function gc_script(linger)
 		lines[#lines + 1] = "sleep 30"
 	end
 	return table.concat(lines, NL)
+end
+
+-- gc_script runs `gc cities --json`, the machine-wide city registry.
+---@param linger boolean
+---@return string
+local function gc_script(linger)
+	return gc_run_script("cities --json", linger)
+end
+
+-- bindings_script prints the sidecar of the `mayor` binding for session
+-- `session_id`. The sidecar is the record that ties a Rex session to a city:
+-- `rex_session_label` names the city and `work_dir` is where its agent
+-- started. A session with no city has no record, and the block prints nothing.
+---@param session_id string
+---@param linger boolean
+---@return string
+local function bindings_script(session_id, linger)
+	local lines = {
+		"base=${GC_EXEC_STATE_DIR:-${GC_REX_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/rex-gascity}}",
+		"s=" .. sh_quote(session_id),
+		"echo '" .. BEGIN_MARK .. "'",
+		'for f in "$base"/*/bindings/*.json; do',
+		'[ -f "$f" ] || continue',
+		"grep -Eq '\"rex_session_id\"[[:space:]]*:[[:space:]]*\"'\"$s\"'\"' \"$f\" || continue",
+		"grep -Eq '\"gc_name\"[[:space:]]*:[[:space:]]*\"mayor\"' \"$f\" || continue",
+		'cat "$f"',
+		"break",
+		"done",
+		'echo "' .. END_MARK .. ' $?>>"',
+	}
+	if linger then
+		lines[#lines + 1] = "sleep 30"
+	end
+	return table.concat(lines, NL)
+end
+
+-- rigs_script runs `gc rig list --json` in the city rooted at `city_root`.
+---@param city_root string
+---@param linger boolean
+---@return string
+local function rigs_script(city_root, linger)
+	return gc_run_script("--city " .. sh_quote(city_root) .. " rig list --json", linger)
 end
 
 -- read_answer pulls the marked output out of a rendered screen. A terminal
@@ -276,6 +329,142 @@ end
 
 --#endregion
 
+--#region Gas City session and rigs
+
+---A sidecar record for one Rex pane, written by the gc provider. Only the
+---fields the Control Center reads are named.
+---@class GascityBinding
+---@field gc_name string
+---@field rex_session_id string
+---@field rex_session_label string
+---@field work_dir string
+
+---A rig registered with a city, from `gc rig list --json`.
+---@class GascityRig
+---@field name string
+---@field path string
+---@field prefix string
+---@field hq boolean
+---@field suspended boolean
+---@field running boolean
+---@field beads string
+
+---The `summary` object of `gc rig list --json`.
+---@class GascityRigSummary
+---@field total integer
+---@field suspended integer
+---@field running integer
+
+---The parsed output of `gc rig list --json`.
+---@class GascityRigs
+---@field ok boolean
+---@field city_name string
+---@field city_path string
+---@field rigs GascityRig[]
+---@field summary GascityRigSummary
+
+-- parse_binding decodes the sidecar a probe block printed. The block prints
+-- one pretty-printed object; read_answer has already joined its lines, so it
+-- decodes as one record. Returns nil when the block printed nothing (a
+-- session with no city).
+---@param text string
+---@return GascityBinding? binding
+local function parse_binding(text)
+	local trimmed = text:gsub("^%s+", ""):gsub("%s+$", "")
+	if trimmed == "" then
+		return nil
+	end
+	local value = rex.json.decode(trimmed)
+	if type(value) == "table" and type(value.work_dir) == "string" and value.work_dir ~= "" then
+		return value
+	end
+	return nil
+end
+
+-- parse_rigs turns the JSON that `gc rig list --json` writes into a
+-- GascityRigs. Like `gc cities`, the command emits JSONL, so every non-empty
+-- line is decoded until one carries a `rigs` array; a failure record is
+-- reported as the error.
+---@param text string
+---@return GascityRigs? report, string? err
+local function parse_rigs(text)
+	local last_err = "no JSON record in output"
+	for line in text:gmatch("[^\n]+") do
+		local value, err = rex.json.decode(line)
+		if value == nil then
+			last_err = "invalid JSON: " .. tostring(err)
+		elseif type(value) == "table" and type(value.rigs) == "table" then
+			local rigs = {}
+			for i, rig in ipairs(value.rigs) do
+				if type(rig) == "table" then
+					rigs[i] = {
+						name = tostring(rig.name),
+						path = tostring(rig.path),
+						prefix = tostring(rig.prefix),
+						hq = rig.hq == true,
+						suspended = rig.suspended == true,
+						running = rig.running == true,
+						beads = tostring(rig.beads),
+					}
+				end
+			end
+			value.rigs = rigs
+			return value
+		elseif type(value) == "table" and value.ok == false then
+			local detail = value.error
+			if type(detail) == "table" then
+				return nil, tostring(detail.code) .. ": " .. tostring(detail.message)
+			end
+			return nil, tostring(value.code) .. ": " .. tostring(value.message)
+		else
+			last_err = "record has no rigs array"
+		end
+	end
+	return nil, "gc rig list: " .. last_err
+end
+
+-- read_city_root asks the session's machine for the sidecar of its `mayor`
+-- and returns the city root the mayor started in, or nil when the session has
+-- no city. The mayor is started in the city root, so its work_dir is that
+-- root.
+---@param ctx RexContext
+---@return string? city_root, string? err
+local function read_city_root(ctx)
+	if ctx == nil or ctx.session_id == nil or ctx.session_id == "" then
+		return nil
+	end
+	local answer, err = probe(ctx, session_server(ctx), bindings_script(ctx.session_id, true))
+	if answer == nil then
+		return nil, "read the session sidecar: " .. tostring(err)
+	end
+	if answer.status ~= 0 then
+		return nil, "read the session sidecar: exit code " .. tostring(answer.status)
+	end
+	local binding = parse_binding(answer.output)
+	if binding == nil then
+		return nil
+	end
+	return binding.work_dir
+end
+
+-- read_rigs asks the session's machine for `gc rig list --json` in the city
+-- at `city_root` and parses it.
+---@param ctx RexContext
+---@param city_root string
+---@return GascityRigs? report, string? err
+local function read_rigs(ctx, city_root)
+	local answer, err = probe(ctx, session_server(ctx), rigs_script(city_root, true))
+	if answer == nil then
+		return nil, "gc rig list: " .. tostring(err)
+	end
+	if answer.status ~= 0 then
+		return nil, "gc rig list: exit code " .. tostring(answer.status)
+	end
+	return parse_rigs(answer.output)
+end
+
+--#endregion
+
 -- The Rex flavor that runs a shell or a chosen command. It matches the flavor
 -- gc's provider launches its own panes with (provider/internal/launch/launch.go).
 local terminal_flavor = "com.superlogical.terminal.shell"
@@ -390,6 +579,77 @@ local function city_entries(cities)
 	return entries
 end
 
+-- rig_entry builds the menu entry for one rig. Picking it opens a shell in the
+-- rig's directory, matching how a city entry opens one in the city.
+---@param rig GascityRig
+---@return GascityMenuEntry
+local function rig_entry(rig)
+	local subtitle = rig.path
+	if rig.running then
+		subtitle = subtitle .. " \194\183 running"
+	end
+	return {
+		id = rig.name,
+		title = rig.name,
+		subtitle = subtitle,
+		run = function(ctx)
+			return open_pane(ctx, { cwd = rig.path })
+		end,
+	}
+end
+
+-- rig_entries maps a city's rigs to menu entries, in `gc rig list` order.
+---@param rigs GascityRig[]
+---@return GascityMenuEntry[]
+local function rig_entries(rigs)
+	---@type GascityMenuEntry[]
+	local entries = {}
+	for i, rig in ipairs(rigs) do
+		entries[i] = rig_entry(rig)
+	end
+	return entries
+end
+
+-- pick_entry shows `entries` and runs the picked one. Returns the entry's
+-- result, or nil on cancel or an unsupported prompt.
+---@param ctx RexContext
+---@param entries GascityMenuEntry[]
+---@param placeholder string
+local function pick_entry(ctx, entries, placeholder)
+	---@type table<string, GascityMenuEntry>
+	local by_id = {}
+	---@type RexUIPickItem[]
+	local items = {}
+	for _, entry in ipairs(entries) do
+		by_id[entry.id] = entry
+		items[#items + 1] = {
+			id = entry.id,
+			title = entry.title,
+			subtitle = entry.subtitle,
+			icon = entry.icon,
+		}
+	end
+
+	local picked, why = prompt("pick", {
+		title = "Gas City",
+		placeholder = placeholder,
+		confirm = "Open",
+		items = items,
+	})
+	if picked == nil then
+		if why ~= "cancelled" and why ~= "unsupported" then
+			rex.log("warn", "gascity_control_center: " .. tostring(why or "no answer"))
+		end
+		return nil
+	end
+
+	local entry = by_id[picked]
+	if entry == nil then
+		return nil
+	end
+	return entry.run(ctx)
+end
+
 rex.action({
 	name = "gascity_control_center",
 	title = "Gas City: Control Center",
@@ -397,6 +657,38 @@ rex.action({
 	category = "Gas City",
 	keywords = "gascity control center menu",
 	run = function(ctx)
+		local city_root, city_err = read_city_root(ctx)
+		if city_root == nil and city_err ~= nil then
+			rex.log("warn", "gascity_control_center: " .. tostring(city_err))
+		end
+
+		-- A session that runs in a city lists that city's rigs. One that does
+		-- not falls back to the machine-wide registry of cities.
+		if city_root ~= nil then
+			local report, err = read_rigs(ctx, city_root)
+			if report == nil then
+				rex.log("error", "gascity_control_center: " .. tostring(err))
+				return nil
+			end
+
+			---@type GascityMenuEntry[]
+			local entries = { session_entry(ctx) }
+			for _, entry in ipairs(rig_entries(report.rigs)) do
+				entries[#entries + 1] = entry
+			end
+			if #report.rigs == 0 then
+				entries[#entries + 1] = {
+					id = "no_rigs",
+					title = "No rigs found",
+					subtitle = "City: " .. tostring(report.city_name or city_root),
+					run = function()
+						return nil
+					end,
+				}
+			end
+			return pick_entry(ctx, entries, "Filter rigs")
+		end
+
 		local report, err = read_cities(ctx)
 		if report == nil then
 			rex.log("error", "gascity_control_center: " .. tostring(err))
@@ -420,39 +712,7 @@ rex.action({
 				end,
 			}
 		end
-
-		---@type table<string, GascityMenuEntry>
-		local by_id = {}
-		---@type RexUIPickItem[]
-		local items = {}
-		for _, entry in ipairs(entries) do
-			by_id[entry.id] = entry
-			items[#items + 1] = {
-				id = entry.id,
-				title = entry.title,
-				subtitle = entry.subtitle,
-				icon = entry.icon,
-			}
-		end
-
-		local picked, why = prompt("pick", {
-			title = "Gas City",
-			placeholder = "Filter cities",
-			confirm = "Open",
-			items = items,
-		})
-		if picked == nil then
-			if why ~= "cancelled" and why ~= "unsupported" then
-				rex.log("warn", "gascity_control_center: " .. tostring(why or "no answer"))
-			end
-			return nil
-		end
-
-		local entry = by_id[picked]
-		if entry == nil then
-			return nil
-		end
-		return entry.run(ctx)
+		return pick_entry(ctx, entries, "Filter cities")
 	end,
 })
 
