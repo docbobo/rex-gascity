@@ -16,11 +16,11 @@ When stdout is redirected the references keep their text and drop the URL.
 
 Run it as a Gas City pack command:
 
-    gc <binding> status-update-v2 [--to mayor] [--timeout SECONDS]
+    gc <binding> status-dashboard [--to mayor] [--timeout SECONDS]
                                   [--poll SECONDS] [--city DIR]
                                   [--display text] [--spinner auto|on|off]
                                   [--no-wait] [--no-color]
-    gc <binding> status-update-v2 --template
+    gc <binding> status-dashboard --template
 
 The request carries the Markdown template, so the recipient needs no other
 command. `--timeout 0` waits without a deadline. A reply is the message with
@@ -49,7 +49,7 @@ for scripts and pipes; a non-terminal stdout does the same.
 
 The same file runs standalone for development:
 
-    python3 pack/commands/status-update-v2/status_update_v2.py --timeout 30
+    python3 pack/commands/status-dashboard/status_dashboard.py --timeout 30
 """
 
 from __future__ import annotations
@@ -74,7 +74,7 @@ import uuid
 
 ESC = "\033"
 RULE = "\u2500" * 48
-APP = "status-update-v2"
+APP = "status-dashboard"
 SUBJECT_PREFIX = "Status update requested"
 
 ICON = {
@@ -109,7 +109,7 @@ class Fail(Exception):
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        prog="status-update-v2",
+        prog="status-dashboard",
         description="Ask the mayor for a status update and show it here.",
     )
     p.add_argument("--template", action="store_true", help="print the template and exit")
@@ -157,7 +157,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def template_path() -> str:
     pack_dir = os.environ.get("GC_PACK_DIR", "")
     if pack_dir:
-        alt = os.path.join(pack_dir, "commands", "status-update-v2", "template.md")
+        alt = os.path.join(pack_dir, "commands", "status-dashboard", "template.md")
         if os.path.isfile(alt):
             return alt
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "template.md")
@@ -980,7 +980,7 @@ def main(argv: list[str]) -> int:
         return 0
     except Fail as exc:
         report_status(stream, "error", str(exc))
-        print(f"status-update-v2: {exc}", file=sys.stderr)
+        print(f"status-dashboard: {exc}", file=sys.stderr)
         return exc.status
     except KeyboardInterrupt:
         report_status(stream, "idle", "Status update interrupted")

@@ -1,23 +1,23 @@
 #!/bin/sh
-# pack/commands/status-update-v2/{run.sh,status_update_v2.py} against a fake
+# pack/commands/status-dashboard/{run.sh,status_dashboard.py} against a fake
 # `gc`.
 #
 # The fake logs its argv (one word per line) and its `--message`/body, and it
 # answers `mail thread` from a small scenario: the first THREAD_REPLY_AFTER-1
 # calls see only the sent request, then a reply from the mayor appears.
 #
-# Usage: sh pack/tests/check-status-update-v2.sh
+# Usage: sh pack/tests/check-status-dashboard.sh
 # Exits non-zero with a one-line reason on the first failed assertion.
 set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd -P)
-cmd=$repo/pack/commands/status-update-v2/run.sh
-script=$repo/pack/commands/status-update-v2/status_update_v2.py
-work=$(mktemp -d "${TMPDIR:-/tmp}/check-status-update-v2.XXXXXX")
+cmd=$repo/pack/commands/status-dashboard/run.sh
+script=$repo/pack/commands/status-dashboard/status_dashboard.py
+work=$(mktemp -d "${TMPDIR:-/tmp}/check-status-dashboard.XXXXXX")
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 
 fail() {
-  echo "check-status-update-v2: $*" >&2
+  echo "check-status-dashboard: $*" >&2
   exit 1
 }
 
@@ -104,8 +104,8 @@ has "$work/out" "## Needs you" "--template"
 
 # A GC_PACK_DIR template wins over the sibling.
 altpack=$work/altpack
-mkdir -p "$altpack/commands/status-update-v2"
-printf '%s\n' '# Template from the pack dir' > "$altpack/commands/status-update-v2/template.md"
+mkdir -p "$altpack/commands/status-dashboard"
+printf '%s\n' '# Template from the pack dir' > "$altpack/commands/status-dashboard/template.md"
 code=0
 GC_PACK_DIR=$altpack GC_FAKE_LOG=$log GC_BIN= \
   sh "$cmd" --template > "$work/out" 2> "$work/err" || code=$?
@@ -204,7 +204,7 @@ check_links() {
 import importlib.util
 import sys
 
-spec = importlib.util.spec_from_file_location("status_update_v2", sys.argv[1])
+spec = importlib.util.spec_from_file_location("status_dashboard", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
@@ -426,4 +426,4 @@ has "$ptyout" "Waiting for a reply from mayor" "pty waits for the new reply"
 [ "$(LC_ALL=C awk '{ n += gsub(/\[2J/, "") } END { print n + 0 }' "$ptyout")" -ge 2 ] || fail "pty: the view did not redraw after the resize"
 [ "$(LC_ALL=C grep -c 'mail send mayor' "$work/gcpty.argv")" -ge 2 ] || fail "pty: r did not send a second request"
 
-echo "check-status-update-v2: ok"
+echo "check-status-dashboard: ok"

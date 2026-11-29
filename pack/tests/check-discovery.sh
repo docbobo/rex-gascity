@@ -58,4 +58,29 @@ assert sync["words"] == ["repo", "sync"], sync
 assert sync["icon"] == "terminal", sync
 PY
 
+# The pack's own commands. hello-world is the reference entry: a directory
+# with run.sh, command.toml and ui.toml. status-dashboard follows that model,
+# and the v2-suffixed name it replaced must be gone.
+got=$(sh "$run")
+
+python3 - "$got" <<'PY' || fail "the pack's own discovery output did not match the expected shape"
+import json, sys
+data = json.loads(sys.argv[1])
+assert data["ok"] is True, data
+by_id = {c["id"]: c for c in data["commands"]}
+
+hello = by_id.get("hello-world")
+assert hello is not None, sorted(by_id)
+assert hello["words"] == ["hello-world"], hello
+
+dash = by_id.get("status-dashboard")
+assert dash is not None, sorted(by_id)
+assert dash["title"] == "Status Dashboard", dash
+assert dash["icon"] == "clock", dash
+assert dash["words"] == ["status-dashboard"], dash
+assert dash["description"], dash
+
+assert "status-update-v2" not in by_id, sorted(by_id)
+PY
+
 echo "check-discovery: discovery lists ui.toml commands with the expected shape"

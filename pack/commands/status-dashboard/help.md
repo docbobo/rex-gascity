@@ -3,12 +3,12 @@ window the command was run from.
 
 Usage:
 
-    gc <binding> status-update-v2 [--to WHO] [--timeout SECONDS]
+    gc <binding> status-dashboard [--to WHO] [--timeout SECONDS]
                                   [--poll SECONDS] [--city DIR]
                                   [--from IDENTITY] [--display text]
                                   [--spinner auto|on|off] [--no-wait]
                                   [--no-color]
-    gc <binding> status-update-v2 --template
+    gc <binding> status-dashboard --template
 
 The command mails the recipient one request: reply to this message with a
 filled-in status update. The request carries the Markdown template, so the
@@ -65,7 +65,7 @@ once and exits, for scripts and pipes; a non-terminal stdout does the same.
 
 Example:
 
-    gc rex status-update-v2 --timeout 120
+    gc rex status-dashboard --timeout 120
 
 Exit status: 0 when the report printed, 1 for a failed request, a timeout, an
 empty update, or an unknown display, 2 for a usage error, and 127 when gc or
