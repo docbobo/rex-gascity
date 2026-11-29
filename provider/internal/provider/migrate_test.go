@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -709,6 +710,91 @@ func TestMigrateCitiesStaleTaggedRecordAdvances(t *testing.T) {
 	}
 	if got, _ := readCityVersion(dir); got != StateVersion {
 		t.Errorf("marker = %d, want %d", got, StateVersion)
+	}
+}
+
+// TestMigrateCitiesUnexpectedViewErrorStillBlocks proves the stale-record
+// exemption covers only a session Rex reports as absent: an unexpected
+// SessionView failure stays visible instead of being skipped as if the record
+// needed no rewrite.
+func TestMigrateCitiesUnexpectedViewErrorStillBlocks(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("alpha")
+	rec.SessionLabel = "[city] alpha"
+	rec.TabLabel = "[rig] alpha"
+	rec.PaneLabel = "[worker] (alpha--worker)"
+	dir := seedMigrateCity(t, base, "alpha", rec)
+	fake := migrateFake("alpha")
+	fake.Sessions = []rex.Session{{ID: rec.SessionID, Label: rec.SessionLabel}}
+	fake.SessionViewErr = errors.New("view exploded")
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client { return fake }, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != 1 || alpha.Blocked != "tagged-labels" {
+		t.Fatalf("alpha = %+v, want blocked at 1 with the inspection error visible", alpha)
+	}
+	if len(alpha.Manual) != 1 || !strings.Contains(alpha.Manual[0], "view exploded") {
+		t.Errorf("manual = %v, want the inspection error", alpha.Manual)
+	}
+	if got, _ := readCityVersion(dir); got != 1 {
+		t.Errorf("marker = %d, want 1", got)
+	}
+}
+
+// TestMigrateCitiesUnknownEntryKeepsMergeManual proves the merge leaves the
+// source attributable while an entry it cannot move remains: nothing moves, so
+// every retry reports the entry again, and the merge completes once the
+// operator removes it.
+func TestMigrateCitiesUnknownEntryKeepsMergeManual(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	junk := filepath.Join(legacy, "junk")
+	if err := os.WriteFile(junk, []byte("x"), 0o644); err != nil {
+		t.Fatalf("seed unknown entry: %v", err)
+	}
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "acme")
+	if alpha.To != 0 || !strings.Contains(alpha.Err, "junk") {
+		t.Fatalf("first run = %+v, want the merge refused with the unknown entry", alpha)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Errorf("bindings left the source while an unknown entry remains")
+	}
+
+	// A retry reports the same entry instead of quietly advancing.
+	second, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	again := cityReport(t, second, "acme")
+	if again.To != 0 || !strings.Contains(again.Err, "junk") {
+		t.Errorf("second run = %+v, want the same refusal", again)
+	}
+
+	// Removing the entry lets the merge finish.
+	if err := os.Remove(junk); err != nil {
+		t.Fatalf("remove unknown entry: %v", err)
+	}
+	done, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("repair migrate: %v", err)
+	}
+	fixed := cityReport(t, done, "acme")
+	if fixed.To != StateVersion || fixed.Err != "" || len(fixed.Manual) != 0 {
+		t.Errorf("after repair = %+v, want the newest version", fixed)
 	}
 }
 

@@ -528,6 +528,19 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 	if err != nil {
 		return []string{fmt.Sprintf("state dir %s: %v", from, err)}, false
 	}
+	// An entry the merge does not know is a manual step. Report it before
+	// moving anything: the binding records stay in the source, so a retry can
+	// still attribute the source to this city and report the entry again until
+	// the operator removes it.
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == stateVersionFile || name == "bindings" {
+			continue
+		}
+		if !entry.IsDir() || (name != "activity" && name != "meta") {
+			return []string{fmt.Sprintf("state dir %s holds %q; move or delete it by hand", from, name)}, false
+		}
+	}
 	done = true
 	bindings := false
 	for _, entry := range entries {
@@ -537,10 +550,6 @@ func mergeStateDir(from, to string) (manual []string, done bool) {
 		}
 		if name == "bindings" {
 			bindings = true
-			continue
-		}
-		if !entry.IsDir() || (name != "activity" && name != "meta") {
-			manual = append(manual, fmt.Sprintf("state dir %s holds %q; move or delete it by hand", from, name))
 			continue
 		}
 		left, moveManual := moveStoreDir(from, to, name)
@@ -695,10 +704,11 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 			if errors.Is(err, rex.ErrUnavailable) {
 				return res, fmt.Errorf("migrate: read live labels for session %s: %w", sid, err)
 			}
-			if !anyRecordNeeds {
-				// Every record already carries the tag grammar, so a session
-				// Rex no longer has needs no rewrite. Skip it instead of
-				// reporting manual work forever and holding the city behind.
+			if !anyRecordNeeds && errors.Is(err, rex.ErrNotFound) {
+				// Every record already carries the tag grammar and Rex confirms
+				// the session is gone, so the record needs no rewrite. Skip it
+				// instead of reporting manual work forever. Any other read
+				// failure stays visible: a failed inspection is not a migration.
 				continue
 			}
 			// A record for a session Rex no longer has is stale, not a reason to
