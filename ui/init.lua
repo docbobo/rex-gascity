@@ -488,49 +488,58 @@ end
 ---@field icon? string
 ---@field run fun(ctx: RexContext): any
 
--- rig_entry builds the menu entry for one rig. Picking it opens a shell in the
--- rig's directory, matching how a city entry opens one in the city.
+-- rig_state is a rig's display state, read from `suspended` alone. `gc rig list`
+-- also reports `running` (a runtime probe of whether agents are up), but the
+-- Control Center only acts on suspension, so it does not show that.
 ---@param rig GascityRig
----@return GascityMenuEntry
-local function rig_entry(rig)
-	local subtitle = rig.path
-	if rig.running then
-		subtitle = subtitle .. " \194\183 running"
-	elseif rig.suspended then
-		subtitle = subtitle .. " \194\183 suspended"
+---@return "running" | "suspended"
+local function rig_state(rig)
+	if rig.suspended then
+		return "suspended"
 	end
-
-	-- One icon per state: headquarters, a live rig, a suspended one.
-	local icon = "gear"
-	if rig.hq then
-		icon = "star"
-	elseif rig.running then
-		icon = "terminal"
-	elseif rig.suspended then
-		icon = "clock"
-	end
-
-	return {
-		id = rig.name,
-		title = rig.name,
-		subtitle = subtitle,
-		icon = icon,
-		run = function(ctx)
-			return open_tab(ctx, { cwd = rig.path })
-		end,
-	}
+	return "running"
 end
 
--- rig_entries maps a city's rigs to menu entries, in `gc rig list` order.
----@param rigs GascityRig[]
----@return GascityMenuEntry[]
-local function rig_entries(rigs)
-	---@type GascityMenuEntry[]
-	local entries = {}
-	for i, rig in ipairs(rigs) do
-		entries[i] = rig_entry(rig)
+-- rig_subtitle is a rig's secondary line: its path and state.
+---@param rig GascityRig
+---@return string
+local function rig_subtitle(rig)
+	return rig.path .. " \194\183 " .. rig_state(rig)
+end
+
+-- rig_icon is a rig's icon by state: headquarters, a live rig, or a suspended
+-- one.
+---@param rig GascityRig
+---@return string
+local function rig_icon(rig)
+	if rig.hq then
+		return "star"
 	end
-	return entries
+	if rig_state(rig) == "suspended" then
+		return "clock"
+	end
+	return "terminal"
+end
+
+-- rig_control runs `gc rig <verb> <rig>` in the city at `city_root` on the
+-- session's machine, and returns what it printed.
+---@param ctx RexContext
+---@param city_root string
+---@param verb string
+---@param rig GascityRig
+---@return string?
+local function rig_control(ctx, city_root, verb, rig)
+	local command = "--city " .. sh_quote(city_root) .. " rig " .. verb .. " " .. sh_quote(rig.name)
+	local answer, err = probe(ctx, session_server(ctx), gc_run_script(command, true))
+	if answer == nil then
+		rex.log("error", "gascity: gc rig " .. verb .. ": " .. tostring(err))
+		return nil
+	end
+	if answer.status ~= 0 then
+		rex.log("error", "gascity: gc rig " .. verb .. ": exit code " .. tostring(answer.status))
+		return nil
+	end
+	return answer.output
 end
 
 -- pick_entry shows `entries` under `title` and runs the picked one. Returns
@@ -574,6 +583,50 @@ local function pick_entry(ctx, entries, placeholder, title)
 	return entry.run(ctx)
 end
 
+-- BACK is returned by a sub-picker the user dismissed with Escape, so its
+-- caller can show the parent menu again instead of closing.
+local BACK = "gascity:back"
+-- rig_picker asks which rig to act on, showing only those `keep` accepts, and
+-- runs `act` for the chosen one.
+---@param ctx RexContext
+---@param rigs GascityRig[]
+---@param title string
+---@param keep fun(rig: GascityRig): boolean
+---@param empty string
+---@param act fun(ctx: RexContext, rig: GascityRig): any
+---@return any
+local function rig_picker(ctx, rigs, title, keep, empty, act)
+	---@type GascityMenuEntry[]
+	local entries = {}
+	for _, rig in ipairs(rigs) do
+		if keep(rig) then
+			entries[#entries + 1] = {
+				id = rig.name,
+				title = rig.name,
+				subtitle = rig_subtitle(rig),
+				icon = rig_icon(rig),
+				run = function()
+					return act(ctx, rig)
+				end,
+			}
+		end
+	end
+	if #entries == 0 then
+		entries[1] = {
+			id = "no_rigs",
+			title = empty,
+			run = function()
+				return nil
+			end,
+		}
+	end
+	local result = pick_entry(ctx, entries, "Filter rigs", title)
+	if result == nil then
+		return BACK
+	end
+	return result
+end
+
 rex.action({
 	name = "gascity_control_center",
 	title = "Gas City: Control Center",
@@ -586,39 +639,78 @@ rex.action({
 			rex.log("warn", "gascity_control_center: " .. tostring(city_err))
 		end
 
-		-- A session that runs in a city lists that city's rigs.
-		if city_root ~= nil then
-			local report, err = read_rigs(ctx, city_root)
-			if report == nil then
-				rex.log("error", "gascity_control_center: " .. tostring(err))
-				return nil
-			end
-
-			---@type GascityMenuEntry[]
-			local entries = rig_entries(report.rigs)
-			if #report.rigs == 0 then
-				entries[#entries + 1] = {
-					id = "no_rigs",
-					title = "No rigs found",
+		-- A session that does not run in a city has nothing to act on.
+		if city_root == nil then
+			return pick_entry(ctx, {
+				{
+					id = "no_city",
+					title = "No city detected",
+					subtitle = "Open the Control Center from a session that runs in a city.",
 					run = function()
 						return nil
 					end,
-				}
-			end
-			return pick_entry(ctx, entries, "Filter rigs", tostring(report.city_name or city_root))
+				},
+			}, "", "Gas City")
 		end
 
-		-- A session that does not run in a city has no rigs to list.
-		return pick_entry(ctx, {
+		local report, err = read_rigs(ctx, city_root)
+		if report == nil then
+			rex.log("error", "gascity_control_center: " .. tostring(err))
+			return nil
+		end
+
+		local rigs = report.rigs
+		local city_name = tostring(report.city_name or city_root)
+
+		-- The Control Center's actions. Each asks which rig, then acts on it.
+		---@type GascityMenuEntry[]
+		local actions = {
 			{
-				id = "no_city",
-				title = "No city detected",
-				subtitle = "Open the Control Center from a session that runs in a city.",
+				id = "open_terminal",
+				title = "Open Terminal",
+				subtitle = "Open a shell in the rig's directory.",
+				icon = "terminal",
 				run = function()
-					return nil
+					local open = function(c, rig)
+						return open_tab(c, { cwd = rig.path })
+					end
+					return rig_picker(ctx, rigs, "Open Terminal", function() return true end, "No rigs found", open)
 				end,
 			},
-		}, "", "Gas City")
+			{
+				id = "resume_rig",
+				title = "Resume rig",
+				subtitle = "Let the reconciler start the rig's agents.",
+				icon = "plus",
+				run = function()
+					local resume = function(c, rig)
+						return rig_control(c, city_root, "resume", rig)
+					end
+					-- The HQ rig is the city itself; it has no agents to reconcile, so it is
+					-- not suspended or resumed.
+					return rig_picker(ctx, rigs, "Resume rig", function(rig) return rig_state(rig) == "suspended" and not rig.hq end, "No suspended rigs", resume)
+				end,
+			},
+			{
+				id = "suspend_rig",
+				title = "Suspend rig",
+				subtitle = "Have the reconciler skip the rig's agents.",
+				icon = "clock",
+				run = function()
+					local suspend = function(c, rig)
+						return rig_control(c, city_root, "suspend", rig)
+					end
+					return rig_picker(ctx, rigs, "Suspend rig", function(rig) return rig_state(rig) == "running" and not rig.hq end, "No running rigs", suspend)
+				end,
+			},
+		}
+		-- Escape from a sub-picker returns here; Escape here closes the action.
+		while true do
+			local result = pick_entry(ctx, actions, "", city_name)
+			if result ~= BACK then
+				return result
+			end
+		end
 	end,
 })
 
