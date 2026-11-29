@@ -83,6 +83,19 @@ func cityReport(t *testing.T, rep MigrationReport, city string) CityMigration {
 	return CityMigration{}
 }
 
+// migrateCityOnce runs one migration pass against the fake view for city and
+// returns that city's report.
+func migrateCityOnce(t *testing.T, city string) CityMigration {
+	t.Helper()
+	fake := migrateFake(city)
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return cityReport(t, rep, city)
+}
+
 // TestMigrateCitiesIndependentVersions proves each city advances from its own
 // marker: a city at v0 runs both steps while a city already at the newest
 // version is untouched. A second run is a no-op.
@@ -1060,6 +1073,418 @@ func TestMigratePartialMergeDanglingSymlinkObstruction(t *testing.T) {
 	if dirExists(legacy) {
 		t.Errorf("source dir %s survived the finished merge", legacy)
 	}
+}
+
+func TestMigratePartialMergeLiveSymlinkObstruction(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	canonical := filepath.Join(base, "acme")
+	if err := os.MkdirAll(filepath.Join(canonical, "bindings"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The destination entry is a link to the source record itself, so it must
+	// not be treated as a canonical copy: retiring the source would dangle the
+	// link and leave the city with no readable record at all.
+	sourceFile := filepath.Join(legacy, "bindings", nameKey(rec.Name)+".json")
+	link := filepath.Join(canonical, "bindings", nameKey(rec.Name)+".json")
+	if err := os.Symlink(sourceFile, link); err != nil {
+		t.Fatalf("seed live symlink: %v", err)
+	}
+
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("live symlink advanced the marker or hid the failure: %+v", got)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Fatalf("the source record was retired for a destination link that points at it")
+	}
+	if !fileExists(sourceFile) {
+		t.Fatalf("the source record file was removed through the destination link")
+	}
+
+	// Remove the obstruction: the retained binding record moves in on retry.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	if _, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(rec.Name); !ok {
+		t.Errorf("the record did not land in the destination")
+	}
+}
+
+// TestMigratePartialMergeLinkedDestinationStoreObstruction proves a
+// destination store dir that is a link to the source store is an obstruction,
+// not a set of canonical copies. The link's leaf files are regular files
+// reached through it, so a leaf check alone reads each source file as its own
+// duplicate and retires the shared file.
+func TestMigratePartialMergeLinkedDestinationStoreObstruction(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	sourceActivity := filepath.Join(legacy, "activity")
+	if err := os.MkdirAll(sourceActivity, 0o755); err != nil {
+		t.Fatalf("seed activity: %v", err)
+	}
+	sourceFile := filepath.Join(sourceActivity, "activity.json")
+	if err := os.WriteFile(sourceFile, []byte("{}"), 0o644); err != nil {
+		t.Fatalf("seed activity file: %v", err)
+	}
+	canonical := filepath.Join(base, "acme")
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// canonical/activity is the source store, so the two paths name one store:
+	// the leaf file is shared, not a destination copy that can win.
+	link := filepath.Join(canonical, "activity")
+	if err := os.Symlink(sourceActivity, link); err != nil {
+		t.Fatalf("seed linked store: %v", err)
+	}
+
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("linked destination store advanced the marker or hid the failure: %+v", got)
+	}
+	if !fileExists(sourceFile) {
+		t.Fatalf("the shared activity file was retired through the linked destination store")
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Fatalf("the binding record left the source for a linked destination store")
+	}
+
+	// Replace the link with a real dir: the source store moves in on retry.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	if !fileExists(filepath.Join(canonical, "activity", "activity.json")) {
+		t.Errorf("the activity store did not land in the destination")
+	}
+}
+
+// TestMigratePartialMergeUnreadableDestinationObstruction proves a destination
+// copy that cannot be read is not a canonical copy that wins. Stat reads its
+// metadata, but retiring the readable source would leave the migration
+// complete with an unreadable destination record.
+func TestMigratePartialMergeUnreadableDestinationObstruction(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file modes; the read cannot be made to fail")
+	}
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	sourceFile := filepath.Join(legacy, "activity", "activity.json")
+	if err := os.MkdirAll(filepath.Dir(sourceFile), 0o755); err != nil {
+		t.Fatalf("seed activity: %v", err)
+	}
+	if err := os.WriteFile(sourceFile, []byte("{}"), 0o644); err != nil {
+		t.Fatalf("seed activity file: %v", err)
+	}
+	canonical := filepath.Join(base, "acme")
+	destFile := filepath.Join(canonical, "activity", "activity.json")
+	if err := os.MkdirAll(filepath.Dir(destFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destFile, []byte(`{"identity":"block:acme"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(destFile, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(destFile, 0o600) })
+
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("unreadable destination advanced the marker or hid the failure: %+v", got)
+	}
+	if !fileExists(sourceFile) {
+		t.Fatalf("the readable source was retired for an unreadable destination copy")
+	}
+
+	// Make the destination readable: the source duplicate is retired and the
+	// merge finishes.
+	if err := os.Chmod(destFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+}
+
+// TestMigratePartialMergeUndecodableDestinationObstruction proves a
+// destination record that opens but does not decode is not a canonical copy.
+// Retiring the readable source for it would complete the merge with no usable
+// record for that name.
+func TestMigratePartialMergeUndecodableDestinationObstruction(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	sourceFile := filepath.Join(legacy, "bindings", nameKey(rec.Name)+".json")
+	canonical := filepath.Join(base, "acme")
+	destFile := filepath.Join(canonical, "bindings", nameKey(rec.Name)+".json")
+	if err := os.MkdirAll(filepath.Dir(destFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destFile, []byte(`{"name":`), 0o644); err != nil {
+		t.Fatalf("seed truncated destination: %v", err)
+	}
+
+	fake := migrateFake("acme")
+	clients := func(string) rex.Client { return fake }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("undecodable destination advanced the marker or hid the failure: %+v", got)
+	}
+	if !fileExists(sourceFile) {
+		t.Fatalf("the readable source was retired for an undecodable destination record")
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Fatalf("the binding record left the source for an undecodable destination record")
+	}
+
+	// Drop the unusable destination: the source record moves in on retry.
+	if err := os.Remove(destFile); err != nil {
+		t.Fatal(err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	if _, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(rec.Name); !ok {
+		t.Errorf("the record did not land in the destination")
+	}
+}
+
+// TestMigratePartialMergeNullDestinationObstruction proves a destination file
+// whose JSON is a bare null decodes without error into an empty record, which
+// is not a usable copy. Retiring the readable source for it would finish the
+// merge with no record for that name.
+func TestMigratePartialMergeNullDestinationObstruction(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	sourceFile := filepath.Join(legacy, "bindings", nameKey(rec.Name)+".json")
+	canonical := filepath.Join(base, "acme")
+	destFile := filepath.Join(canonical, "bindings", nameKey(rec.Name)+".json")
+	if err := os.MkdirAll(filepath.Dir(destFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(destFile, []byte("null"), 0o644); err != nil {
+		t.Fatalf("seed null destination: %v", err)
+	}
+
+	got := migrateCityOnce(t, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("null destination advanced the marker or hid the failure: %+v", got)
+	}
+	if !fileExists(sourceFile) {
+		t.Fatalf("the readable source was retired for a null destination record")
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(rec.Name); !ok {
+		t.Fatalf("the binding record left the source for a null destination record")
+	}
+
+	// Drop the unusable destination: the source record moves in on retry.
+	if err := os.Remove(destFile); err != nil {
+		t.Fatal(err)
+	}
+	got = migrateCityOnce(t, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	if _, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(rec.Name); !ok {
+		t.Errorf("the record did not land in the destination")
+	}
+}
+
+// TestMigratePartialMergeUnboundDestinationObstruction proves a destination
+// binding that names its session but not its bound pane is a provisional start
+// record, not a usable copy. It decodes, so retirement must not treat it as
+// canonical and drop the source, which still carries the block id.
+func TestMigratePartialMergeUnboundDestinationObstruction(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	sourceFile := filepath.Join(legacy, "bindings", nameKey(rec.Name)+".json")
+	dest := NewFileStore(filepath.Join(base, "acme", "bindings"))
+	provisional := Binding{Name: rec.Name, SessionID: rec.SessionID}
+	if err := dest.Write(rec.Name, provisional); err != nil {
+		t.Fatalf("seed provisional destination: %v", err)
+	}
+
+	got := migrateCityOnce(t, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("provisional destination advanced the marker or hid the failure: %+v", got)
+	}
+	if !fileExists(sourceFile) {
+		t.Fatalf("the source was retired for a provisional destination record")
+	}
+	keep, ok := dest.Load(rec.Name)
+	if !ok || keep.BlockID != "" {
+		t.Fatalf("the provisional destination was replaced: %+v", keep)
+	}
+
+	// Bind the destination: the source record is now a duplicate, not the
+	// only copy, and the merge may retire it.
+	if err := dest.Write(rec.Name, rec); err != nil {
+		t.Fatal(err)
+	}
+	got = migrateCityOnce(t, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	if got, _ := dest.Load(rec.Name); got.BlockID != rec.BlockID {
+		t.Errorf("destination record changed: %+v", got)
+	}
+}
+
+// TestMigratePartialMergeWindowlessDestinationObstruction proves a destination
+// binding with a session and pane but no window identity is still incomplete:
+// the binding match and label migration compare WindowID, so retiring the
+// source would drop the only window the name can match.
+func TestMigratePartialMergeWindowlessDestinationObstruction(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	sourceFile := filepath.Join(legacy, "bindings", nameKey(rec.Name)+".json")
+	dest := NewFileStore(filepath.Join(base, "acme", "bindings"))
+	windowless := Binding{Name: rec.Name, SessionID: rec.SessionID, BlockID: rec.BlockID}
+	if err := dest.Write(rec.Name, windowless); err != nil {
+		t.Fatalf("seed windowless destination: %v", err)
+	}
+
+	got := migrateCityOnce(t, "acme")
+	if got.To != 0 || got.Err == "" {
+		t.Fatalf("windowless destination advanced the marker or hid the failure: %+v", got)
+	}
+	if !fileExists(sourceFile) {
+		t.Fatalf("the source was retired for a windowless destination record")
+	}
+}
+
+// TestDestinationDecodesBindingIdentity proves a destination binding counts as
+// a copy only when it carries every identity field the Binder needs. A record
+// missing one is a manual obstruction, not a canonical copy.
+func TestDestinationDecodesBindingIdentity(t *testing.T) {
+	base := migrateRecord("acme")
+	cases := []struct {
+		name string
+		drop func(*Binding)
+	}{
+		{"name", func(b *Binding) { b.Name = "" }},
+		{"session", func(b *Binding) { b.SessionID = "" }},
+		{"window", func(b *Binding) { b.WindowID = "" }},
+		{"pane", func(b *Binding) { b.BlockID = "" }},
+		{"session label", func(b *Binding) { b.SessionLabel = "" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			rec := base
+			tc.drop(&rec)
+			if err := NewFileStore(dir).Write(base.Name, rec); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			path := filepath.Join(dir, nameKey(base.Name)+".json")
+			if err := destinationDecodes("bindings", path); err == nil {
+				t.Fatalf("accepted a binding without %s", tc.name)
+			}
+		})
+	}
+	t.Run("complete", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := NewFileStore(dir).Write(base.Name, base); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		path := filepath.Join(dir, nameKey(base.Name)+".json")
+		if err := destinationDecodes("bindings", path); err != nil {
+			t.Fatalf("rejected a complete binding: %v", err)
+		}
+	})
 }
 
 func TestMigrateEffectiveCityFromDefault(t *testing.T) {
