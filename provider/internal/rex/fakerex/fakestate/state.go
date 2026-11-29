@@ -330,6 +330,12 @@ func ExitPath(dir, blockID string) string {
 	return filepath.Join(dir, "out", clean(blockID)+".exit")
 }
 
+// ReadyPath is the marker the launch wrapper creates once its signal traps are
+// installed, so a caller knows the pane is past startup.
+func ReadyPath(dir, blockID string) string {
+	return filepath.Join(dir, "out", clean(blockID)+".ready")
+}
+
 func clean(id string) string { return strings.ReplaceAll(id, ":", "_") }
 
 // Session returns the session with id, or ErrNotFound.
