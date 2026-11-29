@@ -77,7 +77,10 @@ is not kept as a compatibility shim.
   version once it is walked; a half-converted city resumes from its own marker.
 - A merge that cannot finish resumes from the source's retained binding
   records. The city stays below the newest version until the obstruction (a
-  destination path that is not a directory, a permission) is cleared.
+  destination path that is not a directory, a permission) is cleared. A
+  canonical-copy conflict is not such a blocker: the destination copy wins, the
+  source entry is retired, and the finished merge leaves no source to be
+  re-found as pending work on a later run.
 - Each step is covered by a named test that fails without it: the version
   marker, the merge (including both-markers manual), the label step with a
   stalled and a missing window, and the dry run writing nothing.

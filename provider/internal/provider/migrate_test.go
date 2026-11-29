@@ -499,6 +499,58 @@ func TestMigrateVersionedDestinationMergesUnmarkedSource(t *testing.T) {
 	}
 }
 
+// TestMigrateVersionedDestinationRetiresCollidingSource proves a resolved
+// canonical-copy conflict leaves no source behind: a record filename present in
+// both a versioned destination and an unmarked fallback source is retired from
+// the source, so a finished migration stays finished instead of replaying the
+// merge (and the Rex-backed tag step) on every later run.
+func TestMigrateVersionedDestinationRetiresCollidingSource(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	canonical := filepath.Join(base, "acme")
+	// The destination already holds the canonical copy of the record.
+	if err := NewFileStore(filepath.Join(canonical, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed canonical: %v", err)
+	}
+	if err := writeCityVersion(canonical, StateVersion); err != nil {
+		t.Fatalf("mark canonical: %v", err)
+	}
+	// The unmarked source holds the same binding filename.
+	legacy := seedMigrateCity(t, base, "legacy", rec)
+
+	rep, err := MigrateCities(context.Background(), func(string) rex.Client {
+		return migrateFake("acme")
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	acme := cityReport(t, rep, "acme")
+	if acme.To != StateVersion || acme.Err != "" || len(acme.Manual) != 0 {
+		t.Fatalf("acme did not finish over a canonical-copy conflict: %+v", acme)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived a resolved canonical-copy conflict", legacy)
+	}
+	if _, ok := NewFileStore(filepath.Join(canonical, "bindings")).Load(rec.Name); !ok {
+		t.Errorf("the canonical record left the destination")
+	}
+
+	// A finished migration stays finished: with no source left to mistake for
+	// pending work, a second run plans nothing and needs no Rex.
+	fake := migrateFake("acme")
+	fake.LabelErr = rex.ErrUnavailable
+	retry, err := MigrateCities(context.Background(), func(string) rex.Client {
+		return fake
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	again := cityReport(t, retry, "acme")
+	if again.To != StateVersion || again.Deferred != "" || again.Err != "" || len(again.Steps) != 0 {
+		t.Errorf("second run = %+v, want no steps and no Rex dependency", again)
+	}
+}
+
 // TestMigrateVersionedDestinationRetriesTaggedStep proves an outage after the
 // merge still leaves the tag conversion discoverable: the marker is lowered
 // before the merge consumes the source, so a retry plans tagged-labels even
