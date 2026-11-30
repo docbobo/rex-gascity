@@ -65,7 +65,7 @@ local wire = require("gascity.wire")
 local src = assert(io.open(init, "r")):read("*a")
 -- The plugin module ends in `return { setup = setup }`, which would make the
 -- appended return below unreachable. Strip it so the same chunk still
--- exposes the pure functions this check drives.
+-- exposes the presentation functions this check drives.
 src = src:gsub("\nreturn%s*{%s*setup%s*=%s*setup%s*}%s*$", "")
 
 -- The load-time surface only: `rex.action` is called once, and every other
@@ -83,11 +83,14 @@ rex = {
 -- Appending to the same chunk puts its locals in scope.
 local chunk = assert(
 	(loadstring or load)(
-		src .. "\nreturn probe, run_command, control_center",
+		src .. "\nreturn run_command, control_center",
 		"ui-init"
 	)
 )
-local probe, run_command, control_center = chunk()
+local run_command, control_center = chunk()
+-- The probe block moved to the executor module; it is still the seam the
+-- block-method assertions below drive.
+local probe = require("gascity.kernel.exec").probe
 local read_answer, marked_script = wire.read_answer, wire.marked_script
 
 local function fail(message)
