@@ -96,8 +96,8 @@ sh_quote() {
 	printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# The doctor report's look (ui/lua/gascity/report.lua, M.terminal) for the
-# template's Markdown subset. Reads the sanitized body on stdin.
+# Renders the status-update template's Markdown subset for a terminal. Reads
+# the sanitized body on stdin.
 render_text() {
 	awk '
 	BEGIN {

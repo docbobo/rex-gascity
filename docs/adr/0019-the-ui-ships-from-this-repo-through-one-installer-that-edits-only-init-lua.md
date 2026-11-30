@@ -19,7 +19,8 @@ that config loads.
   It shares this repo's tag and release. `ui/install.sh` is the one host-side
   installer, and the provider's doctor fix (`pack/doctor/rex-ui/fix.sh`) reaches
   the same installer, using the `gascity-ui.tar.gz` asset from the same release.
-  `pack/` carries no Lua.
+  `pack/` carries no Lua. The extension itself is one file, `ui/init.lua`;
+  ADR-0033 records its shape.
 - `init.lua` holds only a marker block that loads the stub
   `~/.config/rex/gascity-ui.lua` (or `$REX_GASCITY_UI`), and the stub loads the
   versioned extension. An upgrade never rewrites `init.lua` again.
@@ -51,5 +52,6 @@ version rule.
   fetches the release asset instead.
 - **Preserve the old repository's history in the move.** That was not worth a
   subtree merge for a small Lua tree.
-- **A Rex extension directory, or a single-file bundle.** The first needs Rex to
-  change. The second needs a build step for no user-visible gain.
+- **A Rex extension directory, or a build step that bundles one file from
+  many.** The first needs Rex to change. The second needs a build step for no
+  user-visible gain; the extension is written as one file (ADR-0033).

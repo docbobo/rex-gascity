@@ -30,14 +30,14 @@ live in the `AGENTS.md` files.
 
 | # | decision | status |
 | --- | --- | --- |
-| [0001](0001-ui-status-row-framing.md) | The UI keeps a second row format for the status probe | Accepted |
+| [0001](0001-ui-status-row-framing.md) | The UI keeps a second row format for the status probe | Superseded by ADR-0033 |
 | [0002](0002-liveness-unknown-is-not-dead.md) | A liveness read that fails answers `unknown`, never `dead` | Accepted |
 | [0003](0003-retirement-policy-presets.md) | Retirement is configured by named presets, not by policy fields | Accepted |
 | [0004](0004-binder-start-env.md) | `Binder` derives its labels from the projected start env | Accepted |
 | [0005](0005-route-provider-hooks-through-the-runner-seam.md) | Provider hooks run through the `Runner` seam | Accepted |
 | [0006](0006-the-readme-release-block-changes-only-after-a-published-release.md) | The README release block changes only after a published release | Accepted |
 | [0007](0007-guard-opspec-method.md) | The `opSpec.method` and `startConfig` copies are guarded by table tests | Accepted |
-| [0008](0008-dashboard-json-output-ignores-scope.md) | The dashboard `--json` model ignores `--scope` | Accepted |
+| [0008](0008-dashboard-json-output-ignores-scope.md) | The dashboard `--json` model ignores `--scope` | Superseded by ADR-0032 |
 | [0009](0009-keep-start-welded.md) | `start` stays welded; no `provision` or `exec` until a non-tmux launch half exists | Accepted |
 | [0010](0010-provider-policy-modules-are-files-of-provider-methods-with-one-entry-point.md) | Provider policy modules are files of `Provider` methods with one entry point | Accepted |
 | [0011](0011-verify-the-provider-against-gc-and-conformance-not-herdr-core-parity.md) | Verify the provider against gc and conformance, not herdr-core parity | Accepted |
@@ -61,3 +61,5 @@ live in the `AGENTS.md` files.
 | [0029](0029-one-op-error-table-in-the-wire-layer.md) | One op error table in the wire layer | Accepted |
 | [0030](0030-state-migrates-per-city-through-versioned-steps.md) | State migrates per city through versioned, ordered steps | Accepted |
 | [0031](0031-each-citys-migration-reads-its-own-rex-server.md) | Each city's migration reads its own Rex server | Accepted |
+| [0032](0032-the-dashboard-command-is-retired.md) | The dashboard command is retired | Accepted |
+| [0033](0033-the-ui-extension-is-one-file-with-one-action.md) | The UI extension is one file with one action | Accepted |

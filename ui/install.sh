@@ -340,8 +340,15 @@ if [ -n "$probe_ok" ]; then
   if [ -n "$first_src" ]; then
     loads=1
     live_path=${first_src%:*}
-    live_root=${live_path%%/lua/gascity/*}
-    [ "$live_root" != "$live_path" ] || live_root=
+    # The extension is one file, init.lua, so the loaded copy is the directory
+    # that holds it. A cache tree written by the multi-file extension
+    # registered its actions from lua/gascity/*.lua instead; keep reading that
+    # shape, because those records outlive this build.
+    case "$live_path" in
+      */init.lua)      live_root=${live_path%/init.lua} ;;
+      */lua/gascity/*) live_root=${live_path%%/lua/gascity/*} ;;
+      *)               live_root= ;;
+    esac
     [ -n "$live_root" ] || die "the config loads a gascity_ action from an unexpected source: $live_path"
   fi
 fi

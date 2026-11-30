@@ -115,7 +115,7 @@ done
 stub=${REX_GASCITY_UI:-$HOME/.config/rex/gascity-ui.lua}
 if [ -f "$stub" ] && grep -qF '>>> rex-gascity-ui' "$cfg" 2>/dev/null; then
   root=$(sed -n 's/^-- Installed root: \(.*\)\. Version: .*/\1/p' "$stub")
-  printf '{\n"actions":[\n{\n"name":"gascity_doctor",\n"source":"%s/lua/gascity/actions.lua:1"\n}\n]\n}\n' "$root"
+  printf '{\n"actions":[\n{\n"name":"gascity_control_center",\n"source":"%s/init.lua:1"\n}\n]\n}\n' "$root"
 else
   printf '{"actions":[]}\n'
 fi

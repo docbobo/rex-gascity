@@ -51,7 +51,7 @@ if [ "$sub" = actions ]; then
   [ -z "${REX_FAKE_NO_SERVER:-}" ] || { echo "rex: no server" >&2; exit 2; }
   name=core_ping
   if [ -n "${REX_FAKE_ACTIONS_STATE:-}" ] && [ -f "$REX_FAKE_ACTIONS_STATE" ]; then
-    name=gascity_mail_mayor
+    name=gascity_control_center
   fi
   if [ "${1:-}" = --json ]; then
     printf '{"actions":[{"name":"%s"}]}\n' "$name"
@@ -92,9 +92,9 @@ if grep -qF -- '>>> rex-gascity-ui' "$cfg"; then
 fi
 if [ -n "$root" ]; then
   if [ "$json" = 1 ]; then
-    printf '{"actions":[{"name":"gascity_mail_mayor","kind":"lua","source":"%s/lua/gascity/actions.lua:296"}]}\n' "$root"
+    printf '{"actions":[{"name":"gascity_control_center","kind":"lua","source":"%s/init.lua:296"}]}\n' "$root"
   else
-    printf '%s/lua/gascity/actions.lua:296  gascity_mail_mayor\n' "$root"
+    printf '%s/init.lua:296  gascity_control_center\n' "$root"
   fi
 else
   if [ "$json" = 1 ]; then
@@ -340,8 +340,7 @@ printf '%s\n' '-- <<< rex-gascity-ui' >> "$cfg"
   printf 'local root = os.getenv("REX_GASCITY_ROOT") or "%s"\n' "$home/checkout/ui"
   printf '%s\n' '-- <<< rex-gascity-ui'
 } > "$stub"
-mkdir -p "$home/checkout/ui/lua/gascity"
-printf '%s\n' '-- fake' > "$home/checkout/ui/lua/gascity/actions.lua"
+mkdir -p "$home/checkout/ui"
 before=$(cat "$cfg")
 run_check
 expect_status 1
