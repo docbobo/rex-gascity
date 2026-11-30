@@ -73,6 +73,16 @@ check_rules() {
   # "runtime.path.backup", a string that starts with the key, and a template
   # nested under another object are all rejected; a multiline array is fine.
   awk '
+    function hexval(h,  i, v, c, d) {
+      v = 0
+      for (i = 1; i <= length(h); i++) {
+        c = tolower(substr(h, i, 1))
+        d = index("0123456789abcdef", c) - 1
+        if (d < 0) return -1
+        v = v * 16 + d
+      }
+      return v
+    }
     { buf = buf $0 "\n" }
     END {
       # Find the exact root key "runtime.path", then accept only a direct
@@ -90,6 +100,15 @@ check_rules() {
               e = substr(buf, i + 1, 1)
               if (e == "n") s = s "\n"
               else if (e == "t") s = s "\t"
+              else if (e == "r") s = s "\r"
+              else if (e == "b") s = s "\b"
+              else if (e == "f") s = s "\f"
+              else if (e == "u") {
+                v = hexval(substr(buf, i + 2, 4))
+                if (v >= 0 && v < 128) s = s sprintf("%c", v)
+                else s = s "\\u" substr(buf, i + 2, 4)
+                i += 6; continue
+              }
               else s = s e
               i += 2; continue
             }
@@ -110,7 +129,22 @@ check_rules() {
                     t = ""; j++
                     while (j <= n) {
                       c3 = substr(buf, j, 1)
-                      if (c3 == "\\") { t = t substr(buf, j, 2); j += 2; continue }
+                      if (c3 == "\\") {
+                        e3 = substr(buf, j + 1, 1)
+                        if (e3 == "n") t = t "\n"
+                        else if (e3 == "t") t = t "\t"
+                        else if (e3 == "r") t = t "\r"
+                        else if (e3 == "b") t = t "\b"
+                        else if (e3 == "f") t = t "\f"
+                        else if (e3 == "u") {
+                          v3 = hexval(substr(buf, j + 2, 4))
+                          if (v3 >= 0 && v3 < 128) t = t sprintf("%c", v3)
+                          else t = t "\\u" substr(buf, j + 2, 4)
+                          j += 6; continue
+                        }
+                        else t = t e3
+                        j += 2; continue
+                      }
                       if (c3 == "\"") { j++; break }
                       t = t c3; j++
                     }
@@ -256,6 +290,12 @@ seed "$case_dir"
 printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": ["vendor]/?.lua", "ui/rex/lua/?.lua"],' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
 ( check_rules "$case_dir" ) >/dev/null 2>&1 ||
   fail "a closing bracket inside an earlier element was not ignored"
+
+case_dir=$work/luarc-escaped
+seed "$case_dir"
+printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": ["ui\/rex\/lua\u002f?.lua"],' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
+( check_rules "$case_dir" ) >/dev/null 2>&1 ||
+  fail "an escaped runtime.path element was not decoded"
 
 case_dir=$work/amber
 seed "$case_dir"
