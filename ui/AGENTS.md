@@ -86,13 +86,18 @@ the discovered words. It exits 0 with a notice
 when no Lua interpreter is on PATH, since Lua is not a pack dependency; the
 `pack-verify` CI job installs one so the check runs there.
 
-The executor contract has its own harness, `pack/tests/check-ui-exec.sh`,
-which drives `gascity.kernel.gc` on the in-memory twin in
-`pack/tests/ui-fake-exec.lua`. The twin is injected at the port's own module
-name, `package.loaded["gascity.kernel.exec"]`, so the test needs no Rex server:
-it asserts that a nonzero exit is `nil` plus an error (never the block's
-output), that status 0 returns the output whole, and that the `gc` error names
-the positional words without the `city` argument.
+The executor contract has its own harness, `pack/tests/check-ui-exec.sh`.
+It drives `gascity.kernel.gc` on the in-memory twin in
+`pack/tests/ui-fake-exec.lua`, injected at the port's own module name,
+`package.loaded["gascity.kernel.exec"]`, for the `gc` error prefix and the
+argument order: the error names the positional words without the `city`
+argument, and the executor is handed `--city` before them. The exit-status
+branch is then driven through the production `gascity.kernel.exec`: the driver
+unloads the twin and answers a stub `rex` whose hidden block returns a real
+marked screen, so status 3 must be `nil` plus an error (never the block's
+output) and status 0 returns the output whole. A twin that rejected status 3
+itself would hide a `run_marked` that returned the output for it. The check
+needs no Rex server.
 
 A change that the harness does not cover — a picker item, an action's wiring —
 still wants a by-hand check:

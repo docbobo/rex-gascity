@@ -1,16 +1,22 @@
 #!/bin/sh
 # Guard for the executor contract. `gascity.kernel.gc` runs on the executor
-# port (`gascity.kernel.exec`), so a check can drive it with the in-memory
-# twin instead of a Rex server:
+# port (`gascity.kernel.exec`), so a check can drive it without a Rex server:
 #
 #   (a) a nonzero exit is `nil` plus an error, never the block's output;
 #   (b) status 0 returns the output whole;
 #   (c) the `gc` error names the positional words, and a `city` argument is
 #       not among them.
 #
+# The status branch is the production one. The twin only answers the port, so
+# a check that stopped at the twin would pass even if the real `run_marked`
+# returned the output for a nonzero exit. The driver therefore unloads the
+# twin and drives the production `gascity.kernel.exec` with a stub `rex`
+# whose hidden block answers a real marked screen (status 3 and status 0).
+#
 # The twin is injected at the port's module name
 # (`package.loaded["gascity.kernel.exec"]`), which is the seam ui/AGENTS.md
-# names. No Rex server, live UI or Lua test framework is needed.
+# names, for the `gc` error prefix and the argument order only. No Rex
+# server, live UI or Lua test framework is needed.
 #
 # The Lua interpreter is not a runtime dependency of the pack: without one this
 # check reports that it could not verify and exits 0. Where it exists (CI, a
@@ -51,8 +57,8 @@ cat >"$work/driver.lua" <<'LUA'
 local repo = assert(arg[1])
 package.path = repo .. "/ui/rex/lua/?.lua;" .. package.path
 
-local exec = dofile(repo .. "/pack/tests/ui-fake-exec.lua")
-package.loaded["gascity.kernel.exec"] = exec
+local twin = dofile(repo .. "/pack/tests/ui-fake-exec.lua")
+package.loaded["gascity.kernel.exec"] = twin
 local gcmod = require("gascity.kernel.gc")
 
 local function fail(message)
@@ -63,8 +69,8 @@ end
 local ctx = { session_id = "sess-1" }
 
 -- (a) A nonzero exit is an error, never output.
-exec.reset()
-exec.answers = { { output = "boom", status = 3 } }
+twin.reset()
+twin.answers = { { output = "boom", status = 3 } }
 local out, err = gcmod.on_session(ctx, { "echo hi" })
 if out ~= nil then
 	fail("on_session returned output for a nonzero exit: " .. tostring(out))
@@ -76,8 +82,8 @@ if err:find("boom", 1, true) then
 	fail("on_session put the block's output into the error: " .. err)
 end
 
-exec.reset()
-exec.answers = { { output = "boom", status = 3 } }
+twin.reset()
+twin.answers = { { output = "boom", status = 3 } }
 out, err = gcmod.gc(ctx, { city = "/the/city", "rig", "list" })
 if out ~= nil then
 	fail("gc returned output for a nonzero exit: " .. tostring(out))
@@ -95,7 +101,7 @@ end
 
 -- `--city` is quoted before the positional words, so the pane and the probe
 -- target the same city the command was built for.
-local script = exec.scripts[1]
+local script = twin.scripts[1]
 if type(script) ~= "string" then
 	fail("gc did not hand the executor a script")
 end
@@ -105,14 +111,97 @@ end
 
 -- (b) Status 0 returns the output whole, newlines and all.
 local payload = '{"a":1}\n{"b":2}\n'
-exec.reset()
-exec.answers = { { output = payload, status = 0 } }
+twin.reset()
+twin.answers = { { output = payload, status = 0 } }
 out, err = gcmod.gc(ctx, { "rig", "list" })
 if out ~= payload then
 	fail("gc did not return the output whole: " .. tostring(out))
 end
 if err ~= nil then
 	fail("gc reported an error for a zero exit: " .. tostring(err))
+end
+
+-- The status branch belongs to the production executor, not the twin: a twin
+-- that rejects status 3 itself would hide a `run_marked` that returned the
+-- output for it. Drop the twin and the cached gc module, then answer the port
+-- through a stub Rex whose hidden block prints a real marked screen.
+package.loaded["gascity.kernel.exec"] = nil
+package.loaded["gascity.kernel.gc"] = nil
+
+local wire = require("gascity.wire")
+
+-- marked_screen is the screen a probe block would print for `body`: the real
+-- marked script, run through sh. The stub block prints its answer and exits
+-- instead of waiting to be closed.
+local function marked_screen(body)
+	local marked = wire.marked_script(body):gsub("\nsleep 30$", "\n")
+	local path = os.tmpname()
+	local file = assert(io.open(path, "w"))
+	file:write(marked)
+	file:close()
+	local pipe = assert(io.popen("sh " .. wire.sh_quote(path) .. " 2>/dev/null"))
+	local screen = pipe:read("*a")
+	pipe:close()
+	os.remove(path)
+	if screen == nil or not screen:find(wire.BEGIN_MARK, 1, true) then
+		fail("the stub block printed no marked answer: " .. tostring(screen))
+	end
+	return screen
+end
+
+-- stub_rex answers the production port with `screen`, so `run_marked` reads it
+-- as it would read a block's screen.
+local function stub_rex(screen)
+	local srv = {
+		session = {
+			new_block = function()
+				return { block_id = "blk-1" }
+			end,
+		},
+		call = function(method)
+			if method == "block.method" then
+				return { content = screen }
+			end
+			return nil
+		end,
+	}
+	rex = {
+		exec = function() end,
+		log = function() end,
+		server = function()
+			return srv
+		end,
+	}
+end
+
+local prod = require("gascity.kernel.gc")
+local pctx = { session_id = "sess-1", server = "stub" }
+
+-- (a) The production run_marked turns status 3 into an error: no output, and
+-- it names the exit it saw rather than failing on the screen read.
+stub_rex(marked_screen({ "printf 'boom'", "exit 3" }))
+out, err = prod.gc(pctx, { city = "/the/city", "rig", "list" })
+if out ~= nil then
+	fail("the production executor returned output for exit 3: " .. tostring(out))
+end
+if type(err) ~= "string" then
+	fail("the production executor did not report exit 3")
+end
+if err:find("boom", 1, true) then
+	fail("the production executor put the block's output into the error: " .. err)
+end
+if not err:find("exit code 3", 1, true) then
+	fail("the production executor did not report the exit status: " .. err)
+end
+
+-- (b) Status 0 comes back whole, newlines and all, through the same path.
+stub_rex(marked_screen({ "printf '{\"a\":1}\\n{\"b\":2}\\n'" }))
+local whole, whole_err = prod.gc(pctx, { "rig", "list" })
+if whole ~= payload then
+	fail("the production executor did not return the output whole: " .. tostring(whole))
+end
+if whole_err ~= nil then
+	fail("the production executor reported an error for exit 0: " .. tostring(whole_err))
 end
 
 os.exit(0)
