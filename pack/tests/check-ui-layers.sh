@@ -7,6 +7,10 @@
 #   ui/rex/lua/gascity/wire.lua        the pure wire helpers
 #   ui/rex/lua/gascity/kernel/exec.lua the executor port (probe, run_marked)
 #   ui/rex/lua/gascity/kernel/gc.lua   the commands that run on it
+#   ui/rex/lua/gascity/kernel/surface.lua the six Rex-facing functions
+#   ui/rex/lua/gascity/read/city.lua     the city sidecar parser and its query
+#   ui/rex/lua/gascity/read/rigs.lua     the rig report parser and its query
+#   ui/rex/lua/gascity/read/commands.lua the discovery parser and its query
 #   ui/install.sh                      the only file that writes the host-side tree
 #   ui/types/amber.lua                 the plugin context record LuaLS resolves
 #
@@ -192,14 +196,22 @@ check_rules() {
 
   # Rule 6: the modules import downward only. `wire` is pure, so it requires
   # nothing and names no `rex.`; `kernel.exec` may require `wire` but not the
-  # command layer or the plugin; `kernel.gc` may require both but not the
-  # plugin. A static text scan: the modules are never executed here.
+  # command layer, the surface or the plugin; `kernel.gc` may require both
+  # lower kernel modules but not the plugin; `kernel.surface` may require
+  # `wire` and the executor port, not the read layer or the plugin; and every
+  # module under `read/` may require only `wire` and a `kernel` module. A
+  # static text scan: the modules are never executed here.
   _wire=$_ui/rex/lua/gascity/wire.lua
   _exec=$_ui/rex/lua/gascity/kernel/exec.lua
   _gc=$_ui/rex/lua/gascity/kernel/gc.lua
-  for _f in "$_wire" "$_exec" "$_gc"; do
+  _surface=$_ui/rex/lua/gascity/kernel/surface.lua
+  _read=$_ui/rex/lua/gascity/read
+  _city=$_read/city.lua
+  _rigs=$_read/rigs.lua
+  _commands=$_read/commands.lua
+  for _f in "$_wire" "$_exec" "$_gc" "$_surface" "$_city" "$_rigs" "$_commands"; do
     [ -f "$_f" ] ||
-      fail "$_root: ${_f#"$_root"/} is missing; the module tree is wire, kernel.exec and kernel.gc"
+      fail "$_root: ${_f#"$_root"/} is missing; the module tree is wire, kernel and read"
   done
   if grep -q -E "require[[:space:]]*[(\"']" "$_wire"; then
     fail "$_root: gascity/wire.lua requires a module; the wire helpers are pure"
@@ -207,19 +219,51 @@ check_rules() {
   if grep -q -E '(^|[^[:alnum:]_.])rex\.' "$_wire"; then
     fail "$_root: gascity/wire.lua names rex.; the wire helpers are pure"
   fi
-  _requires() { # _requires <file> <module>
-    grep -E 'require' "$1" | grep -q -F "\"$2\"" ||
-      grep -E 'require' "$1" | grep -q -F "'$2'"
+  # _required_modules <file>: the literal module name of every require in the
+  # file, one per line. A require may be split across lines (`require(` then
+  # the name on the next), so flatten it first; then read the first quoted
+  # argument of each require, with or without parentheses. A static text scan:
+  # the modules are never run.
+  _required_modules() { # _required_modules <file>
+    _rm_flat=$(
+      sed -e ':a' -e 'N' -e '$!ba' \
+        -e 's/require[[:space:]]*($/require(/' \
+        -e 's/require[[:space:]]*([[:space:]]*\n/require(/g' "$1" | tr '\n' ' '
+    )
+    {
+      printf '%s' "$_rm_flat" |
+        grep -o -E "require[[:space:]]*[(]?[[:space:]]*[\"'][^\"']+[\"']" |
+        sed -E "s/^require[[:space:]]*[(]?[[:space:]]*[\"']//" |
+        sed -E "s/[\"']$//"
+    } || true
   }
-  if _requires "$_exec" gascity.kernel.gc; then
-    fail "$_root: gascity/kernel/exec.lua requires the command layer; imports go downward"
-  fi
-  if _requires "$_exec" gascity; then
-    fail "$_root: gascity/kernel/exec.lua requires the plugin; imports go downward"
-  fi
-  if _requires "$_gc" gascity; then
-    fail "$_root: gascity/kernel/gc.lua requires the plugin; imports go downward"
-  fi
+  _only() { # _only <file> <allowed-module>...
+    _only_file=$1
+    shift
+    for _only_mod in $(_required_modules "$_only_file"); do
+      _only_ok=
+      for _only_want in "$@"; do
+        [ "$_only_mod" = "$_only_want" ] && _only_ok=1
+      done
+      [ -n "$_only_ok" ] ||
+        fail "$_root: ${_only_file#"$_root"/} requires $_only_mod; imports go downward only"
+    done
+  }
+  _only "$_exec" gascity.wire
+  _only "$_gc" gascity.wire gascity.kernel.exec
+  _only "$_surface" gascity.wire gascity.kernel.exec
+  _read_files=$(find "$_read" -type f -name '*.lua' -print 2>/dev/null | sort)
+  [ -n "$_read_files" ] || fail "$_root: gascity/read/ has no modules"
+  for _f in $_read_files; do
+    for _mod in $(_required_modules "$_f"); do
+      case $_mod in
+        gascity.wire | gascity.kernel.*) ;;
+        *)
+          fail "$_root: ${_f#"$_root"/} requires $_mod; read modules may require only gascity.wire and gascity.kernel.*"
+          ;;
+      esac
+    done
+  done
 }
 
 # The real tree must obey every rule.
@@ -367,6 +411,16 @@ seed "$case_dir"
 printf '%s\n' 'local plugin = require("gascity")' >>"$case_dir/ui/rex/lua/gascity/kernel/exec.lua"
 expect_red "kernel/exec.lua requiring the plugin" "$case_dir" "rule 6"
 
+case_dir=$work/exec-upward-multiline
+seed "$case_dir"
+printf '%s\n' 'local command = require(' '  "gascity.kernel.gc"' ')' >>"$case_dir/ui/rex/lua/gascity/kernel/exec.lua"
+expect_red "kernel/exec.lua requiring the command layer across lines" "$case_dir" "rule 6"
+
+case_dir=$work/exec-plugin-multiline
+seed "$case_dir"
+printf '%s\n' 'local plugin = require(' '  "gascity"' ')' >>"$case_dir/ui/rex/lua/gascity/kernel/exec.lua"
+expect_red "kernel/exec.lua requiring the plugin across lines" "$case_dir" "rule 6"
+
 case_dir=$work/gc-plugin
 seed "$case_dir"
 printf '%s\n' 'local plugin = require("gascity")' >>"$case_dir/ui/rex/lua/gascity/kernel/gc.lua"
@@ -377,5 +431,41 @@ seed "$case_dir"
 printf '%s\n' 'local again = require("gascity.kernel.exec")' >>"$case_dir/ui/rex/lua/gascity/kernel/gc.lua"
 ( check_rules "$case_dir" ) >/dev/null 2>&1 ||
   fail "kernel/gc.lua requiring kernel/exec.lua was not accepted"
+
+case_dir=$work/surface-gone
+seed "$case_dir"
+rm "$case_dir/ui/rex/lua/gascity/kernel/surface.lua"
+expect_red "a tree without kernel/surface.lua" "$case_dir" "rule 6"
+
+case_dir=$work/city-gone
+seed "$case_dir"
+rm "$case_dir/ui/rex/lua/gascity/read/city.lua"
+expect_red "a tree without read/city.lua" "$case_dir" "rule 6"
+
+case_dir=$work/read-upward
+seed "$case_dir"
+printf '%s\n' 'local rigs = require("gascity.read.rigs")' >>"$case_dir/ui/rex/lua/gascity/read/city.lua"
+expect_red "read/city.lua requiring another read module" "$case_dir" "rule 6"
+
+case_dir=$work/read-upward-multiline
+seed "$case_dir"
+printf '%s\n' 'local rigs = require(' '  "gascity.read.rigs"' ')' >>"$case_dir/ui/rex/lua/gascity/read/city.lua"
+expect_red "read/city.lua requiring another read module across lines" "$case_dir" "rule 6"
+
+case_dir=$work/read-plugin
+seed "$case_dir"
+printf '%s\n' 'local plugin = require("gascity")' >>"$case_dir/ui/rex/lua/gascity/read/rigs.lua"
+expect_red "read/rigs.lua requiring the plugin" "$case_dir" "rule 6"
+
+case_dir=$work/surface-read
+seed "$case_dir"
+printf '%s\n' 'local city = require("gascity.read.city")' >>"$case_dir/ui/rex/lua/gascity/kernel/surface.lua"
+expect_red "kernel/surface.lua requiring the read layer" "$case_dir" "rule 6"
+
+case_dir=$work/read-kernel
+seed "$case_dir"
+printf '%s\n' 'local again = require("gascity.kernel.gc")' >>"$case_dir/ui/rex/lua/gascity/read/rigs.lua"
+( check_rules "$case_dir" ) >/dev/null 2>&1 ||
+  fail "read/rigs.lua requiring a kernel module was not accepted"
 
 echo "check-ui-layers: the extension is a downward-only module tree behind one guarded loader"

@@ -604,7 +604,9 @@ gzip -t "$ui_asset" 2>/dev/null || fail "gascity-ui.tar.gz is not a gzip file"
 listing=$(tar -tzf "$ui_asset" 2>/dev/null) || fail "gascity-ui.tar.gz is not a readable tarball"
 for want in ui/init.lua ui/install.sh ui/rex/lua/gascity.lua \
 	ui/rex/lua/gascity/wire.lua ui/rex/lua/gascity/kernel/exec.lua \
-	ui/rex/lua/gascity/kernel/gc.lua; do
+	ui/rex/lua/gascity/kernel/gc.lua ui/rex/lua/gascity/kernel/surface.lua \
+	ui/rex/lua/gascity/read/city.lua ui/rex/lua/gascity/read/rigs.lua \
+	ui/rex/lua/gascity/read/commands.lua; do
   printf '%s\n' "$listing" | grep -qx "$want" ||
     fail "gascity-ui.tar.gz does not contain $want"
 done
