@@ -74,6 +74,15 @@ func (s *screenRead) get() (string, error) {
 	return s.text, s.err
 }
 
+// sample returns the text of a completed successful read and whether there is
+// one. A read that never ran, or failed, has no sample.
+func (s *screenRead) sample() (string, bool) {
+	if !s.done || s.err != nil {
+		return "", false
+	}
+	return s.text, true
+}
+
 // observePane builds one observation of a pane: status is the caller's
 // program_status snapshot (the zero snapshot when the status read failed), and
 // the screen is read through paneScreen only if a rule asks for it.
@@ -203,7 +212,10 @@ func turnBaseline(o paneObservation) paneObservation {
 // shows the turn started is busy with program_status evidence, and the screen
 // is not read. Otherwise, when the baseline had no record and its screen read
 // succeeded, the poll reads the screen and a changed fingerprint is busy with
-// format_poll evidence. Anything else is waiting.
+// format_poll evidence, unless the live composer still holds a draft. Typing
+// the text changes the screen by itself, so the seed's own echo is not a turn
+// start; a started turn clears the composer (gcrex-45eos8h, gcrex-7xmm42r).
+// Anything else is waiting.
 func turnVerdict(baseline, now paneObservation) (paneVerdict, NudgeSource) {
 	if now.status.Present && turnStarted(baseline.status, now.status) {
 		return verdictBusy, NudgeSourceProgramStatus
@@ -215,22 +227,46 @@ func turnVerdict(baseline, now paneObservation) (paneVerdict, NudgeSource) {
 	if err != nil {
 		return verdictWaiting, ""
 	}
-	if after, err := now.screen.get(); err == nil && formatFingerprint(after) != formatFingerprint(before) {
-		return verdictBusy, NudgeSourceFormatPoll
+	after, err := now.screen.get()
+	if err != nil || formatFingerprint(after) == formatFingerprint(before) {
+		return verdictWaiting, ""
 	}
-	return verdictWaiting, ""
+	// A composer that still holds text means the submit did not land. The
+	// check runs before the busy marker so scrollback from an earlier turn
+	// cannot confirm a seed that is still sitting in the draft. An
+	// unrecognized composer is unknown, not empty, so it keeps the old rule.
+	if rest, ok := composerDraftRest(after); ok && rest != "" {
+		return verdictWaiting, ""
+	}
+	return verdictBusy, NudgeSourceFormatPoll
 }
 
 // lateTurnVerdict answers the resend ladder's check for a turn that started
 // after the confirmation window: an untrimmed working or blocked record (D5)
-// is busy, anything else is waiting. It never reads the screen.
-func lateTurnVerdict(o paneObservation) paneVerdict {
+// is busy. Without a status record the screen is the only evidence, and a busy
+// marker counts only when it is new since the settled sample (the last
+// confirmation observation): a marker the sample already carried is the seed's
+// echo or scrollback, while a marker line that appears during the backoff is
+// the turn (the pane re-draws its footer). An unrelated line changing around an
+// old marker is not busy evidence. A composer that still holds a draft also
+// means the earlier submit did not land. Without a settled sample only the
+// status record decides.
+func lateTurnVerdict(settledScreen string, settledOK bool, o paneObservation) paneVerdict {
 	switch o.status.State {
 	case "working", "blocked":
 		return verdictBusy
-	default:
+	}
+	if o.status.Present || !settledOK {
 		return verdictWaiting
 	}
+	screen, err := o.screen.get()
+	if err != nil || !newBusyEvidence(settledScreen, screen) {
+		return verdictWaiting
+	}
+	if rest, ok := composerDraftRest(screen); ok && rest != "" {
+		return verdictWaiting
+	}
+	return verdictBusy
 }
 
 // turnStarted reports whether after a nudge the program moved from not-working
@@ -241,6 +277,57 @@ func turnStarted(before, after programStatusSnapshot) bool {
 		return true
 	}
 	return after.State == "working" && before.State != "working"
+}
+
+// newBusyEvidence reports a busy marker line that the earlier sample did not
+// already carry. Presence alone cannot tell a carried-over marker (an earlier
+// turn's footer, or the seed's own text) from a marker the pane drew after the
+// window, so each marker line in the settled sample cancels one in the current
+// screen: a leftover copy matches, a newly drawn footer does not. Both samples
+// drop the composer row first, so a seed that reads "esc to interrupt" is never
+// counted as activity of its own.
+func newBusyEvidence(settledScreen, screen string) bool {
+	carried := map[string]int{}
+	for _, line := range strings.Split(withoutComposerRow(settledScreen), "\n") {
+		if busyMarkerLine(line) {
+			carried[line]++
+		}
+	}
+	for _, line := range strings.Split(withoutComposerRow(screen), "\n") {
+		if !busyMarkerLine(line) {
+			continue
+		}
+		if carried[line] > 0 {
+			carried[line]--
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// busyMarkerLine reports whether line carries a busy marker.
+func busyMarkerLine(line string) bool {
+	for _, marker := range busyMarkers {
+		if strings.Contains(line, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutComposerRow drops the bottom-most recognized composer line, so the
+// text it holds is never counted as activity.
+func withoutComposerRow(screen string) string {
+	lines := strings.Split(screen, "\n")
+	for index := len(lines) - 1; index >= 0; index-- {
+		for _, prefix := range readyPromptPrefixes {
+			if _, ok := promptRest(lines[index], prefix); ok && !menuCursorRow(lines, index, prefix) {
+				return strings.Join(append(lines[:index:index], lines[index+1:]...), "\n")
+			}
+		}
+	}
+	return screen
 }
 
 // screenShowsBusyMarker reports whether a busyMarkers line is on screen.

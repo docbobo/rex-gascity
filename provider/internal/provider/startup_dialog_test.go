@@ -91,9 +91,10 @@ func TestStartupSeedDeliveredOnceAfterDialogClears(t *testing.T) {
 				log.served(true)
 				return trustDialogScreen
 			case written.Load():
-				// The typed turn changes the screen, which confirms it.
+				// The submitted seed moves to past output and the composer
+				// clears, so the changed screen confirms the turn.
 				log.served(false)
-				return plainEditor + "hello agent\nworking…"
+				return plainEditor + "\nhello agent\nworking…"
 			default:
 				log.served(false)
 				return plainEditor
