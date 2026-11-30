@@ -240,6 +240,18 @@ if mode == "control_center" then
 	eq(ids(bare.actions[3].items), "no_rigs", "an empty suspend entry shows a placeholder")
 	eq(bare.actions[3].items[1].title, "No running rigs", "suspend placeholder text")
 
+	-- HQ is excluded by the HQ flag, not by its state: this HQ rig is suspended,
+	-- so a Resume predicate that dropped `not rig.hq` would offer it while the
+	-- suspension check still kept it out of Suspend.
+	local hq_suspended = control_center({
+		rigs = {
+			{ name = "hq", path = "/c/hq", prefix = "hq", hq = true, suspended = true, running = false, beads = "" },
+			{ name = "sleepy", path = "/c/sleepy", prefix = "sleepy", hq = false, suspended = true, running = false, beads = "" },
+		},
+	}, "/c", nil)
+	eq(ids(hq_suspended.actions[2].items), "sleepy", "resume excludes a suspended HQ rig")
+	eq(ids(hq_suspended.actions[3].items), "no_rigs", "suspend excludes a suspended HQ rig")
+
 	-- No Commands entry when discovery found none, and the same for an empty list.
 	eq(#bare.actions, 3, "no commands, no Commands entry")
 	eq(#control_center(report, "/c", {}).actions, 3, "an empty command list adds no Commands entry")
