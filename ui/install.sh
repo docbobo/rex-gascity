@@ -37,6 +37,9 @@ version_file=$script_dir/version
 
 die() {
   echo "install-gascity-ui: $*" >&2
+  # A failure after the tree was staged must not leave the unvalidated
+  # candidate installed with the tree it replaced already deleted.
+  if [ -n "${staged_new:-}" ]; then rollback_tree; fi
   exit 1
 }
 
@@ -304,12 +307,22 @@ classify_live_source() { # classify_live_source <source>
   _source=$1
   live_kind=
   live_root=
-  case "$_source" in
-    */rex/lua/gascity.lua)   live_kind=plugin; live_root=${_source%/rex/lua/gascity.lua} ;;
-    */rex/lua/gascity.lua:*) live_kind=plugin; live_root=${_source%/rex/lua/gascity.lua:*} ;;
-    */init.lua)              live_kind=shim;   live_root=${_source%/init.lua} ;;
-    */init.lua:*)            live_kind=shim;   live_root=${_source%/init.lua:*} ;;
-    */lua/gascity/*)         live_kind=legacy; live_root=${_source%%/lua/gascity/*} ;;
+  # Strip only a trailing `:<digits>`; any other suffix is part of the name,
+  # so `gascity.lua:dev/panel.lua:37` is not the plugin at `gascity.lua`.
+  _base=$_source
+  case $_base in
+    *:[0-9]*)
+      _line=${_base##*:}
+      case $_line in
+        ''|*[!0-9]*) ;;
+        *) _base=${_base%:*} ;;
+      esac
+      ;;
+  esac
+  case "$_base" in
+    */rex/lua/gascity.lua) live_kind=plugin; live_root=${_base%/rex/lua/gascity.lua} ;;
+    */init.lua)           live_kind=shim;   live_root=${_base%/init.lua} ;;
+    */lua/gascity/*)      live_kind=legacy; live_root=${_base%%/lua/gascity/*} ;;
   esac
 }
 
@@ -360,6 +373,10 @@ read_live() {
           if (c == "\\" && i < n) {
             d = substr(s, i + 1, 1)
             if (d == "\"" || d == "\\" || d == "/") out = out d
+            else if (d == "t") out = out "\t"
+            else if (d == "r") out = out "\r"
+            else if (d == "b") out = out "\b"
+            else if (d == "f") out = out "\f"
             else out = out c d
             i += 2
             continue
@@ -530,7 +547,7 @@ sha256_of() {
 
 tmpdir=${TMPDIR:-/tmp}; tmpdir=${tmpdir%/}
 work=$(mktemp -d "$tmpdir/gascity-ui.XXXXXX") || die "cannot create a temporary directory"
-trap 'rm -rf "$work"; [ -z "${staged_old:-}" ] || rm -rf "$staged_old"' EXIT
+trap 'rc=$?; if [ -n "${staged_new:-}" ]; then rollback_tree; fi; rm -rf "$work"' EXIT
 
 staged_old=
 staged_new=
@@ -728,30 +745,36 @@ report_manual_line() {
 }
 
 if [ -n "$loads" ] && [ "$live_root" = "$installed_root" ]; then
+  commit_tree
   note "the reference already loads the installed copy"
   exit 0
 fi
 
 if [ ! -e "$config_file" ]; then
+  commit_tree
   report_manual_line "it does not exist"
   exit 0
 fi
 
 if [ -L "$config_file" ]; then
+  commit_tree
   report_manual_line "it is a symlink to $(readlink "$config_file" 2>/dev/null || printf '?')"
   exit 0
 fi
 
 if [ ! -f "$config_file" ] || [ ! -w "$config_file" ]; then
+  commit_tree
   report_manual_line "it is not a writable regular file"
   exit 0
 fi
 
 if grep -qF -- "$marker_start" "$config_file"; then
   if grep -qF -- "$marker_end" "$config_file"; then
+    commit_tree
     note "the init.lua block is already present"
     exit 0
   fi
+  commit_tree
   warn "$config_file has the start of the rex-gascity-ui block but not its end"
   warn "repair the block by hand, or remove its lines and run this installer again"
   exit 0

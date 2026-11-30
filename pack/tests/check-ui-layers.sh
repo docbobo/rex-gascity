@@ -72,6 +72,26 @@ check_rules() {
   tr -d '\n' < "$_root/.luarc.json" |
     grep -q -E '"runtime\.path"[[:space:]]*:[[:space:]]*\[[^]]*"ui/rex/lua/\?\.lua"' ||
     fail "$_root: .luarc.json has no \"runtime.path\" entry for ui/rex/lua/?.lua; LuaLS cannot resolve the plugin"
+  # The key must be at the JSON root. A nested object that happens to contain
+  # "runtime.path" must not satisfy the check: walk braces outside strings.
+  awk '
+    {
+      s = $0
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (q) { if (c == "\\") i++; else if (c == "\"") q = 0; continue }
+        if (c == "\"") {
+          if (d == 1 && substr(s, i, 13) == "\"runtime.path") found = 1
+          q = 1
+          continue
+        }
+        if (c == "{") d++
+        else if (c == "}") d--
+      }
+    }
+    END { exit found ? 0 : 1 }
+  ' "$_root/.luarc.json" ||
+    fail "$_root: .luarc.json puts \"runtime.path\" inside a nested object, not at the root"
   [ -f "$_ui/types/amber.lua" ] ||
     fail "$_ui/types/amber.lua is missing; AmberPluginContext is undeclared"
   grep -q -F -- '---@class AmberPluginContext' "$_ui/types/amber.lua" ||
@@ -167,6 +187,11 @@ seed "$case_dir"
 printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": [' '    "?.lua",' '    "ui/rex/lua/?.lua"' '  ],' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
 ( check_rules "$case_dir" ) >/dev/null 2>&1 ||
   fail "a multiline runtime.path array was not accepted"
+
+case_dir=$work/luarc-nested
+seed "$case_dir"
+printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "settings": {' '    "runtime.path": ["ui/rex/lua/?.lua"]' '  },' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
+expect_red "a runtime.path nested in another object" "$case_dir" "rule 4"
 
 case_dir=$work/amber
 seed "$case_dir"

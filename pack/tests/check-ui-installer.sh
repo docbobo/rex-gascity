@@ -265,12 +265,24 @@ matcher=$(sed -n '/^classify_live_source() {/,/^}/p' "$installer")
 
 matcher_root=$work/live-root
 mkdir -p "$matcher_root"
+# Substitute <root> literally: a TMPDIR with a sed delimiter (|) must not
+# break the program, and & in the path must not be read as a backreference.
+expand_root() { # expand_root <text>
+  printf '%s' "$1" | awk -v r="$matcher_root" '{
+    out = ""; s = $0
+    while ((i = index(s, "<root>")) > 0) {
+      out = out substr(s, 1, i - 1) r
+      s = substr(s, i + 6)
+    }
+    print out s
+  }'
+}
 tab=$(printf '\t')
 rows=0
 while IFS=$tab read -r label source want_kind want_root; do
   case $label in ''|'#'*) continue ;; esac
   rows=$((rows + 1))
-  src=$(printf '%s' "$source" | sed "s|<root>|$matcher_root|g")
+  src=$(expand_root "$source")
   got=$(sh -c "$matcher
 classify_live_source \"\$1\"
 printf '%s|%s\n' \"\$live_kind\" \"\$live_root\"" sh "$src")
@@ -290,7 +302,7 @@ printf '%s|%s\n' \"\$live_kind\" \"\$live_root\"" sh "$src")
       [ -e "$stub" ] && fail "$name: an unclassified source still wrote the stub"
       ;;
     *)
-      want_root=$(printf '%s' "$want_root" | sed "s|<root>|$matcher_root|g")
+      want_root=$(expand_root "$want_root")
       [ "$got" = "$want_kind|$want_root" ] ||
         fail "live source '$label' ($src) classified as '$got', expected '$want_kind|$want_root'"
       ;;
@@ -755,6 +767,9 @@ grep -q 'instead of' "$work/out.txt" || fail "$name: the wrong action was not re
 new_case config-check-fails
 printf '%s\n' '-- existing config' > "$cfg"
 expect_ok
+# Mark the previous tree so a same-release replacement left in place cannot
+# pass as the restored tree.
+: > "$installed/previous-tree-marker"
 good_tree=$(snapshot_tree "$installed")
 # Remove the block and the backup so the next run appends again, and leave the
 # tree in place so the run saves it aside before staging the candidate.
