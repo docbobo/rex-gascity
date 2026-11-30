@@ -17,14 +17,17 @@
 set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-init=$repo/ui/init.lua
+# The plugin module holds the body and its pure functions; the entry file is a
+# loader. The driver strips the module's final `return { setup = setup }` so the
+# same functions stay the tested seam.
+init=$repo/ui/rex/lua/gascity.lua
 
 fail() {
 	echo "check-ui-probe: $*" >&2
 	exit 1
 }
 
-[ -f "$init" ] || fail "ui/init.lua does not exist"
+[ -f "$init" ] || fail "ui/rex/lua/gascity.lua does not exist"
 
 lua=
 for candidate in lua lua5.1 lua5.4 luajit; do
@@ -50,6 +53,10 @@ local init = assert(arg[1])
 local mode = assert(arg[2])
 
 local src = assert(io.open(init, "r")):read("*a")
+-- The plugin module ends in `return { setup = setup }`, which would make the
+-- appended return below unreachable. Strip it so the same chunk still
+-- exposes the pure functions this check drives.
+src = src:gsub("\nreturn%s*{%s*setup%s*=%s*setup%s*}%s*$", "")
 
 -- The load-time surface only: `rex.action` is called once, and every other
 -- `rex` field is reached from a function this check does not call.
@@ -66,11 +73,11 @@ rex = {
 -- Appending to the same chunk puts its locals in scope.
 local chunk = assert(
 	(loadstring or load)(
-		src .. "\nreturn read_answer, marked_script, probe, run_command",
+		src .. "\nreturn read_answer, marked_script, probe, run_command, control_center",
 		"ui-init"
 	)
 )
-local read_answer, marked_script, probe, run_command = chunk()
+local read_answer, marked_script, probe, run_command, control_center = chunk()
 
 local function fail(message)
 	io.stderr:write("check-ui-probe: " .. message .. "\n")
@@ -176,6 +183,69 @@ if mode == "runcommand" then
 	os.exit(0)
 end
 
+-- The Control Center is pinned here, before the body moves, so a later slice
+-- that changes the menu is a red check rather than a silent change.
+if mode == "control_center" then
+	local function eq(got, want, what)
+		if got ~= want then
+			fail(what .. ": got " .. tostring(got) .. ", want " .. tostring(want))
+		end
+	end
+	local function ids(items)
+		local out = {}
+		for i, item in ipairs(items) do
+			out[i] = item.id
+		end
+		return table.concat(out, ",")
+	end
+
+	local report = {
+		city_name = "Testville",
+		rigs = {
+			{ name = "hq", path = "/c/hq", prefix = "hq", hq = true, suspended = false, running = true, beads = "" },
+			{ name = "live", path = "/c/live", prefix = "live", hq = false, suspended = false, running = true, beads = "" },
+			{ name = "sleepy", path = "/c/sleepy", prefix = "sleepy", hq = false, suspended = true, running = false, beads = "" },
+		},
+	}
+	local commands = {
+		{ id = "cmd1", title = "List rigs", description = "gc rig list", icon = "terminal", words = { "rig", "list" } },
+		{ id = "cmd2", title = "Status", description = "gc status", icon = "terminal", words = { "status" } },
+	}
+
+	local menu = control_center(report, "/c", commands)
+	eq(menu.title, "Testville", "title uses the city name")
+	eq(#menu.actions, 4, "four actions when commands were found")
+	eq(menu.actions[1].id, "open_terminal", "entry order 1")
+	eq(menu.actions[2].id, "resume_rig", "entry order 2")
+	eq(menu.actions[3].id, "suspend_rig", "entry order 3")
+	eq(menu.actions[4].id, "run_command", "entry order 4")
+	eq(ids(menu.actions[1].items), "hq,live,sleepy", "open terminal offers every rig in report order")
+	eq(ids(menu.actions[2].items), "sleepy", "resume offers the suspended non-HQ rig")
+	eq(ids(menu.actions[3].items), "live", "suspend offers the running non-HQ rig")
+	eq(ids(menu.actions[4].items), "cmd1,cmd2", "commands keep discovery order")
+
+	for _, action in ipairs({ menu.actions[2], menu.actions[3] }) do
+		for _, item in ipairs(action.items) do
+			if item.id == "hq" then
+				fail("HQ is offered for " .. action.id)
+			end
+		end
+	end
+
+	-- An entry that offers nothing keeps its placeholder instead of vanishing.
+	local bare = control_center({ rigs = { report.rigs[1] } }, "/the/root", nil)
+	eq(bare.title, "/the/root", "title falls back to the root")
+	eq(ids(bare.actions[2].items), "no_rigs", "an empty resume entry shows a placeholder")
+	eq(bare.actions[2].items[1].title, "No suspended rigs", "resume placeholder text")
+	eq(ids(bare.actions[3].items), "no_rigs", "an empty suspend entry shows a placeholder")
+	eq(bare.actions[3].items[1].title, "No running rigs", "suspend placeholder text")
+
+	-- No Commands entry when discovery found none, and the same for an empty list.
+	eq(#bare.actions, 3, "no commands, no Commands entry")
+	eq(#control_center(report, "/c", {}).actions, 3, "an empty command list adds no Commands entry")
+	os.exit(0)
+end
+
 if mode ~= "read" then
 	fail("unknown mode " .. tostring(mode))
 end
@@ -251,6 +321,9 @@ fi
 "$lua" "$work/driver.lua" "$init" runcommand ||
 	fail "run_command does not pass the discovered city to gc"
 
+"$lua" "$work/driver.lua" "$init" control_center ||
+	fail "the Control Center menu no longer matches the pinned fixture"
+
 # A missing command reports 127 through the end marker instead of exiting
 # before it: the same script with a body that fails.
 cat >"$work/fail.sh" <<'SH'
@@ -258,6 +331,7 @@ SH
 "$lua" - "$init" "$work/fail.sh" <<'LUA' || fail "the failing body could not be written"
 local init, path = arg[1], arg[2]
 local src = assert(io.open(init, "r")):read("*a")
+src = src:gsub("\nreturn%s*{%s*setup%s*=%s*setup%s*}%s*$", "")
 rex = {
 	action = function() end,
 	log = function() end,
@@ -283,6 +357,7 @@ fi
 "$lua" - "$init" "$work/diag.sh" <<'LUA' || fail "the diagnostic body could not be written"
 local init, path = arg[1], arg[2]
 local src = assert(io.open(init, "r")):read("*a")
+src = src:gsub("\nreturn%s*{%s*setup%s*=%s*setup%s*}%s*$", "")
 rex = {
 	action = function() end,
 	log = function() end,
