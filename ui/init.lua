@@ -39,7 +39,7 @@ end
 -- polling and closing the block stay inside.
 
 local PROBE_FLAVOR = "com.superlogical.terminal.shell"
-local FORMAT_METHOD = "com.superlogical.terminal.format"
+local BLOCK_METHOD = "block.method"
 local BEGIN_MARK = "<<gascity-begin>>"
 local END_MARK = "<<gascity-end"
 local POLL_TURNS = 50 -- a turn is 50 ms, so two and a half seconds at most
@@ -274,11 +274,13 @@ local function probe(ctx, script)
 	for _ = 1, POLL_TURNS do
 		-- Rex has no sleep for an action; a command that waits is how one waits.
 		rex.exec({ "/bin/sh", "-c", "sleep " .. POLL_NAP })
-		local screen, screen_err = srv.call(FORMAT_METHOD, {
+		-- The block-method RPC takes the method and its input under `args`;
+		-- the method name alone is not an RPC method (REX-CONTRACT §4).
+		local screen, screen_err = srv.call(BLOCK_METHOD, {
 			session_id = session_id,
 			block_id = block_id,
-			format = "text",
-			trim = true,
+			method = "format",
+			args = { format = "text", trim = true },
 		})
 		if screen == nil then
 			reason = tostring(screen_err)

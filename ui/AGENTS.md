@@ -32,8 +32,10 @@ builders (`sh_quote`, `gc_script`, `gc_pane_script`), and the entry builders
 
 The harness is `pack/tests/check-ui-probe.sh`, and `pack/tests/verify.sh` (and
 so CI) runs it. It stubs the `rex` table, loads `ui/init.lua`, and calls the
-pure functions above: the shell half it writes runs through real `sh`, and the
-screen that produces is read back by `read_answer`. It exits 0 with a notice
+pure functions above: the shell half it writes runs through real `sh`, the
+screen that produces is read back by `read_answer`, and the probe's screen read
+is checked for the documented `block.method` shape (the method and its input
+under `args`). It exits 0 with a notice
 when no Lua interpreter is on PATH, since Lua is not a pack dependency; the
 `pack-verify` CI job installs one so the check runs there.
 

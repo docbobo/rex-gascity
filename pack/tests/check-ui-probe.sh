@@ -5,7 +5,8 @@
 # ui/init.lua runs on the Rex server, so this drives its pure functions with a
 # stub `rex` table instead of a server: `marked_script` encodes a payload (the
 # shell half, run through real sh here) and `read_answer` decodes the screen it
-# produced. That is the seam ui/AGENTS.md names, not the picker or an action.
+# produced. It also runs `probe` against a stub server and checks that the
+# screen read uses the documented `block.method` shape. That is the seam ui/AGENTS.md names, not the picker or an action.
 #
 # The Lua interpreter is not a runtime dependency of the pack: without one this
 # check reports that it could not verify and exits 0. Where it exists (CI, a
@@ -64,9 +65,12 @@ rex = {
 
 -- Appending to the same chunk puts its locals in scope.
 local chunk = assert(
-	(loadstring or load)(src .. "\nreturn read_answer, marked_script", "ui-init")
+	(loadstring or load)(
+		src .. "\nreturn read_answer, marked_script, probe",
+		"ui-init"
+	)
 )
-local read_answer, marked_script = chunk()
+local read_answer, marked_script, probe = chunk()
 
 local function fail(message)
 	io.stderr:write("check-ui-probe: " .. message .. "\n")
@@ -78,6 +82,52 @@ if mode == "write" then
 	local out = assert(io.open(path, "w"))
 	out:write(marked_script(body))
 	out:close()
+	os.exit(0)
+end
+
+-- The screen read goes through the documented block-method shape:
+-- `block.method` with `method` and its input under `args`. A flattened call
+-- (`com.superlogical.terminal.format` with `format`/`trim` at the top level)
+-- does not reach the formatter's arguments.
+if mode == "call" then
+	local calls = {}
+	local srv = {
+		session = {
+			new_block = function()
+				return { block_id = "blk-1" }
+			end,
+		},
+		call = function(method, args)
+			calls[#calls + 1] = { method = method, args = args }
+			if method == "block.method" then
+				return { content = "" }
+			end
+			return nil
+		end,
+	}
+	rex.server = function()
+		return srv
+	end
+	probe({ session_id = "sess-1", server = "elsewhere" }, "echo hi")
+	local format
+	for _, call in ipairs(calls) do
+		local args = call.args
+		if call.method == "block.method" and args and args.method == "format" then
+			format = call
+		end
+	end
+	if format == nil then
+		fail("probe did not call block.method with the format method")
+	end
+	if format.args.session_id ~= "sess-1" or format.args.block_id ~= "blk-1" then
+		fail("the format call did not name the session and block")
+	end
+	if type(format.args.args) ~= "table" then
+		fail("the format call did not put the method input under args")
+	end
+	if format.args.args.format ~= "text" or format.args.args.trim ~= true then
+		fail("the format call did not ask for trimmed text")
+	end
 	os.exit(0)
 end
 
@@ -133,6 +183,7 @@ end
 if read_answer(begin_mark .. "\n") ~= nil then
 	fail("read_answer answered before the end marker")
 end
+
 LUA
 
 "$lua" "$work/driver.lua" "$init" write "$work/probe.sh" ||
@@ -148,6 +199,9 @@ if command -v timeout >/dev/null 2>&1; then
 	"$lua" "$work/driver.lua" "$init" read <"$work/screen" ||
 		fail "the written probe answer did not read back"
 fi
+
+"$lua" "$work/driver.lua" "$init" call ||
+	fail "the probe read the screen without the documented block-method shape"
 
 # A missing command reports 127 through the end marker instead of exiting
 # before it: the same script with a body that fails.
