@@ -452,6 +452,27 @@ fi
 [ ! -f "$state/published" ] || fail "run without --yes published the release"
 grep -q -- '--yes' "$work/out" || fail "approval refusal does not name --yes"
 
+# --prerelease marks the draft as a GitHub prerelease and nothing else: it still
+# stops at the approval gate. A plain run must not carry the flag.
+reset_state
+run sh pack/release.sh v0.2.0 < /dev/null > "$work/out" 2>&1 || true
+grep '^release create' "$state/calls.log" | grep -q -- '--prerelease' &&
+  fail "a plain release created a prerelease draft"
+reset_state
+if run sh pack/release.sh v0.2.0 --prerelease < /dev/null > "$work/out" 2>&1; then
+  fail "a prerelease run without --yes must not succeed"
+fi
+grep '^release create' "$state/calls.log" | grep -q -- '--draft' ||
+  fail "a prerelease run did not create a draft"
+grep '^release create' "$state/calls.log" | grep -q -- '--prerelease' ||
+  fail "--prerelease did not reach gh release create"
+[ ! -f "$state/published" ] || fail "a prerelease run without --yes published the release"
+reset_state
+run sh pack/release.sh v0.2.0 --prerelease --dry-run > "$work/out" 2>&1 ||
+  fail "a prerelease dry run failed: $(cat "$work/out")"
+grep -q '^prerelease: *yes' "$work/out" || fail "dry run does not say it is a prerelease"
+[ ! -f "$state/draft" ] || fail "a prerelease dry run created a draft"
+
 # Success: attach conformance.txt, publish, print the URL and assets.
 reset_state
 run sh pack/release.sh v0.2.0 --yes > "$work/out" 2>&1 ||
