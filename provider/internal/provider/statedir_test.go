@@ -127,23 +127,6 @@ func TestStateDirNamesDoNotCollide(t *testing.T) {
 	}
 }
 
-func TestDecodeSafeNameRoundTrips(t *testing.T) {
-	for _, city := range []string{"my-city", "Acme", "a/b", "a_b", ".hidden", "Grüße", "%25"} {
-		enc := safeName(city)
-		got, ok := decodeSafeName(enc)
-		if !ok || got != city {
-			t.Errorf("decodeSafeName(safeName(%q)) = %q, %v", city, got, ok)
-		}
-	}
-	// Names safeName would never emit are rejected, so a stray directory is
-	// never trusted as a namespace.
-	for _, bad := range []string{"", "a/b", "Acme", "a_b", "a%2", "a%ZZ", "a%2f", "."} {
-		if got, ok := decodeSafeName(bad); ok {
-			t.Errorf("decodeSafeName(%q) = %q, want rejection", bad, got)
-		}
-	}
-}
-
 func TestSiblingCityNamespaces(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("GC_REX_STATE_DIR", base)
@@ -177,39 +160,5 @@ func TestSiblingCityNamespacesEmptyBase(t *testing.T) {
 	t.Setenv("GC_REX_STATE_DIR", filepath.Join(t.TempDir(), "missing"))
 	if got := SiblingCityNamespaces(nil); got != nil {
 		t.Errorf("SiblingCityNamespaces on a missing base = %v, want nil", got)
-	}
-}
-
-func TestSafeNameInjective(t *testing.T) {
-	if got := safeName("acme"); got != "acme" {
-		t.Errorf("safeName(acme) = %q", got)
-	}
-	if safeName("a/b") == safeName("a_b") {
-		t.Error(`"a/b" and "a_b" collide`)
-	}
-	if safeName("a/b") == safeName("a_b-c14cddc0") {
-		t.Error(`"a/b" and "a_b-c14cddc0" collide`)
-	}
-	for _, c := range []string{"..", "."} {
-		got := safeName(c)
-		if got == "." || got == ".." || strings.ContainsAny(got, `/\.`) {
-			t.Errorf("safeName(%q) = %q", c, got)
-		}
-		for _, o := range []string{"", "_", "city", "%2E", "%2E%2E", "a"} {
-			if o != c && safeName(o) == got {
-				t.Errorf("safeName(%q) == safeName(%q)", c, o)
-			}
-		}
-	}
-	if got := safeName("Acme"); got != "%41cme" {
-		t.Errorf("safeName(Acme) = %q, want %%41cme", got)
-	}
-	for _, c := range []string{"a", "z", "0", "9", "-"} {
-		if safeName(c) != c {
-			t.Errorf("safeName(%q) = %q, want kept", c, safeName(c))
-		}
-	}
-	if safeName("") != "%00" {
-		t.Errorf("empty = %q", safeName(""))
 	}
 }

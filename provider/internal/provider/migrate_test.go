@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/docbobo/rex-gascity/internal/cityscope"
 	"github.com/docbobo/rex-gascity/internal/rex"
 	"github.com/docbobo/rex-gascity/internal/rex/faketest"
 )
@@ -1864,7 +1865,7 @@ func TestMigrateCitiesDefaultDirMergesIntoPinnedCity(t *testing.T) {
 	if err := NewFileStore(filepath.Join(base, "default", "bindings")).Write(rec.Name, rec); err != nil {
 		t.Fatalf("seed default: %v", err)
 	}
-	canonical := filepath.Join(base, safeName("Shady_Sands"))
+	canonical := cityscope.StateDir(base, "Shady_Sands")
 	fake := migrateFake("Shady_Sands")
 
 	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) { return fake, true }, MigrateOptions{})
@@ -1926,7 +1927,7 @@ func TestMigrateCitiesLeavesEmptyStrayDirsAlone(t *testing.T) {
 // a non-absence error, the case a permission denial also hits.
 func TestMigrateCitiesReportsUnreadableCityDir(t *testing.T) {
 	base := migrateBase(t)
-	dir := filepath.Join(base, safeName("Broken_City"))
+	dir := cityscope.StateDir(base, "Broken_City")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1961,7 +1962,7 @@ func TestMigrateCitiesReportsUnreadableCityDir(t *testing.T) {
 // os.ErrNotExist case means absence.
 func TestMigrateCitiesMissingBindingsIsAbsent(t *testing.T) {
 	base := migrateBase(t)
-	dir := filepath.Join(base, safeName("Empty_City"))
+	dir := cityscope.StateDir(base, "Empty_City")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1987,7 +1988,7 @@ func TestMigrateCitiesUnreadableFallbackReportsOwner(t *testing.T) {
 	// old-city's record names actual-city, so the walk resolves that owner as
 	// the canonical dir.
 	seedMigrateCity(t, base, "old-city", migrateRecord("actual-city"))
-	ownerDir := filepath.Join(base, safeName("actual-city"))
+	ownerDir := cityscope.StateDir(base, "actual-city")
 	if err := os.MkdirAll(ownerDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
