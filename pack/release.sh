@@ -2,20 +2,23 @@
 # Cut a release in the safe order: draft, CI build, verify the downloaded
 # asset, attach conformance.txt, publish.
 #
-#   pack/release.sh v<version> [--dry-run] [--resume] [--yes]
+#   pack/release.sh v<version> [--dry-run] [--resume] [--prerelease] [--yes]
 #
 # Preconditions: clean tree (tracked files), branch main, [pack].version equal
 # to <version>, and no tag at another commit. A leftover draft needs --resume;
 # a published release is never touched. --dry-run prints the commit and asset
-# names and changes no remote state. --yes skips the interactive publish
-# prompt; use it only after a human approved the release.
+# names and changes no remote state. --prerelease creates a new draft as a GitHub
+# prerelease and has no effect on --resume; the tag and version stay stable-form.
+# --yes skips the interactive publish prompt; use it only after a human
+# approved the release.
 #
 # The build workflow is dispatched with the tag. This script is the only
 # publisher: CI never publishes.
 set -eu
 
 usage() {
-  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  echo "usage:"
+  sed -n '2,/^set -eu/{/^#/p;}' "$0" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -30,11 +33,13 @@ poll_seconds=${RELEASE_POLL_SECONDS:-15}
 tag=
 dry_run=0
 resume=0
+prerelease=0
 assume_yes=0
 while [ $# -gt 0 ]; do
   case $1 in
     --dry-run) dry_run=1 ;;
     --resume) resume=1 ;;
+    --prerelease) prerelease=1 ;;
     --yes) assume_yes=1 ;;
     -h|--help) usage 0 ;;
     v[0-9]*) [ -z "$tag" ] || usage 2; tag=$1 ;;
@@ -150,6 +155,7 @@ if [ "$dry_run" -eq 1 ]; then
   echo "host asset: $asset"
   echo "assets:     $assets"
   echo "workflow:   $workflow"
+  if [ "$prerelease" -eq 1 ]; then echo "prerelease: yes"; else echo "prerelease: no"; fi
   if [ "$release_exists" -eq 1 ]; then
     echo "state:      resuming existing draft $release_url"
   else
@@ -173,7 +179,11 @@ if [ "$release_exists" -eq 0 ]; then
     git -C "$root" push --quiet origin "refs/tags/$tag" ||
       die "cannot push tag $tag at $commit"
   fi
-  "$GH" release create "$tag" --draft --title "rex runtime pack $tag"     --notes "Rex runtime pack $tag. See docs/rex-runtime-pack.md to import and install."
+  prerelease_flag=
+  [ "$prerelease" -eq 0 ] || prerelease_flag=--prerelease
+  # prerelease_flag is empty or one word, so it is left unquoted on purpose.
+  # shellcheck disable=SC2086
+  "$GH" release create "$tag" --draft $prerelease_flag --title "rex runtime pack $tag"     --notes "Rex runtime pack $tag. See docs/rex-runtime-pack.md to import and install."
   "$GH" workflow run "$workflow" -f "tag=$tag"
 fi
 
