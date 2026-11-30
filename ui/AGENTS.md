@@ -1,12 +1,36 @@
 # Rex Configuration
 
-Rex configuration is Lua. It lives in one file, `init.lua`, and is read by
-the **Rex server**, not the client. Rex runs without any configuration; add a
+Rex configuration is Lua and lives in a single file, `init.lua`, which the
+**Rex server** reads, not the client. Rex runs without any configuration; add a
 file when you want to change something.
 
 Upstream docs: <https://www.superlogical.com/rex/docs/customize> (every page is
 also available as markdown by appending `.md`, and all pages in one file at
 <https://www.superlogical.com/rex/docs/llms-full.txt>).
+
+## Layout of this extension
+
+The extension is two Lua files and both live under `ui/`:
+
+- `ui/rex/lua/gascity.lua` — the plugin module and the whole Control Center
+  body. It returns `{ setup = setup }`; Rex calls `setup`, which registers
+  `gascity_control_center`.
+- `ui/init.lua` — the shim Rex loads. It resolves its own directory from
+  `debug.getinfo(1, "S").source`, loads `<root>/rex/lua/gascity.lua` with
+  `loadfile`, and calls `plugin.setup({})`. The `setup` argument is unused by
+  this implementation; `AmberPluginContext` (below) describes the Amber host
+  contract, not something the shim passes. On failure it registers a one-item
+  "Gas City UI failed to load" action instead of raising into the user's
+  config. This is why a broken plugin cannot take the rest of the config down;
+  keep the body out of this file (ADR-0034).
+
+`ui/types/rex.lua` declares the Rex API and `ui/types/amber.lua` declares the
+`AmberPluginContext` record the Amber host passes to `setup`; a Rex config load
+calls `setup({})` and reads none of it. `.luarc.json`
+adds `ui/rex/lua/?.lua` to `runtime.path` (a list of module-search patterns)
+so LuaLS resolves the plugin module. `ui/install.sh` is
+the only host-side writer: it stages `<cache>/<version>/ui/` and writes the
+config stub and block.
 
 ## Release identity
 
@@ -19,7 +43,8 @@ mismatch, so the two files move together in release prep only (ADR-0006).
 ## Tests and TDD
 
 Work test-first for logic: write the failing test, watch it go red, then write
-the code that turns it green. Every logic change to `init.lua` lands with a
+the code that turns it green. Every logic change to `ui/rex/lua/gascity.lua`
+lands with a
 test that fails without it. This is the repo-wide rule in the top-level
 `AGENTS.md`, applied here.
 
@@ -31,7 +56,8 @@ builders (`sh_quote`, `gc_script`, `gc_pane_script`), and the entry builders
 (`rig_state`, `rig_item`, `control_center`). Drive the UI by hand instead.
 
 The harness is `pack/tests/check-ui-probe.sh`, and `pack/tests/verify.sh` (and
-so CI) runs it. It stubs the `rex` table, loads `ui/init.lua`, and calls the
+so CI) runs it. It stubs the `rex` table, loads `ui/rex/lua/gascity.lua` with
+its final `return { setup = setup }` stripped, and calls the
 pure functions above: the shell half it writes runs through real `sh`, the
 screen that produces is read back by `read_answer`, and the probe's screen read
 is checked for the documented `block.method` shape (the method and its input

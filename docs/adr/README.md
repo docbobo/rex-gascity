@@ -62,4 +62,5 @@ live in the `AGENTS.md` files.
 | [0030](0030-state-migrates-per-city-through-versioned-steps.md) | State migrates per city through versioned, ordered steps | Accepted |
 | [0031](0031-each-citys-migration-reads-its-own-rex-server.md) | Each city's migration reads its own Rex server | Accepted |
 | [0032](0032-the-dashboard-command-is-retired.md) | The dashboard command is retired | Accepted |
-| [0033](0033-the-ui-extension-is-one-file-with-one-action.md) | The UI extension is one file with one action | Accepted |
+| [0033](0033-the-ui-extension-is-one-file-with-one-action.md) | The UI extension is one file with one action | Superseded by ADR-0034 |
+| [0034](0034-the-ui-extension-is-a-plugin-module-behind-a-guarded-loader.md) | The UI extension is a plugin module behind a guarded loader | Accepted |
