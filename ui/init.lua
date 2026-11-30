@@ -5,8 +5,7 @@
 -- fails registers a one-item fallback instead of raising into the user's
 -- config, so a broken plugin leaves the rest of the config intact.
 
--- Resolve this file's directory from the chunk name Rex gives it, then put
--- the plugin directory on the module path.
+-- Resolve this file's directory from the chunk name Rex gives it.
 local source = debug.getinfo(1, "S").source or ""
 if source:sub(1, 1) == "@" then
 	source = source:sub(2)
@@ -18,9 +17,11 @@ end
 
 local loaded = false
 if root ~= nil then
-	package.path = root .. "/rex/lua/?.lua;" .. package.path
+	-- Load the exact sibling file. A `;` in root would split a package.path
+	-- entry, and `require` would then silently miss the plugin.
 	loaded = pcall(function()
-		local plugin = require("gascity")
+		local chunk = assert(loadfile(root .. "/rex/lua/gascity.lua"))
+		local plugin = chunk()
 		if type(plugin) ~= "table" or type(plugin.setup) ~= "function" then
 			error("gascity: the module is not a plugin")
 		end

@@ -89,9 +89,20 @@ local function one_registration(what)
 	end
 end
 
+-- The action name is not proof: the shim's fallback registers the same name.
+-- Where the run function is defined separates the plugin from the fallback.
+local function run_source(what, want)
+	local info = debug.getinfo(registered[1].run, "S")
+	local src = (info and info.source) or ""
+	if not src:find(want, 1, true) then
+		fail(what .. " run is defined in " .. src .. ", want " .. want)
+	end
+end
+
 if mode == "dofile" then
 	dofile(init)
 	one_registration("dofile(ui/init.lua)")
+	run_source("dofile(ui/init.lua)", "rex/lua/gascity.lua")
 	os.exit(0)
 end
 
@@ -103,6 +114,7 @@ if mode == "driver" then
 	end
 	plugin.setup({}, { session_id = "sess-1" })
 	one_registration("the Amber-like driver")
+	run_source("the Amber-like driver", "rex/lua/gascity.lua")
 	os.exit(0)
 end
 
@@ -115,6 +127,7 @@ if mode == "fallback" then
 	if type(registered[1].run) ~= "function" then
 		fail("the fallback action has no run function")
 	end
+	run_source("the shim's fallback", "init.lua")
 	os.exit(0)
 end
 
@@ -147,4 +160,4 @@ LUA
 "$lua" "$work/driver.lua" error "$work/broken/init.lua" "$work/broken" ||
 	fail "the driver did not see the module error inside its own pcall"
 
-echo "check-ui-loader: both entries register once and a raising module is isolated"
+echo "check-ui-loader: the plugin and its fallback register from their own files, once"

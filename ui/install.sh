@@ -339,7 +339,7 @@ read_live() {
   live_root=
   loads=
   [ -n "$probe_json" ] || return 0
-  _first_src=$(
+  _first=$(
     printf '%s\n' "$probe_json" | awk '
       /"name"[[:space:]]*:/ {
         n = $0
@@ -368,15 +368,24 @@ read_live() {
           out = out c
           i += 1
         }
-        if (cur ~ /^gascity_/) { print out; exit }
+        if (cur ~ /^gascity_/) { print cur "\t" out; exit }
       }
     '
   )
+  [ -n "$_first" ] || return 0
+  _first_name=$(printf '%s\n' "$_first" | cut -f1)
+  _first_src=$(printf '%s\n' "$_first" | cut -f2-)
   [ -n "$_first_src" ] || return 0
-  live_path=${_first_src%:*}
-  classify_live_source "$live_path"
+  live_path=$_first_src
+  # The classifier handles the optional `:<line>` suffix, so pass the source
+  # as reported: stripping at the last colon mangles a path that has one.
+  classify_live_source "$_first_src"
   [ -n "$live_kind" ] || return 0
-  loads=1
+  # Anything but the Control Center is not this extension's registration, so
+  # it is not proof that the extension loaded.
+  if [ "$_first_name" = gascity_control_center ]; then
+    loads=1
+  fi
 }
 
 probe_config
@@ -389,10 +398,11 @@ if [ -z "$probe_ok" ]; then
 fi
 
 read_live
-# A gascity_ action from a source that is not this extension is not something
-# this installer understands, so it writes nothing.
-if [ -n "$live_path" ] && [ -z "$live_kind" ]; then
-  die "the config loads a gascity_ action from an unexpected source: $live_path"
+# A gascity_ action that is not the Control Center, or comes from a source
+# this installer does not understand, is not something it can trust, so it
+# writes nothing.
+if [ -n "$live_path" ] && { [ -z "$live_kind" ] || [ -z "$loads" ]; }; then
+  die "the config loads a gascity_ action from an unexpected source (not gascity_control_center): $live_path"
 fi
 
 # The shim means the loader registered init.lua because the plugin raised: the
@@ -470,14 +480,23 @@ stage_tree() {
     if ! (
       probe_config
       read_live
-      [ -n "$probe_ok" ] && [ -n "$live_kind" ] && [ "$live_kind" != shim ] && [ "$live_root" = "$installed_root" ]
+      [ -n "$probe_ok" ] && [ -n "$loads" ] && [ "$live_kind" = plugin ] && [ "$live_root" = "$installed_root" ]
     ); then
       rm -rf "$_parent/ui"
       mv "$_old" "$_parent/ui" || true
       die "the new extension tree does not load; the previous tree was restored"
     fi
   fi
-  rm -rf "$_old"
+  # Keep the previous tree until the caller confirms the config points at the
+  # new one; the trap removes it if this run fails before that.
+  if [ -d "$_old" ]; then
+    staged_old=$_old
+  fi
+}
+
+# commit_tree: the staged tree's old copy is no longer needed.
+commit_tree() {
+  [ -z "$staged_old" ] || { rm -rf "$staged_old"; staged_old=; }
 }
 
 sha256_of() {
@@ -490,15 +509,19 @@ sha256_of() {
 
 tmpdir=${TMPDIR:-/tmp}; tmpdir=${tmpdir%/}
 work=$(mktemp -d "$tmpdir/gascity-ui.XXXXXX") || die "cannot create a temporary directory"
-trap 'rm -rf "$work"' EXIT
+trap 'rm -rf "$work"; [ -z "${staged_old:-}" ] || rm -rf "$staged_old"' EXIT
 
+staged_old=
 tree_installed=
 if [ -n "$from_source" ]; then
   stage_tree "$script_dir"
   note "installed the extension from $script_dir"
 else
+  # A tree is only reusable after a probe proved the config loads it as the
+  # plugin at this root; a matching `version` file is not proof by itself.
   [ -z "$repair" ] && [ -f "$installed_root/version" ] && [ "$(tr -d '[:space:]' < "$installed_root/version")" = "$version" ] &&
-    [ -f "$installed_root/init.lua" ] && { note "the extension is already installed at $installed_root"; tree_installed=1; }
+    [ -f "$installed_root/init.lua" ] && [ -n "$loads" ] && [ "$live_kind" = plugin ] && [ "$live_root" = "$installed_root" ] &&
+    { note "the extension is already installed at $installed_root"; tree_installed=1; }
 
   if [ -z "$tree_installed" ]; then
     command -v tar >/dev/null 2>&1 || die "tar is not on PATH; install it, or use --from-source"
@@ -774,11 +797,19 @@ fi
 # require the plugin, so a fresh install cannot report success over the shim.
 probe_config
 read_live
-if [ -z "$probe_ok" ] || [ "$live_kind" != plugin ] || [ "$live_root" != "$installed_root" ]; then
+if [ -z "$probe_ok" ] || [ -z "$loads" ] || [ "$live_kind" != plugin ] || [ "$live_root" != "$installed_root" ]; then
+  # Do not leave the staged candidate behind: a retry would reuse it and fail
+  # the same way. Restore the tree it replaced when there was one.
+  rm -rf "$installed_root"
+  if [ -n "$staged_old" ] && [ -d "$staged_old" ]; then
+    mv "$staged_old" "$installed_root" || true
+  fi
+  staged_old=
   restore_backup "does not load the plugin after the append"
-  die "the reference block was added, but the extension loaded from ${live_path:-nothing} instead of $installed_root; the backup was restored"
+  die "the reference block was added, but the extension loaded from ${live_path:-nothing} instead of $installed_root"
 fi
 
+commit_tree
 note "added the rex-gascity-ui block to $config_file (backup: $backup)"
 # The server's action list is not the install verdict: it is stale until
 # `rex config reload`. It decides one thing only, whether to try that reload

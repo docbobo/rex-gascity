@@ -14,8 +14,8 @@ to about a thousand lines in that file.
 Commit `411cec1` moved the body to `ui/rex/lua/gascity.lua`, a plugin module
 that ends in `return { setup = setup }`, and left `ui/init.lua` as the shim Rex
 loads. The shim resolves its own directory from `debug.getinfo(1, "S").source`,
-prepends `<root>/rex/lua/?.lua` to `package.path`, and `pcall`s
-`require("gascity")` plus `setup({})` (`ui/init.lua:16-30`). On failure it
+loads `<root>/rex/lua/gascity.lua` with `loadfile`, and `pcall`s `setup({})`
+(`ui/init.lua:16-31`). On failure it
 registers a one-item "Gas City UI failed to load" action instead of raising
 (`ui/init.lua:36-59`). Commit `b17c1de` taught `ui/install.sh` and the doctor
 check the new source layout.
@@ -40,8 +40,8 @@ correct, and the plugin can be rewritten without touching the file whose load
 error would break the user's config.
 
 The editor follows the split: `.luarc.json` lists `ui/rex/lua/?.lua` in
-`runtime.path` (a list of module-search patterns) so LuaLS resolves
-`require("gascity")`, `ui/types/amber.lua` declares
+`runtime.path` (a list of module-search patterns) so LuaLS resolves the plugin
+module named `gascity`, `ui/types/amber.lua` declares
 `AmberPluginContext`, and `pack/tests/check-ui-layers.sh` fails the release gate
 when the layers, the writer, or the editor wiring drift.
 
@@ -82,8 +82,8 @@ this ADR keeps it as the one that retires the old reader.
 - **A second installer path for the doctor's `--fix`.** Rejected, as in
   ADR-0019: two writers drift. The doctor shells out to `ui/install.sh`.
 - **Rename the layers into a bundle under `ui/lua/`.** Rejected: `ui/rex/lua/`
-  matches the directory the shim puts on `package.path`, and a second path
-  would need its own loader rule for no gain.
+  matches the module directory the editor's `runtime.path` names, and a second
+  path would need its own loader rule for no gain.
 
 ## References
 

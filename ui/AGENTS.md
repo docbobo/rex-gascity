@@ -16,11 +16,11 @@ The extension is two Lua files and both live under `ui/`:
   body. It returns `{ setup = setup }`; Rex calls `setup`, which registers
   `gascity_control_center`.
 - `ui/init.lua` — the shim Rex loads. It resolves its own directory from
-  `debug.getinfo(1, "S").source`, prepends `<root>/rex/lua/?.lua` to
-  `package.path`, and `pcall`s `require("gascity")` plus `setup({})`. On
-  failure it registers a one-item "Gas City UI failed to load" action instead
-  of raising into the user's config. This is why a broken plugin cannot take
-  the rest of the config down; keep the body out of this file (ADR-0034).
+  `debug.getinfo(1, "S").source`, loads `<root>/rex/lua/gascity.lua` with
+  `loadfile`, and calls `setup({})`. On failure it registers a one-item "Gas
+  City UI failed to load" action instead of raising into the user's config.
+  This is why a broken plugin cannot take the rest of the config down; keep
+  the body out of this file (ADR-0034).
 
 `ui/types/rex.lua` declares the Rex API and `ui/types/amber.lua` declares the
 `AmberPluginContext` record the plugin's `setup` receives. `.luarc.json`

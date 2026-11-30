@@ -2,7 +2,7 @@
 # Guard for the UI tree's layers. The extension is a plugin module behind a
 # guarded loader, shipped by one installer, and typed for the editor:
 #
-#   ui/init.lua              the shim Rex loads (root, package.path, pcall)
+#   ui/init.lua              the shim Rex loads (root, loadfile, pcall)
 #   ui/rex/lua/gascity.lua   the plugin module with the whole body
 #   ui/install.sh            the only file that writes the host-side tree
 #   ui/types/amber.lua       the plugin context record LuaLS resolves
@@ -46,10 +46,10 @@ check_rules() {
   [ -z "$_pack" ] ||
     fail "$_root: $_pack is a pack file under ui/; pack files live in pack/"
 
-  # Rule 3: ui/install.sh is the only host-side writer. Another script that
-  # stages the cache tree or appends the config block would be a second
-  # writer, which ADR-0019 forbids. The doctor delegates its --fix to the
-  # installer and copies none of it.
+  # Rule 3: ui/install.sh is the only host-side writer. This is a text
+  # tripwire, not a proof of a write: it flags the staging entry point or the
+  # config-block marker outside the installer, where a second writer would
+  # have to copy them. The doctor delegates its --fix to the installer.
   _writers=$(
     {
       find "$_ui" -type f ! -path "$_ui/install.sh" \
@@ -61,12 +61,14 @@ check_rules() {
     }
   )
   [ -z "$_writers" ] ||
-    fail "$_root: $_writers writes the cache tree or the config block; ui/install.sh is the only host-side writer"
+    fail "$_root: $_writers contains the staging entry point or the config-block marker outside ui/install.sh"
 
   # Rule 4: the editor resolves the plugin through .luarc.json, and the
   # plugin context record is declared for LuaLS.
   [ -f "$_root/.luarc.json" ] || fail "$_root: .luarc.json is missing"
-  grep -q -E '"runtime\.path"[[:space:]]*:[[:space:]]*\[[^]]*"ui/rex/lua/\?\.lua"' "$_root/.luarc.json" ||
+  # Join the file first: a formatter may put each array element on its own line.
+  tr -d '\n' < "$_root/.luarc.json" |
+    grep -q -E '"runtime\.path"[[:space:]]*:[[:space:]]*\[[^]]*"ui/rex/lua/\?\.lua"' ||
     fail "$_root: .luarc.json has no \"runtime.path\" entry for ui/rex/lua/?.lua; LuaLS cannot resolve the plugin"
   [ -f "$_ui/types/amber.lua" ] ||
     fail "$_ui/types/amber.lua is missing; AmberPluginContext is undeclared"
@@ -78,7 +80,9 @@ check_rules() {
   [ -f "$_doc" ] || fail "$_ui/AGENTS.md is missing"
   grep -q -F 'ui/rex/lua/gascity.lua' "$_doc" ||
     fail "$_ui/AGENTS.md does not name ui/rex/lua/gascity.lua as the body"
-  grep -q -i -E 'shim|loader' "$_doc" ||
+  # The entry, not just the word: another line may say "loader" for something
+  # else. The guide must name ui/init.lua as the shim on one line.
+  grep -E 'ui/init\.lua' "$_doc" | grep -q -i -E 'shim|loader' ||
     fail "$_ui/AGENTS.md does not name ui/init.lua as the shim"
   if grep -q -E 'extension is one file|one file, `ui/init\.lua`|one-file extension' "$_doc"; then
     fail "$_ui/AGENTS.md still claims the extension is one file; ADR-0034 splits the body out"
@@ -151,6 +155,12 @@ seed "$case_dir"
 printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": "./ui",' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
 expect_red "a scalar runtime.path that is not a search template" "$case_dir" "rule 4"
 
+case_dir=$work/luarc-multiline
+seed "$case_dir"
+printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": [' '    "?.lua",' '    "ui/rex/lua/?.lua"' '  ],' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
+( check_rules "$case_dir" ) >/dev/null 2>&1 ||
+  fail "a multiline runtime.path array was not accepted"
+
 case_dir=$work/amber
 seed "$case_dir"
 printf '%s\n' 'return {}' >"$case_dir/ui/types/amber.lua"
@@ -160,5 +170,11 @@ case_dir=$work/onefile
 seed "$case_dir"
 printf '\n%s\n' 'The UI extension is one file, `ui/init.lua`.' >>"$case_dir/ui/AGENTS.md"
 expect_red "ui/AGENTS.md claiming the extension is one file" "$case_dir" "rule 5"
+
+case_dir=$work/shim-gone
+seed "$case_dir"
+grep -v 'ui/init\.lua' "$repo/ui/AGENTS.md" >"$case_dir/ui/AGENTS.md"
+printf '\n%s\n' 'The loader lives here.' >>"$case_dir/ui/AGENTS.md"
+expect_red "ui/AGENTS.md without the ui/init.lua entry" "$case_dir" "rule 5"
 
 echo "check-ui-layers: the extension is a plugin module behind one guarded loader"

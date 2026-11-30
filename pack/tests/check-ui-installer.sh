@@ -142,7 +142,7 @@ if [ -n "$json" ]; then
     printf '{"name":"other","kind":"lua","source":"init.lua:1"}\n'
   else
     printf '{"name":"other","kind":"lua","source":"init.lua:1"},\n'
-    printf '{"name":"gascity_mail_mayor","kind":"lua","source":"%s"}\n' "$src"
+    printf '{"name":"%s","kind":"lua","source":"%s"}\n' "${FAKE_REX_NAME:-gascity_control_center}" "$src"
   fi
   printf ']}\n'
   exit 0
@@ -219,6 +219,7 @@ run_install() { # run_install [args...]
     ${REX_GASCITY_UI:+REX_GASCITY_UI="$REX_GASCITY_UI"} \
     ${FAKE_REX_FAIL_APPEND:+FAKE_REX_FAIL_APPEND="$FAKE_REX_FAIL_APPEND"} \
     ${FAKE_REX_SOURCE:+FAKE_REX_SOURCE="$FAKE_REX_SOURCE"} \
+    ${FAKE_REX_NAME:+FAKE_REX_NAME="$FAKE_REX_NAME"} \
     sh "$installer" "$@"
 }
 
@@ -643,19 +644,27 @@ expected_mode=$(printf '%o' $(( 0666 & ~0$(umask) )))
 mode=$(stat -c '%a' "$stub" 2>/dev/null || stat -f '%Lp' "$stub" 2>/dev/null)
 [ "$mode" = "$expected_mode" ] || fail "$name: the stub mode is $mode, expected $expected_mode"
 
-# --- case 24: a cache tree from the multi-file extension is still detected --
+# --- case 24: a legacy cache tree is detected, and a legacy candidate is
+# rejected on refresh ---------------------------------------------------------
+# The pre-flight reports "refreshing it from source" for the shape the
+# multi-file extension wrote. The candidate is then probed like any other, and
+# a candidate that still has the legacy shape must not replace a working tree.
 
 new_case legacy-layout
 printf '%s\n' '-- existing config' > "$cfg"
 expect_ok
-# Same installed root, but the actions are reported from lua/gascity/*.lua,
-# the shape the multi-file extension wrote before this build.
-env -i HOME="$home" PATH="$work/tools:$tool_path" TMPDIR="$tmpdir" \
+if env -i HOME="$home" PATH="$work/tools:$tool_path" TMPDIR="$tmpdir" \
   FAKE_RELEASES="$work/releases" FAKE_REX_LEGACY_LAYOUT=1 \
-  sh "$installer" --from-source > "$work/out.txt" 2>&1 ||
-  { cat "$work/out.txt" >&2; fail "$name: the installer failed on a legacy tree"; }
+  sh "$installer" --from-source > "$work/out.txt" 2>&1; then
+  cat "$work/out.txt" >&2
+  fail "$name: a legacy candidate was accepted on refresh"
+fi
 grep -q 'refreshing it from source' "$work/out.txt" ||
   fail "$name: the legacy cache layout was not detected as a loaded copy"
+grep -q 'previous tree was restored' "$work/out.txt" ||
+  fail "$name: the legacy candidate was not rolled back"
+[ -f "$installed/rex/lua/gascity.lua" ] ||
+  fail "$name: the legacy candidate replaced the working tree"
 
 # --- case 25: a refresh whose plugin fails to load restores the tree --------
 # The shim swallows a plugin error, so a config that still loads is not proof
@@ -721,5 +730,16 @@ case_releases=$work/case-$case_no-releases
 expect_fail
 [ "$(count_block "$cfg")" = 0 ] || fail "$name: the block survived the rollback"
 grep -q 'loaded from' "$work/out.txt" || fail "$name: the probe failure was not reported"
+
+# --- case 28: a plugin that registers only another gascity_ action ----------
+# The name is not proof: a foreign gascity_ action from the installed root
+# must not count as the Control Center, and the staged tree must not remain.
+
+new_case wrong-action
+printf '%s\n' '-- existing config' > "$cfg"
+FAKE_REX_NAME=gascity_mail_mayor expect_fail
+[ "$(count_block "$cfg")" = 0 ] || fail "$name: the block survived the rollback"
+[ ! -e "$installed/init.lua" ] || fail "$name: the rejected tree was left behind"
+grep -q 'instead of' "$work/out.txt" || fail "$name: the wrong action was not reported"
 
 echo "check-ui-installer: ok ($case_no cases)"
