@@ -50,7 +50,9 @@ trap 'rm -rf "$work"' EXIT HUP INT TERM
 # The healthy tree: the entry file and the plugin module, laid out as shipped.
 mkdir -p "$work/ui/rex/lua"
 cp "$entry" "$work/ui/init.lua"
-cp "$plugin" "$work/ui/rex/lua/gascity.lua"
+# The whole module tree: the plugin requires gascity/wire.lua and
+# gascity/kernel/*.lua, so a scratch tree with only the plugin cannot load.
+cp -R "$repo/ui/rex/lua/." "$work/ui/rex/lua/"
 
 # The broken tree: the same entry, and a module that raises on load.
 mkdir -p "$work/broken/rex/lua"

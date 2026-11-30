@@ -64,3 +64,4 @@ live in the `AGENTS.md` files.
 | [0032](0032-the-dashboard-command-is-retired.md) | The dashboard command is retired | Accepted |
 | [0033](0033-the-ui-extension-is-one-file-with-one-action.md) | The UI extension is one file with one action | Superseded by ADR-0034 |
 | [0034](0034-the-ui-extension-is-a-plugin-module-behind-a-guarded-loader.md) | The UI extension is a plugin module behind a guarded loader | Accepted |
+| [0035](0035-the-ui-modules-import-downward-only.md) | The UI modules import downward only | Accepted |

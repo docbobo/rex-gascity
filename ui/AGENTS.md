@@ -10,11 +10,20 @@ also available as markdown by appending `.md`, and all pages in one file at
 
 ## Layout of this extension
 
-The extension is two Lua files and both live under `ui/`:
+The extension is a module tree under `ui/` behind one loader:
 
-- `ui/rex/lua/gascity.lua` — the plugin module and the whole Control Center
-  body. It returns `{ setup = setup }`; Rex calls `setup`, which registers
-  `gascity_control_center`.
+- `ui/rex/lua/gascity.lua` — the plugin module and the presentation. It
+  returns `{ setup = setup }`; Rex calls `setup`, which registers
+  `gascity_control_center`. It keeps binding/rig parsing, the Control Center
+  model, the pickers and `run_command`, and requires the three modules below.
+- `ui/rex/lua/gascity/wire.lua` — the pure wire helpers: `GC_PLACES`,
+  `sh_quote`, `marked_script`, `gc_script`, `gc_pane_script`, `b64_decode`,
+  `read_answer` and their constants. It requires nothing and names no `rex.`.
+- `ui/rex/lua/gascity/kernel/exec.lua` — the executor port: `session_server`,
+  `probe`, `run_marked` and the probe constants. It requires only
+  `gascity.wire`.
+- `ui/rex/lua/gascity/kernel/gc.lua` — `on_session` and `gc`. It requires
+  `gascity.wire` and `gascity.kernel.exec`, never the plugin.
 - `ui/init.lua` — the shim Rex loads. It resolves its own directory from
   `debug.getinfo(1, "S").source`, loads `<root>/rex/lua/gascity.lua` with
   `loadfile`, and calls `plugin.setup({})`. The `setup` argument is unused by
@@ -23,6 +32,13 @@ The extension is two Lua files and both live under `ui/`:
   "Gas City UI failed to load" action instead of raising into the user's
   config. This is why a broken plugin cannot take the rest of the config down;
   keep the body out of this file (ADR-0034).
+
+Imports go downward only: `gascity.lua` → `kernel.gc` → `kernel.exec` →
+`wire` (ADR-0035). `pack/tests/check-ui-layers.sh` rule 6 enforces that as a
+static text scan. The plugin resolves its own directory and prepends
+`<dir>/?.lua` to `package.path` before requiring, so the shim's `loadfile` and
+a driver's `require` both find the same tree; `ui/init.lua` never learns the
+module layout.
 
 `ui/types/rex.lua` declares the Rex API and `ui/types/amber.lua` declares the
 `AmberPluginContext` record the Amber host passes to `setup`; a Rex config load
@@ -56,17 +72,27 @@ builders (`sh_quote`, `gc_script`, `gc_pane_script`), and the entry builders
 (`rig_state`, `rig_item`, `control_center`). Drive the UI by hand instead.
 
 The harness is `pack/tests/check-ui-probe.sh`, and `pack/tests/verify.sh` (and
-so CI) runs it. It stubs the `rex` table, loads `ui/rex/lua/gascity.lua` with
-its final `return { setup = setup }` stripped, and calls the
-pure functions above: the shell half it writes runs through real `sh`, the
-screen that produces is read back by `read_answer`, and the probe's screen read
-is checked for the documented `block.method` shape (the method and its input
+so CI) runs it. It stubs the `rex` table, requires `gascity.wire` for the wire
+helpers, and loads `ui/rex/lua/gascity.lua` with its final
+`return { setup = setup }` stripped for the presentation functions it drives:
+the shell half it writes runs through real `sh`, the screen that produces is
+read back by `read_answer`, and the probe's screen read — taken from
+`gascity.kernel.exec` — is checked
+for the documented `block.method` shape (the method and its input
 under `args`). It also checks that the probe encodes stdout alone, so a
 stderr diagnostic (a `grep` on an unreadable binding) cannot be decoded as
 part of the answer, and that `run_command` passes `--city <city_root>` before
 the discovered words. It exits 0 with a notice
 when no Lua interpreter is on PATH, since Lua is not a pack dependency; the
 `pack-verify` CI job installs one so the check runs there.
+
+The executor contract has its own harness, `pack/tests/check-ui-exec.sh`,
+which drives `gascity.kernel.gc` on the in-memory twin in
+`pack/tests/ui-fake-exec.lua`. The twin is injected at the port's own module
+name, `package.loaded["gascity.kernel.exec"]`, so the test needs no Rex server:
+it asserts that a nonzero exit is `nil` plus an error (never the block's
+output), that status 0 returns the output whole, and that the `gc` error names
+the positional words without the `city` argument.
 
 A change that the harness does not cover — a picker item, an action's wiring —
 still wants a by-hand check:

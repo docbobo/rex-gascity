@@ -17,10 +17,13 @@
 set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
-# The plugin module holds the body and its pure functions; the entry file is a
-# loader. The driver strips the module's final `return { setup = setup }` so the
-# same functions stay the tested seam.
+# The plugin module holds the presentation body; the entry file is a loader.
+# The wire helpers are their own module (`gascity.wire`), reached through the
+# `ui/rex/lua/?.lua` search template, so a presentation-only change cannot
+# break their tests. The driver strips the plugin's final
+# `return { setup = setup }` so the presentation functions stay the tested seam.
 init=$repo/ui/rex/lua/gascity.lua
+wire=$repo/ui/rex/lua/gascity/wire.lua
 
 fail() {
 	echo "check-ui-probe: $*" >&2
@@ -28,6 +31,7 @@ fail() {
 }
 
 [ -f "$init" ] || fail "ui/rex/lua/gascity.lua does not exist"
+[ -f "$wire" ] || fail "ui/rex/lua/gascity/wire.lua does not exist; the wire helpers are their own module"
 
 lua=
 for candidate in lua lua5.1 lua5.4 luajit; do
@@ -52,10 +56,16 @@ local body = { "printf '{\"a\":1}\\n{\"b\":2}\\n'" }
 local init = assert(arg[1])
 local mode = assert(arg[2])
 
+-- The wire helpers are a module of their own. `ui/rex/lua/?.lua` is the
+-- search template .luarc.json names, so it is the one this driver uses.
+local lua_dir = assert(init:match("^(.*)/gascity%.lua$"))
+package.path = lua_dir .. "/?.lua;" .. package.path
+local wire = require("gascity.wire")
+
 local src = assert(io.open(init, "r")):read("*a")
 -- The plugin module ends in `return { setup = setup }`, which would make the
 -- appended return below unreachable. Strip it so the same chunk still
--- exposes the pure functions this check drives.
+-- exposes the presentation functions this check drives.
 src = src:gsub("\nreturn%s*{%s*setup%s*=%s*setup%s*}%s*$", "")
 
 -- The load-time surface only: `rex.action` is called once, and every other
@@ -73,11 +83,15 @@ rex = {
 -- Appending to the same chunk puts its locals in scope.
 local chunk = assert(
 	(loadstring or load)(
-		src .. "\nreturn read_answer, marked_script, probe, run_command, control_center",
+		src .. "\nreturn run_command, control_center",
 		"ui-init"
 	)
 )
-local read_answer, marked_script, probe, run_command, control_center = chunk()
+local run_command, control_center = chunk()
+-- The probe block moved to the executor module; it is still the seam the
+-- block-method assertions below drive.
+local probe = require("gascity.kernel.exec").probe
+local read_answer, marked_script = wire.read_answer, wire.marked_script
 
 local function fail(message)
 	io.stderr:write("check-ui-probe: " .. message .. "\n")
@@ -342,16 +356,9 @@ cat >"$work/fail.sh" <<'SH'
 SH
 "$lua" - "$init" "$work/fail.sh" <<'LUA' || fail "the failing body could not be written"
 local init, path = arg[1], arg[2]
-local src = assert(io.open(init, "r")):read("*a")
-src = src:gsub("\nreturn%s*{%s*setup%s*=%s*setup%s*}%s*$", "")
-rex = {
-	action = function() end,
-	log = function() end,
-	exec = function() end,
-	json = { encode = function() end, decode = function() end },
-}
-local chunk = assert((loadstring or load)(src .. "\nreturn marked_script", "ui-init"))
-local marked_script = chunk()
+local lua_dir = assert(init:match("^(.*)/gascity%.lua$"))
+package.path = lua_dir .. "/?.lua;" .. package.path
+local marked_script = require("gascity.wire").marked_script
 local out = assert(io.open(path, "w"))
 out:write(marked_script({ "echo 'not here' >&2", "exit 127" }))
 out:close()
@@ -368,16 +375,9 @@ fi
 # block's stream lets read_answer decode the diagnostic as part of the answer.
 "$lua" - "$init" "$work/diag.sh" <<'LUA' || fail "the diagnostic body could not be written"
 local init, path = arg[1], arg[2]
-local src = assert(io.open(init, "r")):read("*a")
-src = src:gsub("\nreturn%s*{%s*setup%s*=%s*setup%s*}%s*$", "")
-rex = {
-	action = function() end,
-	log = function() end,
-	exec = function() end,
-	json = { encode = function() end, decode = function() end },
-}
-local chunk = assert((loadstring or load)(src .. "\nreturn marked_script", "ui-init"))
-local marked_script = chunk()
+local lua_dir = assert(init:match("^(.*)/gascity%.lua$"))
+package.path = lua_dir .. "/?.lua;" .. package.path
+local marked_script = require("gascity.wire").marked_script
 local out = assert(io.open(path, "w"))
 out:write(marked_script({
 	"echo 'grep: cannot read: Permission denied' >&2",
