@@ -606,7 +606,14 @@ for want in ui/init.lua ui/install.sh ui/rex/lua/gascity.lua \
 	ui/rex/lua/gascity/wire.lua ui/rex/lua/gascity/kernel/exec.lua \
 	ui/rex/lua/gascity/kernel/gc.lua ui/rex/lua/gascity/kernel/surface.lua \
 	ui/rex/lua/gascity/read/city.lua ui/rex/lua/gascity/read/rigs.lua \
-	ui/rex/lua/gascity/read/commands.lua; do
+	ui/rex/lua/gascity/read/commands.lua \
+	ui/rex/lua/gascity/model/rig.lua ui/rex/lua/gascity/model/menu.lua \
+	ui/rex/lua/gascity/ops/open_terminal.lua \
+	ui/rex/lua/gascity/ops/resume_rig.lua \
+	ui/rex/lua/gascity/ops/suspend_rig.lua \
+	ui/rex/lua/gascity/ops/run_command.lua \
+	ui/rex/lua/gascity/ops/registry.lua \
+	ui/rex/lua/gascity/control_center.lua; do
   printf '%s\n' "$listing" | grep -qx "$want" ||
     fail "gascity-ui.tar.gz does not contain $want"
 done
