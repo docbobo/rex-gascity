@@ -8,6 +8,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/docbobo/rex-gascity/internal/screen"
+
 	"github.com/docbobo/rex-gascity/internal/rex"
 )
 
@@ -518,7 +520,7 @@ func (g startupDialogGate) capped(parent context.Context) (context.Context, cont
 // because the gate cannot tell a real dialog from the seed's echo and must not
 // bypass a real one (REQ-005).
 func (g startupDialogGate) check(ctx context.Context, point string, typed bool) *startupGateStop {
-	screen, err := g.p.paneScreen(ctx, g.b.SessionID, g.b.BlockID)
+	text, err := g.p.paneScreen(ctx, g.b.SessionID, g.b.BlockID)
 	at := time.Now()
 	if err != nil {
 		if !g.w.seen {
@@ -526,15 +528,22 @@ func (g startupDialogGate) check(ctx context.Context, point string, typed bool) 
 		}
 		return &startupGateStop{Point: point, Name: g.w.name, At: at}
 	}
-	tail := startupScreenTail(screen)
-	if name, ok := matchedStartupDialog(tail, g.w.prefix); ok {
-		suspect := typed && seedEchoes(g.w.seed, g.w.prefix, name)
+	verdict := screen.Read(screen.Reading{
+		Screen:    text,
+		Prefix:    g.w.prefix,
+		Phase:     screen.PhaseStartup,
+		PastFloor: true,
+		AtBound:   true,
+		Seed:      g.w.seed,
+	})
+	if verdict.Kind == screen.Dialog {
+		suspect := typed && verdict.Echo
 		tag := ""
 		if suspect {
 			tag = startupDialogSuspectSeed
 		}
-		g.w.sight(at, name, tail, point, tag)
-		return &startupGateStop{Point: point, Dialog: true, Name: name, Suspect: suspect, At: at}
+		g.w.sight(at, verdict.Dialog, verdict.Screen, point, tag)
+		return &startupGateStop{Point: point, Dialog: true, Name: verdict.Dialog, Suspect: suspect, At: at}
 	}
 	// A clear reply that returned at or after the hard stop is stale: the read
 	// was cut off there, and the CLI can decode a reply after its command
@@ -545,13 +554,6 @@ func (g startupDialogGate) check(ctx context.Context, point string, typed bool) 
 		return &startupGateStop{Point: point, Name: g.w.name, At: at}
 	}
 	return nil
-}
-
-// seedEchoes reports whether the seed's own text matches the named dialog, so
-// a gate match after a write may be the seed's echo (REQ-005).
-func seedEchoes(seed, prefix, name string) bool {
-	got, ok := matchedStartupDialog(seed, prefix)
-	return ok && got == name
 }
 
 // recordStartupGateStop marks a startup delivery that a dialog gate stopped
@@ -676,18 +678,19 @@ func (p *Provider) readinessNote(ctx context.Context, sid rex.SessionID, block r
 		snap = programStatusSnapshot{}
 	}
 	o := p.observePane(ctx, Binding{SessionID: sid, BlockID: block}, snap)
-	switch startupVerdict(o, cfg.ReadyPromptPrefix, elapsed >= r.delay, elapsed >= r.bound(sawRecord)) {
-	case verdictDialog:
+	verdict := startupVerdict(o, cfg.ReadyPromptPrefix, elapsed >= r.delay, elapsed >= r.bound(sawRecord))
+	switch verdict.Kind {
+	case screen.Dialog:
 		// The window starts when the read returned, not when the verdict is
-		// classified (REQ-002). startupDialog has read the memo, so its time is
+		// classified (REQ-002). The verdict has read the memo, so its time is
 		// set.
-		if name, screen, ok, err := startupDialog(o, cfg.ReadyPromptPrefix); err == nil && ok {
-			w.sight(o.screen.at, name, screen, "", "")
+		if verdict.Screen != "" {
+			w.sight(o.screen.at, verdict.Dialog, verdict.Screen, "", "")
 		}
 		return readinessDialog, true
-	case verdictPromptReady:
+	case screen.Ready:
 		return readinessPrompt, true
-	case verdictIdle:
+	case screen.Idle:
 		return readinessIdle, true
 	default:
 		return p.readinessBound(r, sawRecord, elapsed)
@@ -777,7 +780,15 @@ func (p *Provider) waitForDialogClear(ctx context.Context, b Binding, cfg Config
 		if outcome, done, ended := p.dialogClearPoll(ctx, b, cfg, w, time.Since(readyStart) >= floor); done {
 			return outcome, ended
 		}
-		timer := time.NewTimer(min(w.poll, max(time.Until(w.deadline), 0)))
+		// Never schedule a zero wait. The deadline poll ends the wait on its
+		// own read time (REQ-002, REQ-003), so a past deadline here means the
+		// poll already ended it; a zero wait would otherwise spin on Rex calls
+		// (gcrex-88ccmxl). A missing read time must not become a spin.
+		wait := min(w.poll, max(time.Until(w.deadline), 0))
+		if wait <= 0 {
+			wait = w.poll
+		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -803,20 +814,32 @@ func (p *Provider) dialogClearPoll(ctx context.Context, b Binding, cfg Config, w
 		snap = programStatusSnapshot{}
 	}
 	o := p.observePane(pctx, b, snap)
-	verdict := startupVerdict(o, cfg.ReadyPromptPrefix, pastFloor, false)
-	name, screen, dialog, readErr := startupDialog(o, cfg.ReadyPromptPrefix)
+	// Read the screen unconditionally before taking its time. Status mode's
+	// verdict asks the module only when it can decide, so a poll that did not
+	// read would leave o.screen.at at the zero time, and the wait would never
+	// reach its deadline poll (REQ-003). The read is memoized, so the verdict
+	// reuses this one.
+	_, _ = o.screen.get()
+	// Ask with the bound flag set, as the pre-write gate does: this wait's whole
+	// question is whether the dialog is still up, in both modes and whatever the
+	// program status. Without it, status mode with no idle record would never
+	// look at the screen and a dialog that never cleared would read as
+	// clear-but-unready instead of as a dialog (#205, REQ-004 (a)).
+	verdict := startupVerdict(o, cfg.ReadyPromptPrefix, pastFloor, true)
 	// The deadline is decided by when the screen read returned (REQ-002), so a
 	// delay after the read cannot end the wait early or extend it.
 	at := o.screen.at
 	if ctx.Err() != nil {
 		return readinessCanceled, true, false
 	}
+	dialog := verdict.Kind == screen.Dialog
 	if dialog {
-		w.sight(at, name, screen, "", "")
+		w.sight(at, verdict.Dialog, verdict.Screen, "", "")
 	}
 	// A failed read is never a clear read, even when status mode's verdict
-	// failed open to idle.
-	if readErr == nil && !dialog && (verdict == verdictIdle || verdict == verdictPromptReady) {
+	// failed open to idle. The poll read unconditionally above, so sample() is
+	// always set; the guard keeps a future caller from clearing on no read.
+	if _, readOK := o.screen.sample(); readOK && !dialog && (verdict.Kind == screen.Idle || verdict.Kind == screen.Ready) {
 		return readinessDialogCleared, true, false
 	}
 	if w.pastDeadline(at) {

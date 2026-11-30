@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"time"
+
+	"github.com/docbobo/rex-gascity/internal/screen"
 )
 
 // Pane text delivery: type text into a resolved pane, observe whether a turn
@@ -113,7 +115,7 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 			if err != nil {
 				snap = programStatusSnapshot{}
 			}
-			if lateTurnVerdict(settledScreen, settledOK, p.observePane(ctx, req.Binding, snap)) == verdictBusy {
+			if lateTurnVerdict(settledScreen, settledOK, p.observePane(ctx, req.Binding, snap)) == screen.LateTurn {
 				res.LateTurn = true
 				return res
 			}
@@ -377,7 +379,7 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 		// check compare against a baseline the last poll did not observe.
 		s, ok := obs.screen.sample()
 		*sample = confirmSample{screen: s, ok: ok}
-		if verdict == verdictBusy {
+		if verdict == screen.Busy {
 			report.Source = source
 			report.Confirmed = true
 			report.Confirm = time.Since(confirmStart)
@@ -529,12 +531,19 @@ func (p *Provider) guardComposerDraft(ctx context.Context, b Binding) draftGateO
 // composer's draft text. ok=false means there is no recognized live prompt, so
 // the draft is unknown rather than empty.
 func (p *Provider) sampleComposer(ctx context.Context, b Binding) (string, bool, error) {
-	screen, err := p.paneScreen(ctx, b.SessionID, b.BlockID)
+	text, err := p.paneScreen(ctx, b.SessionID, b.BlockID)
 	if err != nil {
 		return "", false, err
 	}
-	rest, ok := composerDraftRest(screen)
-	return rest, ok, nil
+	verdict := screen.Read(screen.Reading{Phase: screen.PhaseComposer, Screen: text})
+	switch verdict.Kind {
+	case screen.Draft:
+		return verdict.Draft, true, nil
+	case screen.Ready:
+		return "", true, nil
+	default:
+		return "", false, nil
+	}
 }
 
 // sleepDraftSettle waits out the settle window under ctx. It reports false when

@@ -1,6 +1,10 @@
 package provider
 
-import "context"
+import (
+	"context"
+
+	"github.com/docbobo/rex-gascity/internal/screen"
+)
 
 // IdleState is one point-in-time idle reading of a session, the provider's
 // answer to a gc runtime's IdleSnapshotProvider (SnapshotIdle). It is the
@@ -26,30 +30,6 @@ const (
 	IdleStateBusy          IdleState = "busy"
 	IdleStateIndeterminate IdleState = "indeterminate"
 )
-
-// busyMarkers are the literal active-processing indicators a pane shows while a
-// turn runs. They carry the three literal clauses of gc's
-// paneContainsBusyIndicator (internal/runtime/tmux/tmux.go:6240-6251 at the gc
-// edge this provider is verified against); gc's two spinner regexes
-// (claudeBusySpinnerRe and claudeBareGerundSpinnerRe) are not ported, so a
-// spinner-only pane that emits no OSC 7501 status reads indeterminate here
-// where tmux reads busy. That is the safe direction: an unclassified pane is
-// evidence of neither state, and the program_status record is the primary
-// reading; this scan only runs for an agent that emits no OSC 7501 status.
-var busyMarkers = []string{
-	"esc to interrupt",
-	"Press Esc or Ctrl+C to cancel",
-	"[current working directory ",
-}
-
-// readyPromptPrefixes are the prompt glyphs a ready composer can show: ❯ is the
-// default idle prefix gc uses for tmux (`internal/runtime/tmux/tmux.go:5738`,
-// gc's `defaultReadyPromptPrefix`), and the `›`/`>` pair is this provider's
-// readiness glyph set (`startupPromptGlyphs` in readiness.go, from
-// readiness.py's `PROMPT_GLYPHS`). The provider has no per-session ready prefix
-// at op time, so a conservative default set keeps the fallback from calling a
-// pane idle on a glyph it does not recognise.
-var readyPromptPrefixes = []string{"❯ ", "› ", "> "}
 
 // IdleSnapshot reports, in a single non-blocking observation, whether a session
 // is at an idle interactive boundary now. It prefers the newest program_status
@@ -81,9 +61,9 @@ func (p *Provider) IdleSnapshot(ctx context.Context, name string) (IdleState, er
 		return "", err
 	}
 	switch verdict {
-	case verdictIdle:
+	case screen.Ready:
 		return IdleStateIdle, nil
-	case verdictBusy:
+	case screen.Busy:
 		return IdleStateBusy, nil
 	default:
 		return IdleStateIndeterminate, nil

@@ -430,6 +430,51 @@ func TestStartupDialogFirstSeenAtPreWriteGate(t *testing.T) {
 	})
 }
 
+// TestStartupDialogClearWaitStatusModePollsToDeadline pins gcrex-88ccmxl:
+// in status mode with no program_status record, status mode's verdict asks the
+// screen module only when it can decide, so the clear wait's poll must read the
+// screen itself. Without that read the poll's read time stayed zero, the
+// deadline never arrived, and the wait spun on a zero-length timer (REQ-003).
+// The dialog stays up past the window, so the deadline poll ends the wait with
+// the dialog still showing (the sighting is refreshed, not lost), and the poll
+// count stays bounded by the window instead of running away.
+func TestStartupDialogClearWaitStatusModePollsToDeadline(t *testing.T) {
+	stateDir := t.TempDir()
+	fake := faketest.New()
+	var screenReads, statusReads atomic.Int64
+	fake.FormatFunc = func(rex.BlockID) string {
+		screenReads.Add(1)
+		if screenReads.Load() >= 3 {
+			return trustDialogScreen
+		}
+		return plainEditor
+	}
+	fake.ProgramStatusFunc = func(rex.BlockID) rex.ProgramStatus {
+		statusReads.Add(1)
+		return rex.ProgramStatus{}
+	}
+	p := clearProvider(fake, stateDir)
+	if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if n := writeCount(fake); n != 0 {
+		t.Errorf("writes %d, want 0: the dialog never cleared", n)
+	}
+	if got := readStartupTiming(t, stateDir, dogName)["readiness_outcome"]; got != "dialog" {
+		t.Errorf("readiness_outcome = %v, want dialog: the deadline poll's read still shows the dialog", got)
+	}
+	// One poll per interval across the clear window, plus the reads before the
+	// wait started (the settle-bound poll, the ladder's baseline and the
+	// pre-write gate). An unbounded count is the spin.
+	limit := int(clearWindow/clearPoll) + 6
+	if n := screenReads.Load(); n > int64(limit) {
+		t.Errorf("screen reads = %d, want <= %d: the clear wait never reached its deadline poll", n, limit)
+	}
+	if n := statusReads.Load(); n > int64(limit) {
+		t.Errorf("program_status reads = %d, want <= %d: the clear wait never reached its deadline poll", n, limit)
+	}
+}
+
 // TestStartupDialogDuringBackoffStopsResend pins REQ-001 before a resend: a
 // dialog that appears after the first seed stops the ladder before the clear
 // key, so no ctrl+u and no second seed reach it. The first submit never
