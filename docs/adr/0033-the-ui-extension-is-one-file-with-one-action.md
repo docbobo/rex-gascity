@@ -1,6 +1,6 @@
 # 0033. The UI extension is one file with one action
 
-- Status: Accepted
+- Status: Superseded by ADR-0034
 - Date: 2026-11-29
 
 ## Context

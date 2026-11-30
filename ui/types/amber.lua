@@ -1,0 +1,13 @@
+--- The context table a Rex plugin module receives in `setup(ctx)`.
+---
+--- `ui/init.lua` calls `setup({})`, and Rex's own plugin loader passes no
+--- documented fields: `rex config check` calls `setup` with an empty table.
+--- The installed Rex tooling exposes no plugin-context type (checked against
+--- `rex config check` and `llms-full.txt`, which has no Amber or plugin page),
+--- so every field here would be a guess. A guessed name fails silently at run
+--- time, which is the one failure mode this record exists to prevent. Keep it
+--- empty until the contract is captured (a Rex release note or a live probe
+--- with a real field); then add that field, required and typed, never `any`,
+--- never a cast, never a disabled diagnostic. Every field added here is a
+--- promise the plugin may rely on.
+---@class AmberPluginContext

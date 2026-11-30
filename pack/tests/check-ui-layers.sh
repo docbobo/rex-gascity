@@ -1,0 +1,152 @@
+#!/bin/sh
+# Guard for the UI tree's layers. The extension is a plugin module behind a
+# guarded loader, shipped by one installer, and typed for the editor:
+#
+#   ui/init.lua              the shim Rex loads (root, package.path, pcall)
+#   ui/rex/lua/gascity.lua   the plugin module with the whole body
+#   ui/install.sh            the only file that writes the host-side tree
+#   ui/types/amber.lua       the plugin context record LuaLS resolves
+#
+# The check runs the rules against the tree, then copies it into a scratch
+# directory and plants one violation per rule, asserting each one turns the
+# check red. A rule that never fires is a rule that does not guard anything.
+#
+# Usage: sh pack/tests/check-ui-layers.sh [repo-root]
+# Exits non-zero with a one-line reason on the first failed assertion.
+set -eu
+
+repo=${1:-$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)}
+cd "$repo"
+repo=$(pwd -P)
+
+fail() {
+  echo "check-ui-layers: $*" >&2
+  exit 1
+}
+
+# check_rules <root>: run every rule against one tree. Returns 0 when the
+# tree obeys all of them; fail() exits 1 on the first violation.
+check_rules() {
+  _root=$1
+  _ui=$_root/ui
+  _doc=$_ui/AGENTS.md
+
+  # Rule 1: the loader and the plugin both live under ui/.
+  [ -f "$_ui/init.lua" ] ||
+    fail "$_root: ui/init.lua is missing; the guarded loader is the file Rex reads"
+  [ -f "$_ui/rex/lua/gascity.lua" ] ||
+    fail "$_root: ui/rex/lua/gascity.lua is missing; the plugin module holds the body"
+
+  # Rule 2: the UI tree is Lua only; Go and pack files live in provider/ and
+  # pack/. A build output inside ui/ would be staged into the cache tree.
+  _go=$(find "$_ui" -type f -name '*.go' -print 2>/dev/null | sed -n '1p')
+  [ -z "$_go" ] ||
+    fail "$_root: $_go is Go under ui/; the extension is Lua only"
+  _pack=$(find "$_ui" -type f -name 'pack.toml' -print 2>/dev/null | sed -n '1p')
+  [ -z "$_pack" ] ||
+    fail "$_root: $_pack is a pack file under ui/; pack files live in pack/"
+
+  # Rule 3: ui/install.sh is the only host-side writer. Another script that
+  # stages the cache tree or appends the config block would be a second
+  # writer, which ADR-0019 forbids. The doctor delegates its --fix to the
+  # installer and copies none of it.
+  _writers=$(
+    {
+      find "$_ui" -type f ! -path "$_ui/install.sh" -print
+      [ -d "$_root/pack/doctor/rex-ui" ] &&
+        find "$_root/pack/doctor/rex-ui" -type f -print
+    } 2>/dev/null |
+      xargs grep -l -E 'stage_tree|>>> rex-gascity-ui' 2>/dev/null || true
+  )
+  [ -z "$_writers" ] ||
+    fail "$_root: $_writers writes the cache tree or the config block; ui/install.sh is the only host-side writer"
+
+  # Rule 4: the editor resolves the plugin through .luarc.json, and the
+  # plugin context record is declared for LuaLS.
+  [ -f "$_root/.luarc.json" ] || fail "$_root: .luarc.json is missing"
+  grep -q -E '"runtime\.path"[[:space:]]*:[[:space:]]*"\./ui"' "$_root/.luarc.json" ||
+    fail "$_root: .luarc.json has no \"runtime.path\": \"./ui\"; LuaLS cannot resolve the plugin"
+  [ -f "$_ui/types/amber.lua" ] ||
+    fail "$_ui/types/amber.lua is missing; AmberPluginContext is undeclared"
+  grep -q -F -- '---@class AmberPluginContext' "$_ui/types/amber.lua" ||
+    fail "$_ui/types/amber.lua does not declare AmberPluginContext"
+
+  # Rule 5: the guide states the two-file shape and does not revive the
+  # one-file claim that ADR-0033 made and ADR-0034 supersedes.
+  [ -f "$_doc" ] || fail "$_ui/AGENTS.md is missing"
+  grep -q -F 'ui/rex/lua/gascity.lua' "$_doc" ||
+    fail "$_ui/AGENTS.md does not name ui/rex/lua/gascity.lua as the body"
+  grep -q -i -E 'shim|loader' "$_doc" ||
+    fail "$_ui/AGENTS.md does not name ui/init.lua as the shim"
+  if grep -q -E 'extension is one file|one file, `ui/init\.lua`|one-file extension' "$_doc"; then
+    fail "$_ui/AGENTS.md still claims the extension is one file; ADR-0034 splits the body out"
+  fi
+}
+
+# The real tree must obey every rule.
+check_rules "$repo"
+
+# --- Self-test: one planted violation per rule, each must turn the check red.
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/check-ui-layers.XXXXXX")
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+
+# The control copy: the same tree minus nothing, which must stay green.
+seed() { # seed <dir>
+  _dir=$1
+  rm -rf "$_dir"
+  mkdir -p "$_dir/pack/doctor"
+  cp -R "$repo/ui" "$_dir/ui"
+  cp "$repo/.luarc.json" "$_dir/.luarc.json"
+  cp -R "$repo/pack/doctor/rex-ui" "$_dir/pack/doctor/rex-ui"
+}
+
+expect_red() { # expect_red <case> <dir> <reason>
+  if ( check_rules "$2" ) >/dev/null 2>&1; then
+    fail "planted violation not caught: $1 ($3)"
+  fi
+}
+
+case_dir=$work/control
+seed "$case_dir"
+if ! ( check_rules "$case_dir" ) >/dev/null 2>&1; then
+  fail "the control copy of the tree does not pass its own rules"
+fi
+
+case_dir=$work/go
+seed "$case_dir"
+printf '%s\n' 'package ui' >"$case_dir/ui/bad.go"
+expect_red "a .go file under ui/" "$case_dir" "rule 2"
+
+case_dir=$work/pack
+seed "$case_dir"
+printf '%s\n' '[pack]' 'version = "0.0.0"' >"$case_dir/ui/pack.toml"
+expect_red "a pack.toml under ui/" "$case_dir" "rule 2"
+
+case_dir=$work/writer
+seed "$case_dir"
+printf '%s\n' '#!/bin/sh' 'stage_tree() { :; }' >"$case_dir/ui/write.sh"
+expect_red "a second script that stages the cache tree" "$case_dir" "rule 3"
+
+case_dir=$work/plugin-outside
+seed "$case_dir"
+mkdir -p "$case_dir/rex/lua"
+mv "$case_dir/ui/rex/lua/gascity.lua" "$case_dir/rex/lua/gascity.lua"
+expect_red "the plugin outside ui/" "$case_dir" "rule 1"
+
+case_dir=$work/luarc
+seed "$case_dir"
+printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
+expect_red "a .luarc.json without runtime.path" "$case_dir" "rule 4"
+
+case_dir=$work/amber
+seed "$case_dir"
+printf '%s\n' 'return {}' >"$case_dir/ui/types/amber.lua"
+expect_red "an amber.lua without AmberPluginContext" "$case_dir" "rule 4"
+
+case_dir=$work/onefile
+seed "$case_dir"
+printf '\n%s\n' 'The UI extension is one file, `ui/init.lua`.' >>"$case_dir/ui/AGENTS.md"
+expect_red "ui/AGENTS.md claiming the extension is one file" "$case_dir" "rule 5"
+
+echo "check-ui-layers: the extension is a plugin module behind one guarded loader"
