@@ -27,6 +27,7 @@ end
 local wire = require("gascity.wire")
 local gcmod = require("gascity.kernel.gc")
 local surface = require("gascity.kernel.surface")
+local rig_model = require("gascity.model.rig")
 local city = require("gascity.read.city")
 local rigs = require("gascity.read.rigs")
 local commands = require("gascity.read.commands")
@@ -112,37 +113,10 @@ local gc = gcmod.gc
 ---@field title string
 ---@field actions GascityMenuAction[]
 
--- rig_state is a rig's display state, read from `suspended` alone. `gc rig list`
--- also reports `running` (a runtime probe of whether agents are up), but the
--- Control Center only acts on suspension, so it does not show that.
----@param rig GascityRig
----@return "running" | "suspended"
-local function rig_state(rig)
-	if rig.suspended then
-		return "suspended"
-	end
-	return "running"
-end
-
--- rig_item is a rig as a picker item: its path and state below the name, and
--- an icon for headquarters, a live rig, or a suspended one.
----@param rig GascityRig
----@return GascityMenuItem
-local function rig_item(rig)
-	local icon = "terminal"
-	if rig.hq then
-		icon = "star"
-	elseif rig_state(rig) == "suspended" then
-		icon = "clock"
-	end
-	return {
-		id = rig.name,
-		title = rig.name,
-		subtitle = rig.path .. " \194\183 " .. rig_state(rig),
-		icon = icon,
-		rig = rig,
-	}
-end
+-- The rig model is pure (`gascity.model.rig`): a rig's display state and its
+-- picker item are read there, so the menu rules are read without a server.
+local rig_state = rig_model.rig_state
+local rig_item = rig_model.rig_item
 
 -- The Control Center's actions. `offers` picks the rigs an action lists;
 -- `empty` is shown when it lists none. The HQ rig is the city itself: it has
