@@ -1,11 +1,14 @@
 #!/bin/sh
-# Guard for the UI tree's layers. The extension is a plugin module behind a
+# Guard for the UI tree's layers. The extension is a plugin module tree behind a
 # guarded loader, shipped by one installer, and typed for the editor:
 #
-#   ui/init.lua              the shim Rex loads (root, loadfile, pcall)
-#   ui/rex/lua/gascity.lua   the plugin module with the whole body
-#   ui/install.sh            the only file that writes the host-side tree
-#   ui/types/amber.lua       the plugin context record LuaLS resolves
+#   ui/init.lua                        the shim Rex loads (root, loadfile, pcall)
+#   ui/rex/lua/gascity.lua             the plugin module and presentation
+#   ui/rex/lua/gascity/wire.lua        the pure wire helpers
+#   ui/rex/lua/gascity/kernel/exec.lua the executor port (probe, run_marked)
+#   ui/rex/lua/gascity/kernel/gc.lua   the commands that run on it
+#   ui/install.sh                      the only file that writes the host-side tree
+#   ui/types/amber.lua                 the plugin context record LuaLS resolves
 #
 # The check runs the rules against the tree, then copies it into a scratch
 # directory and plants one violation per rule, asserting each one turns the
@@ -186,6 +189,37 @@ check_rules() {
   if grep -q -E 'extension is one file|one file, `ui/init\.lua`|one-file extension' "$_doc"; then
     fail "$_ui/AGENTS.md still claims the extension is one file; ADR-0034 splits the body out"
   fi
+
+  # Rule 6: the modules import downward only. `wire` is pure, so it requires
+  # nothing and names no `rex.`; `kernel.exec` may require `wire` but not the
+  # command layer or the plugin; `kernel.gc` may require both but not the
+  # plugin. A static text scan: the modules are never executed here.
+  _wire=$_ui/rex/lua/gascity/wire.lua
+  _exec=$_ui/rex/lua/gascity/kernel/exec.lua
+  _gc=$_ui/rex/lua/gascity/kernel/gc.lua
+  for _f in "$_wire" "$_exec" "$_gc"; do
+    [ -f "$_f" ] ||
+      fail "$_root: ${_f#"$_root"/} is missing; the module tree is wire, kernel.exec and kernel.gc"
+  done
+  if grep -q -E "require[[:space:]]*[(\"']" "$_wire"; then
+    fail "$_root: gascity/wire.lua requires a module; the wire helpers are pure"
+  fi
+  if grep -q -E '(^|[^[:alnum:]_.])rex\.' "$_wire"; then
+    fail "$_root: gascity/wire.lua names rex.; the wire helpers are pure"
+  fi
+  _requires() { # _requires <file> <module>
+    grep -E 'require' "$1" | grep -q -F "\"$2\"" ||
+      grep -E 'require' "$1" | grep -q -F "'$2'"
+  }
+  if _requires "$_exec" gascity.kernel.gc; then
+    fail "$_root: gascity/kernel/exec.lua requires the command layer; imports go downward"
+  fi
+  if _requires "$_exec" gascity; then
+    fail "$_root: gascity/kernel/exec.lua requires the plugin; imports go downward"
+  fi
+  if _requires "$_gc" gascity; then
+    fail "$_root: gascity/kernel/gc.lua requires the plugin; imports go downward"
+  fi
 }
 
 # The real tree must obey every rule.
@@ -313,4 +347,35 @@ grep -v 'ui/init\.lua' "$repo/ui/AGENTS.md" >"$case_dir/ui/AGENTS.md"
 printf '\n%s\n' 'The loader lives here.' >>"$case_dir/ui/AGENTS.md"
 expect_red "ui/AGENTS.md without the ui/init.lua entry" "$case_dir" "rule 5"
 
-echo "check-ui-layers: the extension is a plugin module behind one guarded loader"
+case_dir=$work/wire-requires
+seed "$case_dir"
+printf '%s\n' 'local exec = require("gascity.kernel.exec")' >>"$case_dir/ui/rex/lua/gascity/wire.lua"
+expect_red "wire.lua requiring another module" "$case_dir" "rule 6"
+
+case_dir=$work/wire-rex
+seed "$case_dir"
+printf '%s\n' 'local ok = rex.exec({ "true" })' >>"$case_dir/ui/rex/lua/gascity/wire.lua"
+expect_red "wire.lua naming rex." "$case_dir" "rule 6"
+
+case_dir=$work/exec-upward
+seed "$case_dir"
+printf '%s\n' 'local command = require("gascity.kernel.gc")' >>"$case_dir/ui/rex/lua/gascity/kernel/exec.lua"
+expect_red "kernel/exec.lua requiring the command layer" "$case_dir" "rule 6"
+
+case_dir=$work/exec-plugin
+seed "$case_dir"
+printf '%s\n' 'local plugin = require("gascity")' >>"$case_dir/ui/rex/lua/gascity/kernel/exec.lua"
+expect_red "kernel/exec.lua requiring the plugin" "$case_dir" "rule 6"
+
+case_dir=$work/gc-plugin
+seed "$case_dir"
+printf '%s\n' 'local plugin = require("gascity")' >>"$case_dir/ui/rex/lua/gascity/kernel/gc.lua"
+expect_red "kernel/gc.lua requiring the plugin" "$case_dir" "rule 6"
+
+case_dir=$work/gc-downward
+seed "$case_dir"
+printf '%s\n' 'local again = require("gascity.kernel.exec")' >>"$case_dir/ui/rex/lua/gascity/kernel/gc.lua"
+( check_rules "$case_dir" ) >/dev/null 2>&1 ||
+  fail "kernel/gc.lua requiring kernel/exec.lua was not accepted"
+
+echo "check-ui-layers: the extension is a downward-only module tree behind one guarded loader"
