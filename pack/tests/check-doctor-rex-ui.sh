@@ -38,6 +38,28 @@ cp -R "$repo/pack/doctor/rex-ui" "$tree2/pack/doctor/rex-ui"
 tools=$work/tools
 mkdir -p "$tools"
 
+# The scripts under test get a PATH with the tools they need and no rex, so a
+# developer's own install cannot answer for them. A distribution keeps those
+# tools in /usr/bin; a Nix profile keeps them somewhere else, so mirror the
+# running PATH into one directory, skipping rex. The fake-rex directory is put
+# first, so it still wins for rex and for the commands it fakes.
+tool_bin=$work/toolbin
+mkdir -p "$tool_bin"
+_old_ifs=$IFS
+IFS=:
+for _dir in $PATH; do
+  [ -d "$_dir" ] || continue
+  for _exe in "$_dir"/*; do
+    [ -f "$_exe" ] && [ -x "$_exe" ] || continue
+    _name=${_exe##*/}
+    case $_name in rex|rex-*) continue ;; esac
+    [ -e "$tool_bin/$_name" ] && continue
+    ln -s "$_exe" "$tool_bin/$_name" 2>/dev/null || true
+  done
+done
+IFS=$_old_ifs
+tool_path=$tool_bin:/usr/bin:/bin:/usr/sbin:/sbin
+
 # Fake rex: answers `config check` (the check's one probe) and the two calls
 # the installer's reload tail makes: `actions [--json]` and `config reload`.
 # A state file flips the action list from stale to loaded; REX_FAKE_NO_SERVER
@@ -91,10 +113,23 @@ if grep -qF -- '>>> rex-gascity-ui' "$cfg"; then
   [ -n "$root" ] || root=${REX_GASCITY_ROOT:-}
 fi
 if [ -n "$root" ]; then
+  # The action's source says which file registered it. A current tree reports
+  # the plugin under rex/lua; a tree carrying `.fake-load-failed` reports the
+  # shim's fallback from init.lua; a tree written by the multi-file extension
+  # reports lua/gascity/*.lua. REX_FAKE_SOURCE overrides all three, for a row of
+  # the shared live-source fixture.
+  src=$root/rex/lua/gascity.lua:296
+  if [ -n "${REX_FAKE_SOURCE:-}" ]; then
+    src=$REX_FAKE_SOURCE
+  elif [ -e "$root/.fake-load-failed" ]; then
+    src=$root/init.lua:296
+  elif [ -e "$root/lua/gascity/actions.lua" ]; then
+    src=$root/lua/gascity/actions.lua:296
+  fi
   if [ "$json" = 1 ]; then
-    printf '{"actions":[{"name":"gascity_control_center","kind":"lua","source":"%s/init.lua:296"}]}\n' "$root"
+    printf '{"actions":[{"name":"gascity_control_center","kind":"lua","source":"%s"}]}\n' "$src"
   else
-    printf '%s/init.lua:296  gascity_control_center\n' "$root"
+    printf '%s  gascity_control_center\n' "$src"
   fi
 else
   if [ "$json" = 1 ]; then
@@ -172,6 +207,7 @@ home=
 cfg=
 stub=
 installed=
+check_out=
 
 new_case() {
   case_no=$((case_no + 1))
@@ -179,9 +215,6 @@ new_case() {
   mkdir -p "$home/.config/rex"
   cfg=$home/.config/rex/init.lua
   stub=$home/.config/rex/gascity-ui.lua
-  REX_CONFIG=$cfg
-  REX_GASCITY_UI=$stub
-  REX_GASCITY_ROOT=
   installed=$home/.cache/rex-gascity/$version/ui
   mkdir -p "$home/.cache/rex-gascity/$version"
   [ -e "$installed" ] || mkdir -p "$installed"
@@ -213,9 +246,10 @@ run_check() { # run_check [pack-tree]
   check_status=0
   check_out=
   set +e
-  check_out=$(env -i HOME="$home" PATH="$tools:/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" \
+  check_out=$(env -i HOME="$home" PATH="$tools:$tool_path" TMPDIR="$work" \
     XDG_CACHE_HOME="$home/.cache" XDG_CONFIG_HOME="$home/.config" \
     REX_CONFIG="$cfg" REX_GASCITY_UI="$stub" REX_CALL_LOG="$home/rex-calls" \
+    ${REX_FAKE_SOURCE:+REX_FAKE_SOURCE="$REX_FAKE_SOURCE"} \
     sh "${1:-$tree}/pack/doctor/rex-ui/run.sh" 2>&1)
   check_status=$?
   set -e
@@ -225,7 +259,7 @@ run_fix() { # run_fix [pack-tree] [extra argument]
   fix_status=0
   fix_out=
   set +e
-  fix_out=$(env -i HOME="$home" PATH="$tools:/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" \
+  fix_out=$(env -i HOME="$home" PATH="$tools:$tool_path" TMPDIR="$work" \
     XDG_CACHE_HOME="$home/.cache" XDG_CONFIG_HOME="$home/.config" \
     REX_CONFIG="$cfg" REX_GASCITY_UI="$stub" REX_CALL_LOG="$home/rex-calls" \
     FAKE_RELEASES="$work/releases" GC_RUNTIME_CACHE_DIR="$home/.cache/rex-gascity" \
@@ -273,6 +307,51 @@ expect_fix_out() {
     *) fail "the fix output does not contain: $1" ;;
   esac
 }
+
+# --- the shared live-source table ------------------------------------------
+# The same rows the installer suite runs, through this check's own matcher. The
+# function is lifted out of run.sh so the rows exercise the shipped code.
+
+live_sources=$repo/pack/tests/fixtures/rex-ui-live-sources.tsv
+[ -f "$live_sources" ] || fail "missing $live_sources"
+matcher=$(sed -n '/^classify_live_source() {/,/^}/p' "$tree/pack/doctor/rex-ui/run.sh")
+[ -n "$matcher" ] || fail "pack/doctor/rex-ui/run.sh has no classify_live_source function"
+
+matcher_root=$work/live-root
+mkdir -p "$matcher_root"
+tab=$(printf '\t')
+rows=0
+while IFS=$tab read -r label source want_kind want_root; do
+  case $label in ''|'#'*) continue ;; esac
+  rows=$((rows + 1))
+  src=$(printf '%s' "$source" | sed "s|<root>|$matcher_root|g")
+  got=$(sh -c "$matcher
+classify_live_source \"\$1\"
+printf '%s|%s\n' \"\$live_kind\" \"\$live_root\"" sh "$src")
+  case $want_kind in
+    reject)
+      [ "$got" = '|' ] ||
+        fail "live source '$label' ($src) classified as '$got'; a reject must classify to no kind and no root"
+      # A source the check cannot classify is not a loaded extension: the stub
+      # is installed but the config does not load it.
+      new_case
+      printf '%s\n' '-- my rex config' > "$cfg"
+      write_reference "$installed"
+      REX_FAKE_SOURCE=$src
+      run_check
+      REX_FAKE_SOURCE=
+      expect_status 1
+      expect_out "does not load it"
+      expect_no_out "failed to load"
+      ;;
+    *)
+      want_root=$(printf '%s' "$want_root" | sed "s|<root>|$matcher_root|g")
+      [ "$got" = "$want_kind|$want_root" ] ||
+        fail "live source '$label' ($src) classified as '$got', expected '$want_kind|$want_root'"
+      ;;
+  esac
+done < "$live_sources"
+[ "$rows" -gt 0 ] || fail "the live-source fixture has no rows"
 
 # 1. A machine with nothing installed: a warning, not an error, and the probe is
 #    never asked about a config that does not exist yet.
@@ -364,7 +443,7 @@ norex=$work/no-rex
 mkdir -p "$norex"
 check_status=0
 set +e
-check_out=$(env -i HOME="$home" PATH="$norex:/usr/bin:/bin:/usr/sbin:/sbin" TMPDIR="$work" \
+check_out=$(env -i HOME="$home" PATH="$norex:$tool_path" TMPDIR="$work" \
   XDG_CACHE_HOME="$home/.cache" XDG_CONFIG_HOME="$home/.config" \
   REX_CONFIG="$cfg" REX_GASCITY_UI="$stub" GC_REX_BIN=rex \
   sh "$tree/pack/doctor/rex-ui/run.sh" 2>&1)
@@ -476,5 +555,49 @@ expect_fix_status 0
 case "$fix_out" in
   *"rex config reload"*) fail "the fix printed a reload note with no running server" ;;
 esac
+
+# 17. The shim's fallback at the current version: installed but failed to load,
+#     and the fix reinstalls through ui/install.sh, the single writer.
+new_case
+printf '%s\n' '-- my rex config' > "$cfg"
+run_fix
+expect_fix_status 0
+: > "$installed/.fake-load-failed"
+run_check
+expect_status 1
+expect_out "installed but failed to load"
+expect_out "--fix"
+run_fix
+expect_fix_status 0
+[ -e "$installed/.fake-load-failed" ] && fail "the fix did not replace the failing tree"
+run_check
+expect_status 0
+expect_out "loaded from the installed copy"
+
+# 18. An older version directory keeps the version-mismatch warning even when
+#     its plugin failed to load: the version directory decides, not the kind.
+new_case
+printf '%s\n' '-- my rex config' > "$cfg"
+other=$home/.cache/rex-gascity/0.0.1/ui
+mkdir -p "$other"
+printf '%s\n' '0.0.1' > "$other/version"
+write_reference "$other"
+: > "$other/.fake-load-failed"
+run_check
+expect_status 1
+expect_out "version 0.0.1"
+expect_out "ships $version"
+expect_no_out "failed to load"
+
+# 19. A legacy multi-file tree at the installed version stays a readable old
+#     shape, not a failure.
+new_case
+printf '%s\n' '-- my rex config' > "$cfg"
+write_reference "$installed"
+mkdir -p "$installed/lua/gascity"
+: > "$installed/lua/gascity/actions.lua"
+run_check
+expect_status 0
+expect_out "loaded from the installed copy"
 
 echo "check-doctor-rex-ui: ok ($case_no cases)"

@@ -1,0 +1,27 @@
+# Every action-source shape the Gas City UI has registered itself under, and
+# the kind each one means. Both the installer suite and the doctor suite run
+# this table through the matcher their script actually uses, so a shape added
+# here must be classified by both.
+#
+# Columns: label, source, kind, root. `<root>` is replaced with a temporary
+# directory. kind `reject` means the source is not this extension at all.
+#
+# Current tree: the single-file plugin under rex/lua.
+plugin	<root>/rex/lua/gascity.lua	plugin	<root>
+plugin-lines	<root>/rex/lua/gascity.lua:296	plugin	<root>
+# The shim's fallback, which registers from init.lua when the plugin fails.
+shim	<root>/init.lua	shim	<root>
+shim-lines	<root>/init.lua:296	shim	<root>
+# The multi-file tree this extension used to install.
+legacy	<root>/lua/gascity/actions.lua	legacy	<root>
+legacy-lines	<root>/lua/gascity/actions.lua:296	legacy	<root>
+# Shapes that are not a loaded extension.
+sibling	<root>/lua/gascity-other/actions.lua	reject	-
+tarball	<root>/gascity.tar.gz	reject	-
+unrelated	<root>/other.lua	reject	-
+unrelated-root	/tmp/unrelated/gascity.lua	reject	-
+# A file beside the plugin, and a name that only looks like it.
+plugin-bak	<root>/rex/lua/gascity.lua.bak	reject	-
+plugin-suffix	<root>/rex/lua/gascity.luax	reject	-
+bare-bak	gascity.lua.bak	reject	-
+bare-prefix	xgascity.lua	reject	-

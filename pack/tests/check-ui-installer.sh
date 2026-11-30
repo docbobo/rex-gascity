@@ -3,9 +3,12 @@
 #
 # Runs the installer against a fake `rex` that emulates the one thing the
 # installer reads: `rex config check --json`, which reports each action's
-# `source`. The extension is one file, so the fake reports the action from
-# `<root>/init.lua`; with FAKE_REX_LEGACY_LAYOUT=1 it reports the multi-file
-# shape (`<root>/lua/gascity/actions.lua`) that a pre-existing cache tree wrote.
+# `source`. The extension is a plugin under `rex/lua`, so a current tree reports
+# the action from `<root>/rex/lua/gascity.lua`. A tree carrying
+# `.fake-load-failed` reports `<root>/init.lua` instead: that is the shim's
+# fallback, the shape a tree whose plugin raises leaves behind. With
+# FAKE_REX_LEGACY_LAYOUT=1 the fake reports the multi-file shape
+# (`<root>/lua/gascity/actions.lua`) that a pre-existing cache tree wrote.
 # The fake resolves what the config actually loads (the managed block, then the
 # stub, then the root the stub names), so detection is tested for real without a
 # Rex server or a Lua interpreter.
@@ -32,7 +35,27 @@ tmpdir=${TMPDIR:-/tmp}; tmpdir=${tmpdir%/}
 work=$(mktemp -d "$tmpdir/check-ui-installer.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-tool_path=/usr/bin:/bin:/usr/sbin:/sbin
+# The scripts under test get a PATH with the tools they need and no rex, so a
+# developer's own install cannot answer for them. A distribution keeps those
+# tools in /usr/bin; a Nix profile keeps them somewhere else, so mirror the
+# running PATH into one directory, skipping rex. The fake-rex directory is put
+# first, so it still wins for rex and for the commands it fakes.
+tool_bin=$work/toolbin
+mkdir -p "$tool_bin"
+_old_ifs=$IFS
+IFS=:
+for _dir in $PATH; do
+  [ -d "$_dir" ] || continue
+  for _exe in "$_dir"/*; do
+    [ -f "$_exe" ] && [ -x "$_exe" ] || continue
+    _name=${_exe##*/}
+    case $_name in rex|rex-*) continue ;; esac
+    [ -e "$tool_bin/$_name" ] && continue
+    ln -s "$_exe" "$tool_bin/$_name" 2>/dev/null || true
+  done
+done
+IFS=$_old_ifs
+tool_path=$tool_bin:/usr/bin:/bin:/usr/sbin:/sbin
 
 mkdir -p "$work/tools"
 
@@ -96,20 +119,23 @@ if [ -n "$root" ] && [ -f "$root/init.lua" ] &&
 fi
 
 if [ -n "$json" ]; then
-  if [ -n "$root" ]; then
-    printf '{"path":"%s","exists":true,"bindings":1,"removals":0,"modes":0,"actions":[\n' "$cfg"
-    printf '{"name":"other","kind":"lua","source":"init.lua:1"},\n'
-    if [ -n "${FAKE_REX_LEGACY_LAYOUT:-}" ]; then
-      printf '{"name":"gascity_mail_mayor","kind":"lua","source":"%s/lua/gascity/actions.lua:296"}\n' "$root"
+  src=
+  if [ -n "${FAKE_REX_SOURCE:-}" ]; then
+    # A row of the shared live-source fixture, reported verbatim.
+    src=$FAKE_REX_SOURCE
+  elif [ -n "$root" ]; then
+    if [ -e "$root/.fake-load-failed" ]; then
+      src=$root/init.lua:296
+    elif [ -n "${FAKE_REX_LEGACY_LAYOUT:-}" ]; then
+      src=$root/lua/gascity/actions.lua:296
     else
-      printf '{"name":"gascity_mail_mayor","kind":"lua","source":"%s/init.lua:296"}\n' "$root"
+      src=$root/rex/lua/gascity.lua:296
     fi
-    printf ']}\n'
-  else
-    printf '{"path":"%s","exists":true,"bindings":1,"removals":0,"modes":0,"actions":[\n' "$cfg"
-    printf '{"name":"other","kind":"lua","source":"init.lua:1"}\n'
-    printf ']}\n'
   fi
+  printf '{"path":"%s","exists":true,"bindings":1,"removals":0,"modes":0,"actions":[\n' "$cfg"
+  printf '{"name":"other","kind":"lua","source":"init.lua:1"}\n'
+  [ -z "$src" ] || printf '{"name":"gascity_mail_mayor","kind":"lua","source":"%s"}\n' "$src"
+  printf ']}\n'
   exit 0
 fi
 if [ -n "$root" ]; then
@@ -183,6 +209,7 @@ run_install() { # run_install [args...]
     ${REX_GASCITY_ROOT:+REX_GASCITY_ROOT="$REX_GASCITY_ROOT"} \
     ${REX_GASCITY_UI:+REX_GASCITY_UI="$REX_GASCITY_UI"} \
     ${FAKE_REX_FAIL_APPEND:+FAKE_REX_FAIL_APPEND="$FAKE_REX_FAIL_APPEND"} \
+    ${FAKE_REX_SOURCE:+FAKE_REX_SOURCE="$FAKE_REX_SOURCE"} \
     sh "$installer" "$@"
 }
 
@@ -202,6 +229,62 @@ expect_ok() {
 count_block() { # count_block <file>
   grep -cF -- '-- >>> rex-gascity-ui' "$1" 2>/dev/null || true
 }
+
+snapshot_tree() { # snapshot_tree <dir>: every file and its cksum, sorted
+  (
+    cd "$1" || exit 1
+    find . -type f | sort | while IFS= read -r f; do
+      printf '%s ' "$f"
+      cksum < "$f"
+    done
+  )
+}
+
+# --- the shared live-source table ------------------------------------------
+# Both matchers classify the same shapes, so both suites run the same rows
+# through the function each script actually uses. The function is lifted out of
+# the installer the way case 12 lifts gc_runtime_cache_root, so the rows
+# exercise the shipped code rather than a copy of it.
+
+live_sources=$repo/pack/tests/fixtures/rex-ui-live-sources.tsv
+[ -f "$live_sources" ] || fail "missing $live_sources"
+matcher=$(sed -n '/^classify_live_source() {/,/^}/p' "$installer")
+[ -n "$matcher" ] || fail "ui/install.sh has no classify_live_source function"
+
+matcher_root=$work/live-root
+mkdir -p "$matcher_root"
+tab=$(printf '\t')
+rows=0
+while IFS=$tab read -r label source want_kind want_root; do
+  case $label in ''|'#'*) continue ;; esac
+  rows=$((rows + 1))
+  src=$(printf '%s' "$source" | sed "s|<root>|$matcher_root|g")
+  got=$(sh -c "$matcher
+classify_live_source \"\$1\"
+printf '%s|%s\n' \"\$live_kind\" \"\$live_root\"" sh "$src")
+  case $want_kind in
+    reject)
+      [ "$got" = '|' ] ||
+        fail "live source '$label' ($src) classified as '$got'; a reject must classify to no kind and no root"
+      # The installer's own verdict on a source neither matcher understands:
+      # refuse it and write nothing.
+      new_case "live-source-$label"
+      printf '%s\n' '-- existing config' > "$cfg"
+      export FAKE_REX_SOURCE=$src
+      expect_fail
+      unset FAKE_REX_SOURCE
+      grep -q 'unexpected source' "$work/out.txt" ||
+        fail "$name: an unclassified source was not refused"
+      [ -e "$stub" ] && fail "$name: an unclassified source still wrote the stub"
+      ;;
+    *)
+      want_root=$(printf '%s' "$want_root" | sed "s|<root>|$matcher_root|g")
+      [ "$got" = "$want_kind|$want_root" ] ||
+        fail "live source '$label' ($src) classified as '$got', expected '$want_kind|$want_root'"
+      ;;
+  esac
+done < "$live_sources"
+[ "$rows" -gt 0 ] || fail "the live-source fixture has no rows"
 
 # --- case 1: fresh install writes the stub and the block ---------------------
 
@@ -564,5 +647,42 @@ env -i HOME="$home" PATH="$work/tools:$tool_path" TMPDIR="$tmpdir" \
   { cat "$work/out.txt" >&2; fail "$name: the installer failed on a legacy tree"; }
 grep -q 'refreshing it from source' "$work/out.txt" ||
   fail "$name: the legacy cache layout was not detected as a loaded copy"
+
+# --- case 25: a refresh whose plugin fails to load restores the tree --------
+# The shim swallows a plugin error, so a config that still loads is not proof
+# that the staged tree works: the probe reports the shim's fallback from
+# `<root>/init.lua` instead of the plugin's `<root>/rex/lua/gascity.lua`.
+
+new_case source-refresh-fallback
+printf '%s\n' '-- existing config' > "$cfg"
+expect_ok --from-source
+[ -f "$installed/rex/lua/gascity.lua" ] || fail "$name: the installed tree has no plugin"
+good_tree=$(snapshot_tree "$installed")
+broken=$work/case-$case_no-broken
+mkdir -p "$broken"
+cp -R "$repo/ui/." "$broken"
+: > "$broken/.fake-load-failed"
+if env -i HOME="$home" PATH="$work/tools:$tool_path" TMPDIR="$tmpdir" \
+     FAKE_RELEASES="$work/releases" \
+     sh "$broken/install.sh" --from-source > "$work/out.txt" 2>&1; then
+  cat "$work/out.txt" >&2
+  fail "$name: a tree whose plugin fails to load was accepted"
+fi
+[ "$(snapshot_tree "$installed")" = "$good_tree" ] ||
+  fail "$name: the previous tree was not restored"
+grep -q 'previous tree was restored' "$work/out.txt" ||
+  fail "$name: the rollback was not reported"
+
+# --- case 26: an installed tree whose plugin fails is reinstalled -----------
+
+new_case repair-failed-load
+printf '%s\n' '-- existing config' > "$cfg"
+expect_ok --from-source
+: > "$installed/.fake-load-failed"
+expect_ok
+[ -e "$installed/.fake-load-failed" ] && fail "$name: the failing tree was not replaced"
+[ -f "$installed/rex/lua/gascity.lua" ] || fail "$name: the repair wrote no plugin"
+grep -q 'failed to load' "$work/out.txt" || fail "$name: the failing load was not named"
+grep -qF -- '-- >>> rex-gascity-ui' "$cfg" || fail "$name: the reference block was lost"
 
 echo "check-ui-installer: ok ($case_no cases)"

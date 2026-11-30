@@ -602,7 +602,7 @@ ui_asset=$work/uiwf/dist/gascity-ui.tar.gz
 [ -f "$ui_asset" ] || fail "the workflow did not produce gascity-ui.tar.gz"
 gzip -t "$ui_asset" 2>/dev/null || fail "gascity-ui.tar.gz is not a gzip file"
 listing=$(tar -tzf "$ui_asset" 2>/dev/null) || fail "gascity-ui.tar.gz is not a readable tarball"
-for want in ui/init.lua ui/install.sh; do
+for want in ui/init.lua ui/install.sh ui/rex/lua/gascity.lua; do
   printf '%s\n' "$listing" | grep -qx "$want" ||
     fail "gascity-ui.tar.gz does not contain $want"
 done

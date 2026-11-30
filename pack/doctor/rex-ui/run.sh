@@ -89,9 +89,32 @@ elif ! probe_json=$("$rex_path" config check --json 2>&1); then
 fi
 
 # Collect the `source` of every action a gascity_* name registered, and keep
-# the first. The path before ":<line>" is the file that registered it; the
-# directory above it (init.lua, or lua/gascity/*.lua in a tree written by the
-# multi-file extension) is the copy that is loaded.
+# the first. The path before ":<line>" is the file that registered it;
+# classify_live_source turns that into the copy that is loaded.
+# Classify one action source into the copy of the extension that registered it.
+# Sets live_kind (plugin, shim or legacy) and live_root (the directory); both
+# stay empty when the source is not this extension at all.
+#
+#   plugin  the single file under rex/lua, which is what this pack installs;
+#   shim    init.lua itself, the fallback the loader registers when the plugin
+#           raises, so the copy is installed but did not load;
+#   legacy  lua/gascity/*.lua, the multi-file tree an older build installed.
+#
+# The shape decides, not the filesystem: `rex config check` only reports
+# actions that loaded, so a source whose file is gone fails the probe instead.
+classify_live_source() { # classify_live_source <source>
+  _source=$1
+  live_kind=
+  live_root=
+  case "$_source" in
+    */rex/lua/gascity.lua)   live_kind=plugin; live_root=${_source%/rex/lua/gascity.lua} ;;
+    */rex/lua/gascity.lua:*) live_kind=plugin; live_root=${_source%/rex/lua/gascity.lua:*} ;;
+    */init.lua)              live_kind=shim;   live_root=${_source%/init.lua} ;;
+    */init.lua:*)            live_kind=shim;   live_root=${_source%/init.lua:*} ;;
+    */lua/gascity/*)         live_kind=legacy; live_root=${_source%%/lua/gascity/*} ;;
+  esac
+}
+
 sources=$(
   printf '%s\n' "$probe_json" | awk '
     /"name"[[:space:]]*:/ {
@@ -109,19 +132,9 @@ sources=$(
   '
 )
 live_path=$(printf '%s\n' "$sources" | awk -F'\t' 'NF { print $2; exit }')
+live_kind=
 live_root=
-if [ -n "$live_path" ]; then
-  # The extension is one file, init.lua, so the loaded copy is the directory
-  # that holds it. A cache tree written by the multi-file extension registered
-  # its actions from lua/gascity/*.lua instead; keep reading that shape,
-  # because those records outlive this build.
-  case "$live_path" in
-    */init.lua)      live_root=${live_path%/init.lua} ;;
-    */init.lua:*)    live_root=${live_path%/init.lua:*} ;;
-    */lua/gascity/*) live_root=${live_path%%/lua/gascity/*} ;;
-    *)               live_root= ;;
-  esac
-fi
+[ -z "$live_path" ] || classify_live_source "$live_path"
 
 if [ -z "$live_root" ]; then
   if [ -e "$stub" ]; then
@@ -138,6 +151,18 @@ if [ -z "$live_root" ]; then
   echo "the Gas City UI is not installed"
   echo "nothing in $config_file loads the extension, and there is no stub at $stub"
   echo "Run \`gc doctor --check rex-gascity-runtime:rex-ui --fix\` to install v$declared_version and wire the config. Rex runs without the UI, so leaving it out is fine."
+  exit 1
+fi
+
+# The shim registers from init.lua when the plugin raises: the copy is there
+# but did not load, and a reinstall is what repairs it. A shim under another
+# version directory still falls through to the version warning below, because
+# the version is what a person has to decide about.
+if [ "$live_kind" = shim ] && [ "$live_root" = "$installed_root" ]; then
+  echo "the Gas City UI is installed but failed to load"
+  echo "extension: $installed_root (version $declared_version)"
+  echo "the loader fell back to $live_path, which is what it does when the plugin under rex/lua raises"
+  echo "Run \`gc doctor --check rex-gascity-runtime:rex-ui --fix\` to reinstall v$declared_version."
   exit 1
 fi
 

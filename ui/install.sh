@@ -287,38 +287,60 @@ installed_root=$cache_root/$version/ui
 # end it decides only whether to try that reload once.
 # ---------------------------------------------------------------------------
 
-probe_json=
-probe_ok=
-probe_err=
-if [ ! -e "$config_file" ]; then
-  # Nothing to probe: a config that does not exist loads nothing. The stub is
-  # still installed, and the reference line is reported for the file to be
-  # created from.
-  probe_ok=1
-  probe_json='{"actions":[]}'
-elif probe_json=$(rex config check --json 2>&1); then
-  probe_ok=1
-else
-  probe_err=$probe_json
+# classify_live_source <source>: which copy of the extension registered this
+# action, and what kind of tree it is. Sets live_kind (plugin, shim or legacy)
+# and live_root (the directory). Both stay empty when the source is not this
+# extension at all.
+#
+#   plugin  the single file under rex/lua, which is what this build installs;
+#   shim    init.lua itself, the fallback the loader registers when the plugin
+#           raises, so the copy is installed but did not load;
+#   legacy  lua/gascity/*.lua, the multi-file tree an older build installed.
+#
+# A source is classified by its shape, not by asking the filesystem: the probe
+# only reports actions that loaded, so a source whose file is gone never
+# appears here (the config would have failed to load instead).
+classify_live_source() { # classify_live_source <source>
+  _source=$1
+  live_kind=
+  live_root=
+  case "$_source" in
+    */rex/lua/gascity.lua)   live_kind=plugin; live_root=${_source%/rex/lua/gascity.lua} ;;
+    */rex/lua/gascity.lua:*) live_kind=plugin; live_root=${_source%/rex/lua/gascity.lua:*} ;;
+    */init.lua)              live_kind=shim;   live_root=${_source%/init.lua} ;;
+    */init.lua:*)            live_kind=shim;   live_root=${_source%/init.lua:*} ;;
+    */lua/gascity/*)         live_kind=legacy; live_root=${_source%%/lua/gascity/*} ;;
+  esac
+}
+
+# probe_config: load the config in the local rex binary and keep its report.
+# Sets probe_ok, probe_json and probe_err. A config file that does not exist
+# loads nothing, so the probe is skipped instead of being reported as an error.
+probe_config() {
+  probe_ok=
   probe_json=
-fi
+  probe_err=
+  if [ ! -e "$config_file" ]; then
+    probe_ok=1
+    probe_json='{"actions":[]}'
+  elif probe_json=$(rex config check --json 2>&1); then
+    probe_ok=1
+  else
+    probe_err=$probe_json
+    probe_json=
+  fi
+}
 
-# A config that does not load is not this installer's to repair: writing more
-# into it would only make the complaint harder to find.
-if [ -z "$probe_ok" ]; then
-  [ -z "$probe_err" ] || printf '%s\n' "$probe_err" >&2
-  die "the Rex config does not load, so nothing was written"
-fi
-
-live_root=
-live_path=
-loads=
-if [ -n "$probe_ok" ]; then
-  tmpdir=${TMPDIR:-/tmp}; tmpdir=${tmpdir%/}
-  probe_file=$(mktemp "$tmpdir/gascity-ui-probe.XXXXXX") || die "cannot create a temporary file"
-  printf '%s\n' "$probe_json" > "$probe_file"
-  sources=$(
-    awk '
+# read_live: from probe_json, set live_path, live_kind, live_root, and loads
+# (1 only when a gascity_ action came from a copy of this extension).
+read_live() {
+  live_path=
+  live_kind=
+  live_root=
+  loads=
+  [ -n "$probe_json" ] || return 0
+  _first_src=$(
+    printf '%s\n' "$probe_json" | awk '
       /"name"[[:space:]]*:/ {
         n = $0
         sub(/.*"name"[[:space:]]*:[[:space:]]*"/, "", n)
@@ -329,35 +351,49 @@ if [ -n "$probe_ok" ]; then
         s = $0
         sub(/.*"source"[[:space:]]*:[[:space:]]*"/, "", s)
         sub(/".*/, "", s)
-        if (cur ~ /^gascity_/) printf "%s\t%s\n", cur, s
+        if (cur ~ /^gascity_/) { print s; exit }
       }
-    ' "$probe_file"
+    '
   )
-  rm -f "$probe_file"
-  first_src=$(
-    printf '%s\n' "$sources" | awk -F'\t' 'NF { print $2; exit }'
-  )
-  if [ -n "$first_src" ]; then
-    loads=1
-    live_path=${first_src%:*}
-    # The extension is one file, init.lua, so the loaded copy is the directory
-    # that holds it. A cache tree written by the multi-file extension
-    # registered its actions from lua/gascity/*.lua instead; keep reading that
-    # shape, because those records outlive this build.
-    case "$live_path" in
-      */init.lua)      live_root=${live_path%/init.lua} ;;
-      */lua/gascity/*) live_root=${live_path%%/lua/gascity/*} ;;
-      *)               live_root= ;;
-    esac
-    [ -n "$live_root" ] || die "the config loads a gascity_ action from an unexpected source: $live_path"
-  fi
+  [ -n "$_first_src" ] || return 0
+  live_path=${_first_src%:*}
+  classify_live_source "$live_path"
+  [ -n "$live_kind" ] || return 0
+  loads=1
+}
+
+probe_config
+
+# A config that does not load is not this installer's to repair: writing more
+# into it would only make the complaint harder to find.
+if [ -z "$probe_ok" ]; then
+  [ -z "$probe_err" ] || printf '%s\n' "$probe_err" >&2
+  die "the Rex config does not load, so nothing was written"
+fi
+
+read_live
+# A gascity_ action from a source that is not this extension is not something
+# this installer understands, so it writes nothing.
+if [ -n "$live_path" ] && [ -z "$live_kind" ]; then
+  die "the config loads a gascity_ action from an unexpected source: $live_path"
+fi
+
+# The shim means the loader registered init.lua because the plugin raised: the
+# copy at that path is installed but does not load, so a refresh must replace
+# it instead of trusting it.
+repair=
+if [ "$live_kind" = shim ] && [ "$live_root" = "$installed_root" ]; then
+  repair=1
+  warn "the extension at $installed_root is installed but failed to load; the loader fell back to init.lua"
 fi
 
 case "$live_root" in
   "")
     : ;; # nothing loaded: install the stub, then try the reference block
   "$installed_root")
-    if [ -n "$from_source" ]; then
+    if [ -n "$repair" ]; then
+      : # fall through to the install: this tree does not load
+    elif [ -n "$from_source" ]; then
       # --from-source refreshes the tree in place. The config already loads this
       # path, so a changed checkout must not be mistaken for a finished install.
       note "the extension is loaded from $installed_root (version $version); refreshing it from source"
@@ -410,9 +446,15 @@ stage_tree() {
   # Keep the previous tree until the new one loads. A checkout with a Lua error
   # must not replace a tree that works: the config that already loads this path
   # is the probe, so a broken candidate fails here and the old tree comes back.
+  # A plugin that raises is not a failed `rex config check` (the loader falls
+  # back to init.lua), so the candidate has to be classified, not just loaded.
   if [ -d "$_old" ] && [ -n "$loads" ] && [ "$live_root" = "$installed_root" ] &&
      command -v rex >/dev/null 2>&1; then
-    if ! rex config check "$config_file" >/dev/null 2>&1; then
+    if ! (
+      probe_config
+      read_live
+      [ -n "$probe_ok" ] && [ -n "$live_kind" ] && [ "$live_kind" != shim ] && [ "$live_root" = "$installed_root" ]
+    ); then
       rm -rf "$_parent/ui"
       mv "$_old" "$_parent/ui" || true
       die "the new extension tree does not load; the previous tree was restored"
@@ -438,7 +480,7 @@ if [ -n "$from_source" ]; then
   stage_tree "$script_dir"
   note "installed the extension from $script_dir"
 else
-  [ -f "$installed_root/version" ] && [ "$(tr -d '[:space:]' < "$installed_root/version")" = "$version" ] &&
+  [ -z "$repair" ] && [ -f "$installed_root/version" ] && [ "$(tr -d '[:space:]' < "$installed_root/version")" = "$version" ] &&
     [ -f "$installed_root/init.lua" ] && { note "the extension is already installed at $installed_root"; tree_installed=1; }
 
   if [ -z "$tree_installed" ]; then
