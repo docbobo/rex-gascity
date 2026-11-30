@@ -66,11 +66,11 @@ rex = {
 -- Appending to the same chunk puts its locals in scope.
 local chunk = assert(
 	(loadstring or load)(
-		src .. "\nreturn read_answer, marked_script, probe",
+		src .. "\nreturn read_answer, marked_script, probe, run_command",
 		"ui-init"
 	)
 )
-local read_answer, marked_script, probe = chunk()
+local read_answer, marked_script, probe, run_command = chunk()
 
 local function fail(message)
 	io.stderr:write("check-ui-probe: " .. message .. "\n")
@@ -127,6 +127,51 @@ if mode == "call" then
 	end
 	if format.args.args.format ~= "text" or format.args.args.trim ~= true then
 		fail("the format call did not ask for trimmed text")
+	end
+	os.exit(0)
+end
+
+-- run_command passes `--city` before the discovered words, so a pane that
+-- inherits a GC city variable cannot target a different city than the one the
+-- item was discovered for. It keeps the city as the pane's working directory.
+if mode == "runcommand" then
+	local captured
+	local srv = {
+		session = {
+			new_layer = function()
+				return { block_ids = { "layer-1" } }
+			end,
+		},
+		call = function() end,
+	}
+	rex.server = function()
+		return srv
+	end
+	rex.layout = {
+		block = function(spec)
+			captured = spec
+			return spec
+		end,
+	}
+	run_command({ session_id = "sess-1", server = "elsewhere" }, "/the/city", {
+		id = "d1",
+		title = "Discovery",
+		words = { "rex", "discovery" },
+	})
+	if captured == nil then
+		fail("run_command did not build a pane layout")
+	end
+	local opts = captured.options
+	if opts == nil or opts.cwd ~= "/the/city" then
+		fail("run_command did not keep the city as the pane working directory")
+	end
+	local cmd = opts.command
+	local script = cmd and cmd[3]
+	if type(script) ~= "string" then
+		fail("run_command did not put a shell script in the pane")
+	end
+	if not script:find("exec \"$gc\" '--city' '/the/city' 'rex'", 1, true) then
+		fail("run_command did not pass --city before the discovered words: " .. script)
 	end
 	os.exit(0)
 end
@@ -203,6 +248,9 @@ fi
 "$lua" "$work/driver.lua" "$init" call ||
 	fail "the probe read the screen without the documented block-method shape"
 
+"$lua" "$work/driver.lua" "$init" runcommand ||
+	fail "run_command does not pass the discovered city to gc"
+
 # A missing command reports 127 through the end marker instead of exiting
 # before it: the same script with a body that fails.
 cat >"$work/fail.sh" <<'SH'
@@ -226,6 +274,39 @@ if command -v timeout >/dev/null 2>&1; then
 	timeout 5 sh "$work/fail.sh" >"$work/fail.out" 2>"$work/fail.err" || true
 	grep -q '<<gascity-end 127>>' "$work/fail.out" ||
 		fail "a body that exits 127 skipped the end marker"
+fi
+
+# A diagnostic on stderr must stay out of the marker stream. The body runs in a
+# subshell whose stdout alone is encoded; a `grep` on an unreadable binding
+# writes its diagnostic to stderr and still exits zero, so leaving stderr in the
+# block's stream lets read_answer decode the diagnostic as part of the answer.
+"$lua" - "$init" "$work/diag.sh" <<'LUA' || fail "the diagnostic body could not be written"
+local init, path = arg[1], arg[2]
+local src = assert(io.open(init, "r")):read("*a")
+rex = {
+	action = function() end,
+	log = function() end,
+	exec = function() end,
+	json = { encode = function() end, decode = function() end },
+}
+local chunk = assert((loadstring or load)(src .. "\nreturn marked_script", "ui-init"))
+local marked_script = chunk()
+local out = assert(io.open(path, "w"))
+out:write(marked_script({
+	"echo 'grep: cannot read: Permission denied' >&2",
+	"printf '{\"a\":1}\\n{\"b\":2}\\n'",
+}))
+out:close()
+LUA
+if command -v timeout >/dev/null 2>&1; then
+	# A terminal gives a block one stream: merge stderr into stdout here so the
+	# test sees what read_answer sees.
+	timeout 5 sh "$work/diag.sh" >"$work/diag.out" 2>&1 || true
+	if sed -n '/<<gascity-begin>>/,/<<gascity-end/p' "$work/diag.out" | grep -q 'Permission denied'; then
+		fail "a stderr diagnostic reached the probe markers and would be decoded with the answer"
+	fi
+	"$lua" "$work/driver.lua" "$init" read <"$work/diag.out" ||
+		fail "a stderr diagnostic corrupted the probe answer"
 fi
 
 echo "check-ui-probe: the probe encodes its answer and reads it back with its newlines"

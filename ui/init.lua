@@ -99,7 +99,11 @@ local function marked_script(body)
 	for _, line in ipairs(body) do
 		lines[#lines + 1] = line
 	end
-	lines[#lines + 1] = ') > "$tmp"'
+	-- Encode stdout alone. Diagnostics on stderr (a `grep` on an unreadable
+	-- binding, say) can still exit zero, and a block gives them the same
+	-- screen as stdout: leaving them in would let read_answer decode them with
+	-- the answer. The body's status still reports a failure.
+	lines[#lines + 1] = ') > "$tmp" 2>/dev/null'
 	lines[#lines + 1] = "status=$?"
 	lines[#lines + 1] = "base64 < \"$tmp\" | tr -d '\\n'"
 	lines[#lines + 1] = "printf '\\n'"
@@ -941,7 +945,10 @@ end
 ---@param command GascityCommand
 ---@return any
 local function run_command(ctx, city_root, command)
-	local words = {}
+	-- Name the city explicitly, in the same order as gc(): an inherited city
+	-- environment variable in the pane would otherwise target another city
+	-- than the one the command was discovered for.
+	local words = { sh_quote("--city"), sh_quote(city_root) }
 	for _, word in ipairs(command.words or {}) do
 		words[#words + 1] = sh_quote(word)
 	end
