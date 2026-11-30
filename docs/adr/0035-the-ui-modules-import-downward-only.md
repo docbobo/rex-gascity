@@ -47,11 +47,14 @@ scan; it does not execute the modules. The check plants one violation per rule
 (an upward require, the plugin imported from a kernel module, a `rex.` token in
 `wire.lua`) and keeps `kernel/gc.lua` requiring `kernel/exec.lua` green.
 
-The plugin resolves its own directory and prepends `<dir>/?.lua` to
-`package.path` before its `require`s. The shim loads the plugin with
-`loadfile` and never touches the search path; a driver that `require`s the
-plugin already has it. Doing the resolution in the plugin makes both loaders
-work without teaching `ui/init.lua` the module layout.
+The plugin resolves its own directory and installs a `require` loader that
+maps every `gascity.*` name to that directory's files by literal path, so
+`require` caches each module in `package.loaded` as usual; it never inserts
+that directory into `package.path` (Lua splits `package.path` at `;`, so an
+install directory containing one would miss its modules). The shim loads the
+plugin with `loadfile` and never touches the search path; a driver that
+`require`s the plugin already has it. Doing the resolution in the plugin makes
+both loaders work without teaching `ui/init.lua` the module layout.
 
 The tested seam is the module itself. `pack/tests/check-ui-probe.sh` requires
 `gascity.wire` for the wire functions and loads the plugin chunk only for
