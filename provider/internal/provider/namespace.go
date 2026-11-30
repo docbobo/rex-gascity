@@ -1,5 +1,9 @@
 package provider
 
+import (
+	"github.com/docbobo/rex-gascity/internal/cityscope"
+)
+
 // Namespace is the city namespace a Provider works in: where its state lives
 // and which Rex session labels it accepts. It holds two ordered lists, both
 // canonical first:
@@ -24,11 +28,11 @@ type Namespace struct {
 // deduplicated. It fails if any state dir cannot be resolved, so a caller never
 // silently drops a namespace.
 func NewNamespace(cities []string) (Namespace, error) {
-	dirs, err := StateDirs(cities)
+	scope, err := cityscope.ResolveCities(env(), cities, cityLabels)
 	if err != nil {
 		return Namespace{}, err
 	}
-	return Namespace{dirs: dirs, labels: SessionLabels(cities)}, nil
+	return Namespace{dirs: scope.Dirs(), labels: scope.Labels()}, nil
 }
 
 // NewNamespaceForDirs builds a Namespace from already-resolved state dirs. It
@@ -52,13 +56,11 @@ func NewNamespaceForDirs(dirs ...string) Namespace {
 // sibling city namespaces a pinned controller wrote under are appended after
 // the canonical candidates.
 func NamespaceForCaller() (city string, ns Namespace, err error) {
-	city = CityFromEnv()
-	cities := CityCandidates()
-	if cityPin() == "" {
-		cities = append(cities, SiblingCityNamespaces(cities)...)
+	scope, err := cityscope.Resolve(env(), cityLabels)
+	if err != nil {
+		return "", Namespace{}, err
 	}
-	ns, err = NewNamespace(cities)
-	return city, ns, err
+	return scope.City(), Namespace{dirs: scope.Dirs(), labels: scope.Labels()}, nil
 }
 
 // CanonicalDir returns the state dir that takes writes and the lock, or ""
