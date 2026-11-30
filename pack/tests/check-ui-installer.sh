@@ -125,6 +125,8 @@ fi
 
 if [ -n "$json" ]; then
   src=
+  # JSON-encode a value: a quote or backslash in TMPDIR must not truncate it.
+  json_str() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
   if [ -n "${FAKE_REX_SOURCE:-}" ]; then
     # A row of the shared live-source fixture, reported verbatim.
     src=$FAKE_REX_SOURCE
@@ -137,12 +139,12 @@ if [ -n "$json" ]; then
       src=$root/rex/lua/gascity.lua:296
     fi
   fi
-  printf '{"path":"%s","exists":true,"bindings":1,"removals":0,"modes":0,"actions":[\n' "$cfg"
+  printf '{"path":"%s","exists":true,"bindings":1,"removals":0,"modes":0,"actions":[\n' "$(json_str "$cfg")"
   if [ -z "$src" ]; then
     printf '{"name":"other","kind":"lua","source":"init.lua:1"}\n'
   else
     printf '{"name":"other","kind":"lua","source":"init.lua:1"},\n'
-    printf '{"name":"%s","kind":"lua","source":"%s"}\n' "${FAKE_REX_NAME:-gascity_control_center}" "$src"
+    printf '{"name":"%s","kind":"lua","source":"%s"}\n' "$(json_str "${FAKE_REX_NAME:-gascity_control_center}")" "$(json_str "$src")"
   fi
   printf ']}\n'
   exit 0
@@ -710,6 +712,7 @@ grep -qF -- '-- >>> rex-gascity-ui' "$cfg" || fail "$name: the reference block w
 
 new_case fresh-plugin-fails
 printf '%s\n' '-- existing config' > "$cfg"
+before=$(cat "$cfg")
 bad_root=$work/case-$case_no
 bad_tree=$bad_root/ui
 mkdir -p "$bad_tree"
@@ -728,6 +731,7 @@ tar -czf "$bad_releases/gascity-ui.tar.gz" -C "$bad_root" ui || fail "$name: can
 ) || fail "$name: cannot checksum the tarball"
 case_releases=$work/case-$case_no-releases
 expect_fail
+[ "$(cat "$cfg")" = "$before" ] || fail "$name: the original config was not restored"
 [ "$(count_block "$cfg")" = 0 ] || fail "$name: the block survived the rollback"
 grep -q 'loaded from' "$work/out.txt" || fail "$name: the probe failure was not reported"
 
@@ -737,9 +741,39 @@ grep -q 'loaded from' "$work/out.txt" || fail "$name: the probe failure was not 
 
 new_case wrong-action
 printf '%s\n' '-- existing config' > "$cfg"
+before=$(cat "$cfg")
 FAKE_REX_NAME=gascity_mail_mayor expect_fail
+[ "$(cat "$cfg")" = "$before" ] || fail "$name: the original config was not restored"
 [ "$(count_block "$cfg")" = 0 ] || fail "$name: the block survived the rollback"
 [ ! -e "$installed/init.lua" ] || fail "$name: the rejected tree was left behind"
 grep -q 'instead of' "$work/out.txt" || fail "$name: the wrong action was not reported"
+
+# --- case 29: a config that fails to load after the append restores the tree
+# `rex config check` fails, and the staged candidate must not stay behind or
+# take the previous tree with it.
+
+new_case config-check-fails
+printf '%s\n' '-- existing config' > "$cfg"
+expect_ok
+good_tree=$(snapshot_tree "$installed")
+# Remove the block and the backup so the next run appends again, and leave the
+# tree in place so the run saves it aside before staging the candidate.
+printf '%s\n' '-- existing config' > "$cfg"
+rm -f "$cfg.rex-gascity-ui.bak"
+before=$(cat "$cfg")
+FAKE_REX_FAIL_APPEND=1 expect_fail
+[ "$(cat "$cfg")" = "$before" ] || fail "$name: the config was not restored"
+[ "$(snapshot_tree "$installed")" = "$good_tree" ] || fail "$name: the previous tree was not restored"
+
+# --- case 30: the config-check rollback keeps a fresh install's tree --------
+# Nothing was installed before, so there is no previous tree to restore; the
+# staged one is removed and the config goes back to its original bytes.
+
+new_case config-check-fails-fresh
+printf '%s\n' '-- existing config' > "$cfg"
+before=$(cat "$cfg")
+FAKE_REX_FAIL_APPEND=1 expect_fail
+[ "$(cat "$cfg")" = "$before" ] || fail "$name: the config was not restored"
+[ ! -e "$installed/init.lua" ] || fail "$name: the rejected tree was left behind"
 
 echo "check-ui-installer: ok ($case_no cases)"

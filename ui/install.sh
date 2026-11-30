@@ -483,8 +483,10 @@ stage_tree() {
       [ -n "$probe_ok" ] && [ -n "$loads" ] && [ "$live_kind" = plugin ] && [ "$live_root" = "$installed_root" ]
     ); then
       rm -rf "$_parent/ui"
-      mv "$_old" "$_parent/ui" || true
-      die "the new extension tree does not load; the previous tree was restored"
+      if mv "$_old" "$_parent/ui"; then
+        die "the new extension tree does not load; the previous tree was restored"
+      fi
+      die "the new extension tree does not load, and the previous one could not be restored; it is saved at $_old"
     fi
   fi
   # Keep the previous tree until the caller confirms the config points at the
@@ -492,11 +494,30 @@ stage_tree() {
   if [ -d "$_old" ]; then
     staged_old=$_old
   fi
+  staged_new=1
 }
 
 # commit_tree: the staged tree's old copy is no longer needed.
 commit_tree() {
-  [ -z "$staged_old" ] || { rm -rf "$staged_old"; staged_old=; }
+  [ -z "$staged_old" ] || rm -rf "$staged_old"
+  staged_old=
+  staged_new=
+}
+
+# rollback_tree: remove the tree this run staged and put back the one it
+# replaced. A tree this run did not stage is never touched.
+rollback_tree() {
+  [ -n "$staged_new" ] || return 0
+  rm -rf "$installed_root"
+  if [ -n "$staged_old" ] && [ -d "$staged_old" ]; then
+    if mv "$staged_old" "$installed_root"; then
+      note "the previous extension tree was restored"
+    else
+      warn "could not restore the previous extension tree; it is saved at $staged_old"
+    fi
+  fi
+  staged_old=
+  staged_new=
 }
 
 sha256_of() {
@@ -512,6 +533,7 @@ work=$(mktemp -d "$tmpdir/gascity-ui.XXXXXX") || die "cannot create a temporary 
 trap 'rm -rf "$work"; [ -z "${staged_old:-}" ] || rm -rf "$staged_old"' EXIT
 
 staged_old=
+staged_new=
 tree_installed=
 if [ -n "$from_source" ]; then
   stage_tree "$script_dir"
@@ -787,6 +809,7 @@ fi
 # touching the running server, so a bad edit fails here instead of at the next
 # restart.
 if ! check_out=$(rex config check "$config_file" 2>&1); then
+  rollback_tree
   restore_backup "does not load after the append"
   [ -z "$check_out" ] || warn "$check_out"
   die "the reference block was not added"
@@ -800,11 +823,7 @@ read_live
 if [ -z "$probe_ok" ] || [ -z "$loads" ] || [ "$live_kind" != plugin ] || [ "$live_root" != "$installed_root" ]; then
   # Do not leave the staged candidate behind: a retry would reuse it and fail
   # the same way. Restore the tree it replaced when there was one.
-  rm -rf "$installed_root"
-  if [ -n "$staged_old" ] && [ -d "$staged_old" ]; then
-    mv "$staged_old" "$installed_root" || true
-  fi
-  staged_old=
+  rollback_tree
   restore_backup "does not load the plugin after the append"
   die "the reference block was added, but the extension loaded from ${live_path:-nothing} instead of $installed_root"
 fi

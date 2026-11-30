@@ -50,6 +50,8 @@ check_rules() {
   # tripwire, not a proof of a write: it flags the staging entry point or the
   # config-block marker outside the installer, where a second writer would
   # have to copy them. The doctor delegates its --fix to the installer.
+  [ -f "$_ui/install.sh" ] ||
+    fail "$_ui/install.sh is missing; it is the only host-side writer"
   _writers=$(
     {
       find "$_ui" -type f ! -path "$_ui/install.sh" \
@@ -133,6 +135,11 @@ case_dir=$work/writer
 seed "$case_dir"
 printf '%s\n' '#!/bin/sh' 'stage_tree() { :; }' >"$case_dir/ui/write.sh"
 expect_red "a second script that stages the cache tree" "$case_dir" "rule 3"
+
+case_dir=$work/no-installer
+seed "$case_dir"
+rm "$case_dir/ui/install.sh"
+expect_red "a tree without ui/install.sh" "$case_dir" "rule 3"
 
 case_dir=$work/writer-space
 seed "$case_dir"

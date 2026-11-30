@@ -17,13 +17,16 @@ The extension is two Lua files and both live under `ui/`:
   `gascity_control_center`.
 - `ui/init.lua` — the shim Rex loads. It resolves its own directory from
   `debug.getinfo(1, "S").source`, loads `<root>/rex/lua/gascity.lua` with
-  `loadfile`, and calls `setup({})`. On failure it registers a one-item "Gas
-  City UI failed to load" action instead of raising into the user's config.
-  This is why a broken plugin cannot take the rest of the config down; keep
-  the body out of this file (ADR-0034).
+  `loadfile`, and calls `plugin.setup({})`. The `setup` argument is unused by
+  this implementation; `AmberPluginContext` (below) describes the Amber host
+  contract, not something the shim passes. On failure it registers a one-item
+  "Gas City UI failed to load" action instead of raising into the user's
+  config. This is why a broken plugin cannot take the rest of the config down;
+  keep the body out of this file (ADR-0034).
 
 `ui/types/rex.lua` declares the Rex API and `ui/types/amber.lua` declares the
-`AmberPluginContext` record the plugin's `setup` receives. `.luarc.json`
+`AmberPluginContext` record the Amber host passes to `setup`; a Rex config load
+calls `setup({})` and reads none of it. `.luarc.json`
 adds `ui/rex/lua/?.lua` to `runtime.path` (a list of module-search patterns)
 so LuaLS resolves the plugin module. `ui/install.sh` is
 the only host-side writer: it stages `<cache>/<version>/ui/` and writes the
