@@ -79,6 +79,11 @@ type verdictRow struct {
 	baseStatus programStatusSnapshot
 	baseScreen screenFixture
 
+	// late-turn inputs: the screen sampled before the backoff, and whether
+	// there is a sample at all.
+	settledScreen string
+	settledOK     bool
+
 	want          paneVerdict
 	wantErr       bool        // idle: the screen read error is returned
 	wantSource    NudgeSource // turn
@@ -153,6 +158,10 @@ var turnRows = []verdictRow{
 	{name: "turn: baseline record, screen changed", ask: askTurn, baseStatus: recAt("idle", turnT0), baseScreen: screenText("a"), status: recAt("idle", turnT0), screen: screenText("b"), want: verdictWaiting},
 	{name: "turn: baseline record, poll has none", ask: askTurn, baseStatus: rec("idle"), baseScreen: screenText("a"), status: noRecord, screen: screenText("b"), want: verdictWaiting},
 	{name: "turn: no record, screen changed", ask: askTurn, baseStatus: noRecord, baseScreen: screenText("prompt>"), status: noRecord, screen: screenText("prompt> hello"), want: verdictBusy, wantSource: NudgeSourceFormatPoll, wantBaseReads: 1, wantReads: 1},
+	// The typed seed's own echo changes the screen. A composer that still
+	// holds a draft means the submit did not land, so it is not a turn.
+	{name: "turn: no record, composer still holds the draft", ask: askTurn, baseStatus: noRecord, baseScreen: screenText("pi v1\n❯ "), status: noRecord, screen: screenText("pi v1\n❯ [Pasted text #1 +118 lines]"), want: verdictWaiting, wantBaseReads: 1, wantReads: 1},
+	{name: "turn: no record, composer cleared and busy marker", ask: askTurn, baseStatus: noRecord, baseScreen: screenText("pi v1\n❯ "), status: noRecord, screen: screenText("✻ Working…\n❯ \n  esc to interrupt"), want: verdictBusy, wantSource: NudgeSourceFormatPoll, wantBaseReads: 1, wantReads: 1},
 	{name: "turn: no record, screen unchanged", ask: askTurn, baseStatus: noRecord, baseScreen: screenText("prompt>"), status: noRecord, screen: screenText("prompt>"), want: verdictWaiting, wantBaseReads: 1, wantReads: 1},
 	{name: "turn: no baseline record, poll record working", ask: askTurn, baseStatus: noRecord, baseScreen: screenText("prompt>"), status: rec("working"), screen: screenText("prompt>"), want: verdictBusy, wantSource: NudgeSourceProgramStatus, wantBaseReads: 1, wantReads: 0},
 	{name: "turn: no baseline record, poll record idle, screen changed", ask: askTurn, baseStatus: noRecord, baseScreen: screenText("prompt>"), status: rec("idle"), screen: screenText("prompt> hello"), want: verdictBusy, wantSource: NudgeSourceFormatPoll, wantBaseReads: 1, wantReads: 1},
@@ -161,7 +170,35 @@ var turnRows = []verdictRow{
 	{name: "late turn: working", ask: askLateTurn, status: rec("working"), screen: screenText("a"), want: verdictBusy},
 	{name: "late turn: blocked", ask: askLateTurn, status: rec("blocked"), screen: screenText("a"), want: verdictBusy},
 	{name: "late turn: idle", ask: askLateTurn, status: rec("idle"), screen: screenText("a"), want: verdictWaiting},
-	{name: "late turn: no record", ask: askLateTurn, status: noRecord, screen: screenText("a"), want: verdictWaiting},
+	{name: "late turn: no record", ask: askLateTurn, status: noRecord, settledScreen: "a", settledOK: true, screen: screenText("a"), want: verdictWaiting, wantReads: 1},
+	// Without a status record the screen is the only late-turn evidence: a
+	// busy marker means the earlier submit started a turn still running.
+	{name: "late turn: no record, busy marker", ask: askLateTurn, status: noRecord, settledScreen: "working\n", settledOK: true, screen: screenText("working\n  esc to interrupt"), want: verdictBusy, wantReads: 1},
+	{name: "late turn: no record, empty composer and busy marker", ask: askLateTurn, status: noRecord, settledScreen: "❯ ", settledOK: true, screen: screenText("❯ \n  esc to interrupt"), want: verdictBusy, wantReads: 1},
+	// A composer that still holds a draft outranks a busy marker, which can
+	// be the draft's own text: the earlier submit did not land.
+	{name: "late turn: no record, draft holds the seed", ask: askLateTurn, status: noRecord, settledScreen: "❯ ", settledOK: true, screen: screenText("❯ [Pasted text #1 +118 lines]\n  esc to interrupt"), want: verdictWaiting, wantReads: 1},
+	// A busy marker already on the settled screen is scrollback, not a turn
+	// that started during the backoff: the resend may proceed.
+	{name: "late turn: no record, unchanged stale marker", ask: askLateTurn, status: noRecord, settledScreen: busyScreen, settledOK: true, screen: screenText(busyScreen), want: verdictWaiting, wantReads: 1},
+	// An unrelated line changing around an unchanged marker is not new busy
+	// evidence: the marker was already there when the submit was written.
+	{name: "late turn: no record, stale marker and unrelated change", ask: askLateTurn, status: noRecord, settledScreen: busyScreen + "\nloading", settledOK: true, screen: screenText(busyScreen + "\nready"), want: verdictWaiting, wantReads: 1},
+	// A settled draft can show the seed's own marker text; the turn that then
+	// starts clears the composer and shows the marker as live activity.
+	{name: "late turn: no record, draft-owned marker then running", ask: askLateTurn, status: noRecord, settledScreen: "❯ explain esc to interrupt", settledOK: true, screen: screenText("❯ \n  esc to interrupt"), want: verdictBusy, wantReads: 1},
+	// A marker above the draft is prior turn evidence even though the draft
+	// itself is not: initialization clearing only the draft must not resend.
+	{name: "late turn: no record, marker above the draft", ask: askLateTurn, status: noRecord, settledScreen: "esc to interrupt\n❯ prime prompt", settledOK: true, screen: screenText("esc to interrupt\n❯ "), want: verdictWaiting, wantReads: 1},
+	// The draft text also occurs inside the footer hint. Only the draft row
+	// is draft-owned; the footer copy is carried over, and no second marker
+	// appeared, so this is not a new turn.
+	{name: "late turn: no record, draft text also in footer", ask: askLateTurn, status: noRecord, settledScreen: "❯ interrupt\nesc to interrupt", settledOK: true, screen: screenText("❯ \nesc to interrupt"), want: verdictWaiting, wantReads: 1},
+	// A marker the settled sample already carried is scrollback, but a footer
+	// drawn after the window adds a second marker line: the turn started.
+	{name: "late turn: no record, carried marker and a new footer", ask: askLateTurn, status: noRecord, settledScreen: "esc to interrupt\n❯ press enter", settledOK: true, screen: screenText("esc to interrupt\n❯ \n  esc to interrupt"), want: verdictBusy, wantReads: 1},
+	// With no settled sample only the status record decides.
+	{name: "late turn: no record, no settled sample", ask: askLateTurn, status: noRecord, screen: screenText(busyScreen), want: verdictWaiting, wantReads: 0},
 	// D5: the resend ladder does not trim the status state.
 	{name: "D5 late turn: padded working record", ask: askLateTurn, status: rec(" working "), screen: screenText("a"), want: verdictWaiting},
 }
@@ -312,7 +349,7 @@ func TestPaneStateVerdict(t *testing.T) {
 				base = turnBaseline(base)
 				got, source = turnVerdict(base, o)
 			case askLateTurn:
-				got = lateTurnVerdict(o)
+				got = lateTurnVerdict(row.settledScreen, row.settledOK, o)
 			default:
 				t.Fatalf("unknown question %q", row.ask)
 			}

@@ -65,6 +65,14 @@ type paneTextResult struct {
 	GateStop *startupGateStop
 }
 
+// confirmSample is the screen the last confirmation poll observed, and whether
+// it observed one. A pane with a status record may never read the screen, so
+// the sample can be absent.
+type confirmSample struct {
+	screen string
+	ok     bool
+}
+
 // inputGate is checked right before input reaches the pane. The startup dialog
 // gate (nudge_delivery.go) is the one implementation.
 type inputGate interface {
@@ -84,7 +92,14 @@ type inputGate interface {
 func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) paneTextResult {
 	var res paneTextResult
 	res.Attempts = make([]paneTextAttempt, 0, 1+len(req.Backoffs))
+	// settledScreen is the screen the last confirmation poll observed, and
+	// whether it observed one. The late-turn check compares against it so a
+	// turn that starts between the poll and the backoff is still detected.
+	var sample confirmSample
+	var settledScreen string
+	settledOK := false
 	for attempt := 1; ; attempt++ {
+		sample = confirmSample{}
 		var backoff time.Duration
 		if attempt > 1 {
 			backoff = req.Backoffs[attempt-2]
@@ -98,7 +113,7 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 			if err != nil {
 				snap = programStatusSnapshot{}
 			}
-			if lateTurnVerdict(p.observePane(ctx, req.Binding, snap)) == verdictBusy {
+			if lateTurnVerdict(settledScreen, settledOK, p.observePane(ctx, req.Binding, snap)) == verdictBusy {
 				res.LateTurn = true
 				return res
 			}
@@ -140,7 +155,7 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 				}
 			}
 		}
-		report, err := p.deliverPaneTextOnce(ctx, req.Binding, req.Text, req.Mode, req.Gate, req.GuardComposerDraft, attempt)
+		report, err := p.deliverPaneTextOnce(ctx, req.Binding, req.Text, req.Mode, req.Gate, req.GuardComposerDraft, attempt, &sample)
 		res.Report, res.Err = report, err
 		res.Attempts = append(res.Attempts, paneTextAttempt{Attempt: attempt, Backoff: backoff, Report: report, Err: err})
 		// A startup dialog gate stopped the attempt before an input call: no
@@ -166,6 +181,7 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 		if attempt-1 >= len(req.Backoffs) {
 			return res
 		}
+		settledScreen, settledOK = sample.screen, sample.ok
 	}
 }
 
@@ -180,7 +196,7 @@ var errBeforeTyping = errors.New("before typing")
 // deadline, and the confirmation poll. It takes a binding, not a name, so
 // startup delivery types into the pane it launched, not whatever a name
 // lookup resolves to after a concurrent stop and start of the same name.
-func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, text string, mode NudgeMode, gate inputGate, guardComposerDraft bool, attempt int) (NudgeReport, error) {
+func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, text string, mode NudgeMode, gate inputGate, guardComposerDraft bool, attempt int, sample *confirmSample) (NudgeReport, error) {
 	name := string(binding.Name)
 	// Startup delivery enters here without NudgeReport, so the UTF-8 check
 	// runs again: no caller can type corrupted text.
@@ -352,7 +368,16 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 		if snapshot.Present {
 			report.State, report.Kind = snapshot.State, snapshot.Kind
 		}
-		if verdict, source := turnVerdict(base, p.observePane(ctx, binding, snapshot)); verdict == verdictBusy {
+		obs := p.observePane(ctx, binding, snapshot)
+		verdict, source := turnVerdict(base, obs)
+		// The last confirmation observation is the resend ladder's baseline:
+		// a turn that starts between this poll and the backoff still shows as
+		// a busy marker the sample did not have. Record every poll, including
+		// a failed read: keeping an earlier poll's screen would let the late
+		// check compare against a baseline the last poll did not observe.
+		s, ok := obs.screen.sample()
+		*sample = confirmSample{screen: s, ok: ok}
+		if verdict == verdictBusy {
 			report.Source = source
 			report.Confirmed = true
 			report.Confirm = time.Since(confirmStart)
