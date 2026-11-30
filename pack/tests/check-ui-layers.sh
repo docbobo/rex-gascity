@@ -52,11 +52,13 @@ check_rules() {
   # installer and copies none of it.
   _writers=$(
     {
-      find "$_ui" -type f ! -path "$_ui/install.sh" -print
-      [ -d "$_root/pack/doctor/rex-ui" ] &&
-        find "$_root/pack/doctor/rex-ui" -type f -print
-    } 2>/dev/null |
-      xargs grep -l -E 'stage_tree|>>> rex-gascity-ui' 2>/dev/null || true
+      find "$_ui" -type f ! -path "$_ui/install.sh" \
+        -exec grep -l -E 'stage_tree|>>> rex-gascity-ui' {} + 2>/dev/null || true
+      if [ -d "$_root/pack/doctor/rex-ui" ]; then
+        find "$_root/pack/doctor/rex-ui" -type f \
+          -exec grep -l -E 'stage_tree|>>> rex-gascity-ui' {} + 2>/dev/null || true
+      fi
+    }
   )
   [ -z "$_writers" ] ||
     fail "$_root: $_writers writes the cache tree or the config block; ui/install.sh is the only host-side writer"
@@ -64,8 +66,8 @@ check_rules() {
   # Rule 4: the editor resolves the plugin through .luarc.json, and the
   # plugin context record is declared for LuaLS.
   [ -f "$_root/.luarc.json" ] || fail "$_root: .luarc.json is missing"
-  grep -q -E '"runtime\.path"[[:space:]]*:[[:space:]]*"\./ui"' "$_root/.luarc.json" ||
-    fail "$_root: .luarc.json has no \"runtime.path\": \"./ui\"; LuaLS cannot resolve the plugin"
+  grep -q -E '"runtime\.path"[[:space:]]*:[[:space:]]*\[[^]]*"ui/rex/lua/\?\.lua"' "$_root/.luarc.json" ||
+    fail "$_root: .luarc.json has no \"runtime.path\" entry for ui/rex/lua/?.lua; LuaLS cannot resolve the plugin"
   [ -f "$_ui/types/amber.lua" ] ||
     fail "$_ui/types/amber.lua is missing; AmberPluginContext is undeclared"
   grep -q -F -- '---@class AmberPluginContext' "$_ui/types/amber.lua" ||
@@ -128,6 +130,11 @@ seed "$case_dir"
 printf '%s\n' '#!/bin/sh' 'stage_tree() { :; }' >"$case_dir/ui/write.sh"
 expect_red "a second script that stages the cache tree" "$case_dir" "rule 3"
 
+case_dir=$work/writer-space
+seed "$case_dir"
+printf '%s\n' '#!/bin/sh' 'stage_tree() { :; }' >"$case_dir/ui/write cache.sh"
+expect_red "a second script whose name has a space" "$case_dir" "rule 3"
+
 case_dir=$work/plugin-outside
 seed "$case_dir"
 mkdir -p "$case_dir/rex/lua"
@@ -138,6 +145,11 @@ case_dir=$work/luarc
 seed "$case_dir"
 printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
 expect_red "a .luarc.json without runtime.path" "$case_dir" "rule 4"
+
+case_dir=$work/luarc-scalar
+seed "$case_dir"
+printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": "./ui",' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
+expect_red "a scalar runtime.path that is not a search template" "$case_dir" "rule 4"
 
 case_dir=$work/amber
 seed "$case_dir"

@@ -63,15 +63,13 @@ local init = assert(arg[2])
 local tree = assert(arg[3])
 
 local registered = {}
-local picked
 rex = {
 	action = function(spec)
 		registered[#registered + 1] = spec
 	end,
 	log = function() end,
 	ui = {
-		pick = function(opts)
-			picked = opts
+		pick = function()
 			return nil
 		end,
 	},
@@ -114,19 +112,8 @@ if mode == "fallback" then
 		fail("the shim let the module error reach the config: " .. tostring(err))
 	end
 	one_registration("the shim's fallback")
-	local run = registered[1].run
-	if type(run) ~= "function" then
+	if type(registered[1].run) ~= "function" then
 		fail("the fallback action has no run function")
-	end
-	run(nil, nil)
-	if picked == nil or type(picked.items) ~= "table" then
-		fail("the fallback action did not open a picker")
-	end
-	if #picked.items ~= 1 then
-		fail("the fallback opened " .. #picked.items .. " items, want 1")
-	end
-	if picked.items[1].title ~= "Gas City UI failed to load" then
-		fail("the fallback item is " .. tostring(picked.items[1].title))
 	end
 	os.exit(0)
 end

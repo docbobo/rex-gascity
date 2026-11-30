@@ -45,6 +45,11 @@ mkdir -p "$tool_bin"
 _old_ifs=$IFS
 IFS=:
 for _dir in $PATH; do
+  [ -n "$_dir" ] || continue
+  case $_dir in
+    /*) ;;
+    *) _dir=$(CDPATH='' cd -- "$_dir" 2>/dev/null && pwd) || continue ;;
+  esac
   [ -d "$_dir" ] || continue
   for _exe in "$_dir"/*; do
     [ -f "$_exe" ] && [ -x "$_exe" ] || continue
@@ -133,8 +138,12 @@ if [ -n "$json" ]; then
     fi
   fi
   printf '{"path":"%s","exists":true,"bindings":1,"removals":0,"modes":0,"actions":[\n' "$cfg"
-  printf '{"name":"other","kind":"lua","source":"init.lua:1"}\n'
-  [ -z "$src" ] || printf '{"name":"gascity_mail_mayor","kind":"lua","source":"%s"}\n' "$src"
+  if [ -z "$src" ]; then
+    printf '{"name":"other","kind":"lua","source":"init.lua:1"}\n'
+  else
+    printf '{"name":"other","kind":"lua","source":"init.lua:1"},\n'
+    printf '{"name":"gascity_mail_mayor","kind":"lua","source":"%s"}\n' "$src"
+  fi
   printf ']}\n'
   exit 0
 fi
@@ -684,5 +693,33 @@ expect_ok
 [ -f "$installed/rex/lua/gascity.lua" ] || fail "$name: the repair wrote no plugin"
 grep -q 'failed to load' "$work/out.txt" || fail "$name: the failing load was not named"
 grep -qF -- '-- >>> rex-gascity-ui' "$cfg" || fail "$name: the reference block was lost"
+
+# --- case 27: a fresh install whose plugin fails to load is refused --------
+# The append check passes over the shim: init.lua registers the fallback and the
+# config loads. The post-append probe must classify the action's source, restore
+# the config, and fail instead of reporting a working install.
+
+new_case fresh-plugin-fails
+printf '%s\n' '-- existing config' > "$cfg"
+bad_root=$work/case-$case_no
+bad_tree=$bad_root/ui
+mkdir -p "$bad_tree"
+cp -R "$repo/ui/." "$bad_tree"
+: > "$bad_tree/.fake-load-failed"
+bad_releases=$work/case-$case_no-releases/v$version
+mkdir -p "$bad_releases"
+tar -czf "$bad_releases/gascity-ui.tar.gz" -C "$bad_root" ui || fail "$name: cannot build the tarball"
+(
+  cd "$bad_releases" || exit 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum gascity-ui.tar.gz > checksums.txt
+  else
+    shasum -a 256 gascity-ui.tar.gz > checksums.txt
+  fi
+) || fail "$name: cannot checksum the tarball"
+case_releases=$work/case-$case_no-releases
+expect_fail
+[ "$(count_block "$cfg")" = 0 ] || fail "$name: the block survived the rollback"
+grep -q 'loaded from' "$work/out.txt" || fail "$name: the probe failure was not reported"
 
 echo "check-ui-installer: ok ($case_no cases)"

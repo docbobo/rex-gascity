@@ -23,8 +23,9 @@ The extension is two Lua files and both live under `ui/`:
   the rest of the config down; keep the body out of this file (ADR-0034).
 
 `ui/types/rex.lua` declares the Rex API and `ui/types/amber.lua` declares the
-`AmberPluginContext` record the plugin's `setup` receives. `.luarc.json` sets
-`runtime.path` to `ui/` so LuaLS resolves the plugin module. `ui/install.sh` is
+`AmberPluginContext` record the plugin's `setup` receives. `.luarc.json`
+adds `ui/rex/lua/?.lua` to `runtime.path` (a list of module-search patterns)
+so LuaLS resolves the plugin module. `ui/install.sh` is
 the only host-side writer: it stages `<cache>/<version>/ui/` and writes the
 config stub and block.
 

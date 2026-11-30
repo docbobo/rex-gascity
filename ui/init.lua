@@ -12,6 +12,9 @@ if source:sub(1, 1) == "@" then
 	source = source:sub(2)
 end
 local root = source:match("^(.*)/init%.lua$")
+if root == nil and source == "init.lua" then
+	root = "."
+end
 
 local loaded = false
 if root ~= nil then

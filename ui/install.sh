@@ -350,8 +350,25 @@ read_live() {
       /"source"[[:space:]]*:/ {
         s = $0
         sub(/.*"source"[[:space:]]*:[[:space:]]*"/, "", s)
-        sub(/".*/, "", s)
-        if (cur ~ /^gascity_/) { print s; exit }
+        # Read to the closing unescaped quote, then unescape JSON \" \\ and \/
+        # so a path that contains a quote survives the probe.
+        out = ""
+        i = 1
+        n = length(s)
+        while (i <= n) {
+          c = substr(s, i, 1)
+          if (c == "\\" && i < n) {
+            d = substr(s, i + 1, 1)
+            if (d == "\"" || d == "\\" || d == "/") out = out d
+            else out = out c d
+            i += 2
+            continue
+          }
+          if (c == "\"") break
+          out = out c
+          i += 1
+        }
+        if (cur ~ /^gascity_/) { print out; exit }
       }
     '
   )
@@ -750,6 +767,16 @@ if ! check_out=$(rex config check "$config_file" 2>&1); then
   restore_backup "does not load after the append"
   [ -z "$check_out" ] || warn "$check_out"
   die "the reference block was not added"
+fi
+
+# The check above passes even when the plugin raises: the loader falls back to
+# init.lua and still registers a gascity_ action. Probe the action's source and
+# require the plugin, so a fresh install cannot report success over the shim.
+probe_config
+read_live
+if [ -z "$probe_ok" ] || [ "$live_kind" != plugin ] || [ "$live_root" != "$installed_root" ]; then
+  restore_backup "does not load the plugin after the append"
+  die "the reference block was added, but the extension loaded from ${live_path:-nothing} instead of $installed_root; the backup was restored"
 fi
 
 note "added the rex-gascity-ui block to $config_file (backup: $backup)"

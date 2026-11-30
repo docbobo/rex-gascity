@@ -39,8 +39,9 @@ The split is what buys isolation. The shim is small enough to be obviously
 correct, and the plugin can be rewritten without touching the file whose load
 error would break the user's config.
 
-The editor follows the split: `.luarc.json` sets `"runtime.path": "./ui"` so
-LuaLS resolves `require("gascity")`, `ui/types/amber.lua` declares
+The editor follows the split: `.luarc.json` lists `ui/rex/lua/?.lua` in
+`runtime.path` (a list of module-search patterns) so LuaLS resolves
+`require("gascity")`, `ui/types/amber.lua` declares
 `AmberPluginContext`, and `pack/tests/check-ui-layers.sh` fails the release gate
 when the layers, the writer, or the editor wiring drift.
 
