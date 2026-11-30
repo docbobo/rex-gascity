@@ -152,47 +152,17 @@ if mode == "call" then
 	os.exit(0)
 end
 
--- run_command passes `--city` before the discovered words, so a pane that
--- inherits a GC city variable cannot target a different city than the one the
--- item was discovered for. It keeps the city as the pane's working directory.
+-- The city's pane script names the city before the discovered words, so a pane
+-- that inherits a GC city variable cannot target a different city than the one
+-- the command was discovered for. `wire` owns the script text; the dispatch
+-- that opens the float is the op registry's (pack/tests/check-ui-ops.sh).
 if mode == "runcommand" then
-	local captured
-	local srv = {
-		session = {
-			new_layer = function()
-				return { block_ids = { "layer-1" } }
-			end,
-		},
-		call = function() end,
-	}
-	rex.server = function()
-		return srv
-	end
-	rex.layout = {
-		block = function(spec)
-			captured = spec
-			return spec
-		end,
-	}
-	run_command({ session_id = "sess-1", server = "elsewhere" }, "/the/city", {
-		id = "d1",
-		title = "Discovery",
-		words = { "rex", "discovery" },
-	})
-	if captured == nil then
-		fail("run_command did not build a pane layout")
-	end
-	local opts = captured.options
-	if opts == nil or opts.cwd ~= "/the/city" then
-		fail("run_command did not keep the city as the pane working directory")
-	end
-	local cmd = opts.command
-	local script = cmd and cmd[3]
+	local script = wire.gc_city_pane_script("/the/city", { "rex", "pane" })
 	if type(script) ~= "string" then
-		fail("run_command did not put a shell script in the pane")
+		fail("the city pane script is not a string")
 	end
 	if not script:find("exec \"$gc\" '--city' '/the/city' 'rex'", 1, true) then
-		fail("run_command did not pass --city before the discovered words: " .. script)
+		fail("the city pane script does not pass --city before the words: " .. script)
 	end
 	os.exit(0)
 end
@@ -345,7 +315,7 @@ fi
 	fail "the probe read the screen without the documented block-method shape"
 
 "$lua" "$work/driver.lua" "$init" runcommand ||
-	fail "run_command does not pass the discovered city to gc"
+	fail "the city pane script does not pass the discovered city to gc"
 
 "$lua" "$work/driver.lua" "$init" control_center ||
 	fail "the Control Center menu no longer matches the pinned fixture"

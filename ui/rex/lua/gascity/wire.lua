@@ -121,6 +121,21 @@ local function gc_pane_script(words)
 	}, NL)
 end
 
+-- gc_city_pane_script is the pane script for a `gc rex` command discovered for
+-- the city at `city_root`: the city is named before `words`, so a pane that
+-- inherits a GC city variable cannot target a different city than the one the
+-- command was discovered for.
+---@param city_root string
+---@param words string[]
+---@return string
+local function gc_city_pane_script(city_root, words)
+	local quoted = { sh_quote("--city"), sh_quote(city_root) }
+	for _, word in ipairs(words or {}) do
+		quoted[#quoted + 1] = sh_quote(word)
+	end
+	return gc_pane_script(quoted)
+end
+
 -- The base64 alphabet, for decoding a probe block's answer.
 local B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 local B64_VALUE = {}
@@ -192,6 +207,7 @@ return {
 	marked_script = marked_script,
 	gc_script = gc_script,
 	gc_pane_script = gc_pane_script,
+	gc_city_pane_script = gc_city_pane_script,
 	b64_decode = b64_decode,
 	read_answer = read_answer,
 }

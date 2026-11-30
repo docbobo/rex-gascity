@@ -34,8 +34,7 @@ local commands = require("gascity.read.commands")
 
 -- The names the presentation calls: `kernel.gc` runs every command on the
 -- executor, and opening a pane needs the session's server directly.
-local sh_quote = wire.sh_quote
-local gc_pane_script = wire.gc_pane_script
+local gc_city_pane_script = wire.gc_city_pane_script
 local gc = gcmod.gc
 
 --#endregion
@@ -241,14 +240,10 @@ end
 ---@param command GascityCommand
 ---@return any
 local function run_command(ctx, city_root, command)
-	-- Name the city explicitly, in the same order as gc(): an inherited city
-	-- environment variable in the pane would otherwise target another city
-	-- than the one the command was discovered for.
-	local words = { sh_quote("--city"), sh_quote(city_root) }
-	for _, word in ipairs(command.words or {}) do
-		words[#words + 1] = sh_quote(word)
-	end
-	return surface.open_float(ctx, { script = gc_pane_script(words), cwd = city_root })
+	return surface.open_float(ctx, {
+		script = gc_city_pane_script(city_root, command.words or {}),
+		cwd = city_root,
+	})
 end
 
 -- setup registers the Control Center. The entry shim loads this module and
