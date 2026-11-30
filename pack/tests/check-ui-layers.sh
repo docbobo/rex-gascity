@@ -11,6 +11,11 @@
 #   ui/rex/lua/gascity/read/city.lua     the city sidecar parser and its query
 #   ui/rex/lua/gascity/read/rigs.lua     the rig report parser and its query
 #   ui/rex/lua/gascity/read/commands.lua the discovery parser and its query
+#   ui/rex/lua/gascity/model/rig.lua    the rig view: state, item, targets
+#   ui/rex/lua/gascity/model/menu.lua   the menu builder, over the op registry
+#   ui/rex/lua/gascity/ops/*.lua        one action per op, acting through its env
+#   ui/rex/lua/gascity/ops/registry.lua the four ops, in menu order
+#   ui/rex/lua/gascity/control_center.lua the read → render → dispatch loop
 #   ui/install.sh                      the only file that writes the host-side tree
 #   ui/types/amber.lua                 the plugin context record LuaLS resolves
 #
@@ -264,6 +269,49 @@ check_rules() {
       esac
     done
   done
+
+  # Rule 7: the op layer and the rig model. `model/` holds pure shaping
+  # modules and requires only `model/`; `ops/` holds one action per module and
+  # requires only `model/` and its sibling ops, so it never reaches up into the
+  # kernel, the read parsers, the control center or the plugin, and it never
+  # names `rex.` — the env it is handed carries the surface. The control center
+  # composes them, and it never dispatches `rex.action` itself: every action is
+  # an op.
+  _model=$_ui/rex/lua/gascity/model
+  _ops=$_ui/rex/lua/gascity/ops
+  _center=$_ui/rex/lua/gascity/control_center.lua
+  for _f in "$_model/rig.lua" "$_model/menu.lua" \
+    "$_ops/open_terminal.lua" "$_ops/resume_rig.lua" "$_ops/suspend_rig.lua" \
+    "$_ops/run_command.lua" "$_ops/registry.lua" "$_center"; do
+    [ -f "$_f" ] ||
+      fail "$_root: ${_f#"$_root"/} is missing; the console is model, ops, and one control center"
+  done
+  for _f in "$_model"/*.lua; do
+    for _mod in $(_required_modules "$_f"); do
+      case $_mod in
+        gascity.model.*) ;;
+        *)
+          fail "$_root: ${_f#"$_root"/} requires $_mod; model modules may require only gascity.model.*"
+          ;;
+      esac
+    done
+  done
+  for _f in "$_ops"/*.lua; do
+    for _mod in $(_required_modules "$_f"); do
+      case $_mod in
+        gascity.model.* | gascity.ops.*) ;;
+        *)
+          fail "$_root: ${_f#"$_root"/} requires $_mod; ops may require only gascity.model.* and gascity.ops.*"
+          ;;
+      esac
+    done
+    if grep -q -E '(^|[^[:alnum:]_.])rex\.' "$_f"; then
+      fail "$_root: ${_f#"$_root"/} names rex.; an op acts through the env it is handed"
+    fi
+  done
+  if grep -q -E '(^|[^[:alnum:]_.])rex\.action' "$_center"; then
+    fail "$_root: ${_center#"$_root"/} dispatches rex.action; every action is an op in the registry"
+  fi
 }
 
 # The real tree must obey every rule.
@@ -467,5 +515,35 @@ seed "$case_dir"
 printf '%s\n' 'local again = require("gascity.kernel.gc")' >>"$case_dir/ui/rex/lua/gascity/read/rigs.lua"
 ( check_rules "$case_dir" ) >/dev/null 2>&1 ||
   fail "read/rigs.lua requiring a kernel module was not accepted"
+
+case_dir=$work/registry-gone
+seed "$case_dir"
+rm "$case_dir/ui/rex/lua/gascity/ops/registry.lua"
+expect_red "a tree without ops/registry.lua" "$case_dir" "rule 7"
+
+case_dir=$work/model-upward
+seed "$case_dir"
+printf '%s\n' 'local rigs = require("gascity.read.rigs")' >>"$case_dir/ui/rex/lua/gascity/model/rig.lua"
+expect_red "model/rig.lua requiring the read layer" "$case_dir" "rule 7"
+
+case_dir=$work/op-upward
+seed "$case_dir"
+printf '%s\n' 'local gc = require("gascity.kernel.gc")' >>"$case_dir/ui/rex/lua/gascity/ops/resume_rig.lua"
+expect_red "ops/resume_rig.lua requiring the kernel" "$case_dir" "rule 7"
+
+case_dir=$work/op-rex
+seed "$case_dir"
+printf '%s\n' 'local ok = rex.action({ name = "x" })' >>"$case_dir/ui/rex/lua/gascity/ops/open_terminal.lua"
+expect_red "ops/open_terminal.lua naming rex." "$case_dir" "rule 7"
+
+case_dir=$work/registry-control-center
+seed "$case_dir"
+printf '%s\n' 'local center = require("gascity.control_center")' >>"$case_dir/ui/rex/lua/gascity/ops/registry.lua"
+expect_red "ops/registry.lua requiring the control center" "$case_dir" "rule 7"
+
+case_dir=$work/center-rex
+seed "$case_dir"
+printf '%s\n' 'rex.action({ name = "x" })' >>"$case_dir/ui/rex/lua/gascity/control_center.lua"
+expect_red "control_center.lua calling rex.action" "$case_dir" "rule 7"
 
 echo "check-ui-layers: the extension is a downward-only module tree behind one guarded loader"
