@@ -75,33 +75,66 @@ check_rules() {
   awk '
     { buf = buf $0 "\n" }
     END {
-      d = 0; q = 0; found = 0; n = length(buf)
-      for (i = 1; i <= n; i++) {
+      # Find the exact root key "runtime.path", then accept only a direct
+      # string element of its value array. Reading strings properly means a
+      # bracket or quote inside an element cannot cut the array short, and a
+      # template nested in an object element is not a direct element.
+      n = length(buf); d = 0; i = 1; found = 0
+      while (i <= n) {
         c = substr(buf, i, 1)
-        if (q) { if (c == "\\") i++; else if (c == "\"") q = 0; continue }
         if (c == "\"") {
-          if (d == 1 && substr(buf, i, 14) == "\"runtime.path\"") {
-            j = i + 14
+          s = ""; i++
+          while (i <= n) {
+            c = substr(buf, i, 1)
+            if (c == "\\") {
+              e = substr(buf, i + 1, 1)
+              if (e == "n") s = s "\n"
+              else if (e == "t") s = s "\t"
+              else s = s e
+              i += 2; continue
+            }
+            if (c == "\"") { i++; break }
+            s = s c; i++
+          }
+          if (d == 1 && s == "runtime.path") {
+            j = i
             while (j <= n && substr(buf, j, 1) ~ /[ \t\n\r]/) j++
             if (substr(buf, j, 1) == ":") {
               j++
               while (j <= n && substr(buf, j, 1) ~ /[ \t\n\r]/) j++
               if (substr(buf, j, 1) == "[") {
-                k = index(substr(buf, j), "]")
-                if (k > 0 && index(substr(buf, j, k), "\"ui/rex/lua/?.lua\"") > 0) found = 1
+                j++; adepth = 0
+                while (j <= n) {
+                  c2 = substr(buf, j, 1)
+                  if (c2 == "\"") {
+                    t = ""; j++
+                    while (j <= n) {
+                      c3 = substr(buf, j, 1)
+                      if (c3 == "\\") { t = t substr(buf, j, 2); j += 2; continue }
+                      if (c3 == "\"") { j++; break }
+                      t = t c3; j++
+                    }
+                    if (adepth == 0 && t == "ui/rex/lua/?.lua") found = 1
+                    continue
+                  }
+                  if (c2 == "[" || c2 == "{") adepth++
+                  else if (c2 == "]") { if (adepth == 0) break; adepth-- }
+                  else if (c2 == "}") { if (adepth > 0) adepth-- }
+                  j++
+                }
               }
             }
           }
-          q = 1
           continue
         }
         if (c == "{") d++
         else if (c == "}") d--
+        i++
       }
       exit found ? 0 : 1
     }
   ' "$_root/.luarc.json" ||
-    fail "$_root: .luarc.json has no root \"runtime.path\" array containing ui/rex/lua/?.lua; LuaLS cannot resolve the plugin"
+    fail "$_root: .luarc.json has no root \"runtime.path\" array with a direct ui/rex/lua/?.lua element; LuaLS cannot resolve the plugin"
   [ -f "$_ui/types/amber.lua" ] ||
     fail "$_ui/types/amber.lua is missing; AmberPluginContext is undeclared"
   grep -q -F -- '---@class AmberPluginContext' "$_ui/types/amber.lua" ||
@@ -212,6 +245,17 @@ case_dir=$work/luarc-empty-root
 seed "$case_dir"
 printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": [],' '  "settings": {' '    "runtime.path": ["ui/rex/lua/?.lua"]' '  },' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
 expect_red "an empty root runtime.path with the template nested" "$case_dir" "rule 4"
+
+case_dir=$work/luarc-object-element
+seed "$case_dir"
+printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": [{"other": "ui/rex/lua/?.lua"}],' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
+expect_red "a template inside an object element" "$case_dir" "rule 4"
+
+case_dir=$work/luarc-bracket-string
+seed "$case_dir"
+printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": ["vendor]/?.lua", "ui/rex/lua/?.lua"],' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
+( check_rules "$case_dir" ) >/dev/null 2>&1 ||
+  fail "a closing bracket inside an earlier element was not ignored"
 
 case_dir=$work/amber
 seed "$case_dir"
