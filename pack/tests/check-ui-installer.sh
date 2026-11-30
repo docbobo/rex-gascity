@@ -11,7 +11,9 @@
 # (`<root>/lua/gascity/actions.lua`) that a pre-existing cache tree wrote.
 # The fake resolves what the config actually loads (the managed block, then the
 # stub, then the root the stub names), so detection is tested for real without a
-# Rex server or a Lua interpreter.
+# Rex server or a Lua interpreter. A tree whose files are the legacy multi-file
+# shape (`lua/gascity/actions.lua`, no `rex/lua/gascity.lua`) reports it too, and
+# FAKE_REX_LEGACY_LAYOUT=1 forces it for a tree that is actually the plugin.
 #
 # No network: the fetch cases serve a local tarball through a fake curl.
 #
@@ -133,7 +135,11 @@ if [ -n "$json" ]; then
   elif [ -n "$root" ]; then
     if [ -e "$root/.fake-load-failed" ]; then
       src=$root/init.lua:296
-    elif [ -n "${FAKE_REX_LEGACY_LAYOUT:-}" ]; then
+    elif [ -n "${FAKE_REX_LEGACY_LAYOUT:-}" ] ||
+         { [ ! -f "$root/rex/lua/gascity.lua" ] && [ -f "$root/lua/gascity/actions.lua" ]; }; then
+      # The multi-file shape an older build installed. A tree on disk decides
+      # it too, so staging the plugin over a legacy tree makes the probe report
+      # the plugin, exactly as a real load would.
       src=$root/lua/gascity/actions.lua:296
     else
       src=$root/rex/lua/gascity.lua:296
@@ -679,6 +685,29 @@ grep -q 'previous tree was restored' "$work/out.txt" ||
   fail "$name: the legacy candidate was not rolled back"
 [ -f "$installed/rex/lua/gascity.lua" ] ||
   fail "$name: the legacy candidate replaced the working tree"
+
+# --- case 24b: a normal install replaces a legacy tree at the target version
+# A tree from before the plugin layout still loads, so detection says "already
+# loaded". The already-loaded exit belongs to the plugin: a legacy tree at this
+# version must go to staging and validation, or the config keeps the old layout
+# forever and the installer reports a finished install.
+
+new_case legacy-normal-install
+printf '%s\n' '-- existing config' > "$cfg"
+expect_ok
+# Swap the installed plugin for the multi-file shape the fake reports as the
+# legacy layout, keeping the same version file.
+rm -rf "$installed/rex"
+mkdir -p "$installed/lua/gascity"
+printf '%s\n' '-- legacy actions' > "$installed/lua/gascity/actions.lua"
+[ -f "$installed/version" ] || fail "$name: the first install wrote no version file"
+expect_ok
+[ -f "$installed/rex/lua/gascity.lua" ] ||
+  fail "$name: the legacy tree was not replaced by the plugin tree"
+[ -e "$installed/lua/gascity/actions.lua" ] &&
+  fail "$name: the legacy tree survived the install"
+grep -q 'pre-plugin' "$work/out.txt" ||
+  fail "$name: the legacy layout was not reported"
 
 # --- case 25: a refresh whose plugin fails to load restores the tree --------
 # The shim swallows a plugin error, so a config that still loads is not proof

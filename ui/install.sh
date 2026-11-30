@@ -441,6 +441,13 @@ case "$live_root" in
       # --from-source refreshes the tree in place. The config already loads this
       # path, so a changed checkout must not be mistaken for a finished install.
       note "the extension is loaded from $installed_root (version $version); refreshing it from source"
+    elif [ "$live_kind" = legacy ]; then
+      # A tree from before the plugin layout still loads, but this build
+      # installs the single-file plugin. Its shape is detected so the old copy
+      # can be replaced here; only the plugin is a finished install, so a
+      # legacy tree at this version goes to staging and validation instead of
+      # the already-loaded exit.
+      note "the extension at $installed_root is a pre-plugin multi-file tree; installing $version over it"
     else
       note "the extension is already loaded from $installed_root (version $version)"
       note "nothing to do"
