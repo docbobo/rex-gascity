@@ -4,22 +4,6 @@
 -- the rigs of the city the session runs in, titled by the city name. Picking
 -- an entry opens a shell in the rig's directory.
 
--- The prompt API landed in control API revision 17. An older server has no
--- rex.ui, or a rex.ui without the function. That is "unsupported", not a crash
--- and not an error: the caller returns without sending anything.
-local function prompt(kind, opts)
-	local ui = rex.ui
-	local fn = type(ui) == "table" and ui[kind] or nil
-	if type(fn) ~= "function" then
-		rex.log(
-			"warn",
-			"rex.ui." .. kind .. " needs control API revision 17. This server is older"
-		)
-		return nil, "unsupported"
-	end
-	return fn(opts)
-end
-
 --#region Running gc on the session's machine
 
 -- The plugin's Rex-facing work lives in modules under `gascity/`, imported
@@ -41,16 +25,17 @@ if here ~= nil then
 end
 
 local wire = require("gascity.wire")
-local exec = require("gascity.kernel.exec")
 local gcmod = require("gascity.kernel.gc")
+local surface = require("gascity.kernel.surface")
+local city = require("gascity.read.city")
+local rigs = require("gascity.read.rigs")
+local commands = require("gascity.read.commands")
 
 -- The names the presentation calls: `kernel.gc` runs every command on the
 -- executor, and opening a pane needs the session's server directly.
 local sh_quote = wire.sh_quote
 local gc_pane_script = wire.gc_pane_script
 local gc = gcmod.gc
-local on_session = gcmod.on_session
-local session_server = exec.session_server
 
 --#endregion
 
@@ -96,333 +81,7 @@ local session_server = exec.session_server
 ---@field icon string
 ---@field words string[]
 
--- bindings_lines prints the sidecar of the `mayor` binding for session
--- `session_id`. The sidecar is the record that ties a Rex session to a city:
--- `rex_session_label` names the city and `work_dir` is where its agent
--- started. A session with no city has no record, and the block prints nothing.
---
--- This reads the provider's storage directly; asking the provider's binding
--- table instead is provider-side work.
----@param session_id string
----@return string[]
-local function bindings_lines(session_id)
-	return {
-		"base=${GC_EXEC_STATE_DIR:-${GC_REX_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/rex-gascity}}",
-		"s=" .. sh_quote(session_id),
-		"found=",
-		'for f in "$base"/*/bindings/*.json; do',
-		'[ -f "$f" ] || continue',
-		"grep -Eq '\"rex_session_id\"[[:space:]]*:[[:space:]]*\"'\"$s\"'\"' \"$f\" || continue",
-		"grep -Eq '\"gc_name\"[[:space:]]*:[[:space:]]*\"mayor\"' \"$f\" || continue",
-		'found=$f',
-		"break",
-		"done",
-		'if [ -n "$found" ]; then cat "$found"; fi',
-	}
-end
-
--- parse_binding decodes the sidecar a probe block printed. The block prints
--- one pretty-printed object, so it decodes as one record; its newlines reach
--- here because read_answer decodes what the block printed rather than joining
--- the screen's lines. Returns nil when the block printed nothing (a session
--- with no city).
----@param text string
----@return GascityBinding? binding
-local function parse_binding(text)
-	local trimmed = text:gsub("^%s+", ""):gsub("%s+$", "")
-	if trimmed == "" then
-		return nil
-	end
-	local value = rex.json.decode(trimmed)
-	if type(value) == "table" and type(value.work_dir) == "string" and value.work_dir ~= "" then
-		return value
-	end
-	return nil
-end
-
--- parse_rigs turns the JSON that `gc rig list --json` writes into a
--- GascityRigs. Like `gc cities`, the command emits JSONL, so every non-empty
--- line is decoded until one carries a `rigs` array; a failure record is
--- reported as the error.
----@param text string
----@return GascityRigs? report, string? err
-local function parse_rigs(text)
-	local last_err = "no JSON record in output"
-	for line in text:gmatch("[^\n]+") do
-		local value, err = rex.json.decode(line)
-		if value == nil then
-			last_err = "invalid JSON: " .. tostring(err)
-		elseif type(value) == "table" and type(value.rigs) == "table" then
-			local rigs = {}
-			for i, rig in ipairs(value.rigs) do
-				if type(rig) == "table" then
-					rigs[i] = {
-						name = tostring(rig.name),
-						path = tostring(rig.path),
-						prefix = tostring(rig.prefix),
-						hq = rig.hq == true,
-						suspended = rig.suspended == true,
-						running = rig.running == true,
-						beads = tostring(rig.beads),
-					}
-				end
-			end
-			value.rigs = rigs
-			return value
-		elseif type(value) == "table" and value.ok == false then
-			local detail = value.error
-			if type(detail) == "table" then
-				return nil, tostring(detail.code) .. ": " .. tostring(detail.message)
-			end
-			return nil, tostring(value.code) .. ": " .. tostring(value.message)
-		else
-			last_err = "record has no rigs array"
-		end
-	end
-	return nil, "gc rig list: " .. last_err
-end
-
--- parse_commands turns the JSON that `gc rex discovery` writes into a list
--- of GascityCommand. Like `gc cities`, the command emits JSONL, so every
--- non-empty line is decoded until one carries a `commands` array; a failure
--- record is reported as the error.
----@param text string
----@return GascityCommand[]? commands, string? err
-local function parse_commands(text)
-	local last_err = "no JSON record in output"
-	for line in text:gmatch("[^\n]+") do
-		local value, err = rex.json.decode(line)
-		if value == nil then
-			last_err = "invalid JSON: " .. tostring(err)
-		elseif type(value) == "table" and type(value.commands) == "table" then
-			local commands = {}
-			for i, command in ipairs(value.commands) do
-				if type(command) == "table" and type(command.words) == "table" then
-					local words = {}
-					for j, word in ipairs(command.words) do
-						words[j] = tostring(word)
-					end
-					commands[i] = {
-						id = tostring(command.id),
-						title = tostring(command.title),
-						description = tostring(command.description),
-						icon = command.icon and tostring(command.icon) or "terminal",
-						words = words,
-					}
-				end
-			end
-			return commands
-		elseif type(value) == "table" and value.ok == false then
-			local detail = value.error
-			if type(detail) == "table" then
-				return nil, tostring(detail.code) .. ": " .. tostring(detail.message)
-			end
-			return nil, tostring(value.code) .. ": " .. tostring(value.message)
-		else
-			last_err = "record has no commands array"
-		end
-	end
-	return nil, "gc rex discovery: " .. last_err
-end
-
--- read_city_root asks the session's machine for the sidecar of its `mayor`
--- and returns the city root the mayor started in, or nil when the session has
--- no city. The mayor is started in the city root, so its work_dir is that
--- root.
----@param ctx RexContext
----@return string? city_root, string? err
-local function read_city_root(ctx)
-	if ctx == nil or ctx.session_id == nil or ctx.session_id == "" then
-		return nil
-	end
-	local output, err = on_session(ctx, bindings_lines(ctx.session_id))
-	if output == nil then
-		return nil, "read the session sidecar: " .. tostring(err)
-	end
-	local binding = parse_binding(output)
-	if binding == nil then
-		return nil
-	end
-	return binding.work_dir
-end
-
--- read_rigs asks the session's machine for `gc rig list --json` in the city
--- at `city_root` and parses it.
----@param ctx RexContext
----@param city_root string
----@return GascityRigs? report, string? err
-local function read_rigs(ctx, city_root)
-	local output, err = gc(ctx, { city = city_root, "rig", "list", "--json" })
-	if output == nil then
-		return nil, err
-	end
-	return parse_rigs(output)
-end
-
--- read_commands asks the session's machine for `gc rex discovery` in the city
--- at `city_root` and parses it.
----@param ctx RexContext
----@param city_root string
----@return GascityCommand[]? commands, string? err
-local function read_commands(ctx, city_root)
-	local output, err = gc(ctx, { city = city_root, "rex", "discovery" })
-	if output == nil then
-		return nil, err
-	end
-	return parse_commands(output)
-end
-
 --#endregion
-
--- The Rex flavor that runs a shell or a chosen command. It matches the flavor
--- gc's provider launches its own panes with (provider/internal/launch/launch.go).
-local terminal_flavor = "com.superlogical.terminal.shell"
-
--- client_views_session reports whether a client is attached to `session_id`.
----@param client table
----@param session_id string
----@return boolean
-local function client_views_session(client, session_id)
-	local ids = client.session_ids
-	if type(ids) ~= "table" then
-		return false
-	end
-	for _, id in ipairs(ids) do
-		if id == session_id then
-			return true
-		end
-	end
-	return false
-end
-
--- select_window asks the Rex app attached to `session_id` to show `window_id`.
--- Focusing on the server (new_window's own focus, or session.focus_block) does
--- not move the app's view, so the app has to run its own action; client.perform
--- reaches it on whichever server owns the session.
----@param srv table
----@param session_id string
----@param window_id string
-local function select_window(srv, session_id, window_id)
-	local listing, err = srv.call("client.list", {})
-	if listing == nil then
-		rex.log("warn", "gascity: list clients: " .. tostring(err))
-		return
-	end
-	for _, client in ipairs(listing.clients or {}) do
-		local info = client.info or {}
-		if info.kind == "app" and client_views_session(client, session_id) then
-			local ok, result, perr = pcall(srv.call, "client.perform", {
-				client_id = client.client_id,
-				action = "session.select",
-				session_id = session_id,
-				args = { session_id = session_id, window_id = window_id },
-			})
-			if not ok then
-				rex.log("warn", "gascity: select window: " .. tostring(result))
-			elseif result == nil then
-				rex.log("warn", "gascity: select window: " .. tostring(perr))
-			end
-		end
-	end
-end
-
--- open_tab opens a terminal tab in the session the action ran for, in `spec`'s
--- directory and running `spec.command`, and returns the new block's id. A new
--- window becomes the active tab in Rex, so its shell takes focus, which a split
--- on the current tab does not reliably.
----@param ctx RexContext
----@param spec { command?: string[], cwd?: string }
----@return string?
-local function open_tab(ctx, spec)
-	---@type RexTerminalOptions
-	local opts = {}
-	if spec.command then
-		opts.command = spec.command
-	end
-	if spec.cwd then
-		opts.cwd = spec.cwd
-	end
-
-	local layout = rex.layout.block({
-		flavor = terminal_flavor,
-		options = opts,
-	})
-
-	local session_id = ctx and ctx.session_id
-	if session_id == nil or session_id == "" then
-		rex.log("error", "gascity: open tab: no session to open it in")
-		return nil
-	end
-
-	-- The session may live on another server, reached the same way the probe
-	-- reaches it: attach its stream, then call through it.
-	local srv = session_server(ctx)
-	srv.call("session.attach", { session_id = session_id })
-
-	local result, err = srv.session.new_window({
-		session_id = session_id,
-		layout = layout,
-	})
-	if result == nil then
-		rex.log("error", "gascity: open tab: " .. tostring(err))
-		return nil
-	end
-
-	-- The new window is active on the server; ask the app to show it too.
-	if result.window_id ~= nil then
-		select_window(srv, session_id, result.window_id)
-	end
-
-	local ids = result.block_ids
-	return ids and ids[1]
-end
-
--- open_float opens a floating pane over the session's current view and runs
--- `spec.script` in it, returning the new block's id. The pane stays open
--- when the command exits (exit.on_completion = false), so its output is
--- readable.
----@param ctx RexContext
----@param spec { script: string, cwd?: string }
----@return string?
-local function open_float(ctx, spec)
-	local session_id = ctx and ctx.session_id
-	if session_id == nil or session_id == "" then
-		rex.log("error", "gascity: open float: no session to open it in")
-		return nil
-	end
-
-	---@type RexTerminalOptions
-	local opts = {
-		shell = "none",
-		command = { "/bin/sh", "-c", spec.script },
-		exit = { on_completion = false },
-	}
-	if spec.cwd then
-		opts.cwd = spec.cwd
-	end
-
-	local layout = rex.layout.block({
-		flavor = terminal_flavor,
-		options = opts,
-	})
-
-	local srv = session_server(ctx)
-	srv.call("session.attach", { session_id = session_id })
-
-	local result, err = srv.session.new_layer({
-		session_id = session_id,
-		layout = layout,
-		bounds = { 0.08, 0.16, 0.84, 0.56 },
-		focus = true,
-	})
-	if result == nil then
-		rex.log("error", "gascity: open float: " .. tostring(err))
-		return nil
-	end
-
-	local ids = result.block_ids
-	return ids and ids[1]
-end
 
 --#region Control Center model
 
@@ -585,42 +244,6 @@ end
 
 --#region Control Center
 
--- choose shows `items` under `title` and returns the picked one, or nil on
--- cancel or an unsupported prompt.
----@generic T: GascityMenuItem
----@param items T[]
----@param placeholder string
----@param title string
----@return T?
-local function choose(items, placeholder, title)
-	local by_id = {}
-	---@type RexUIPickItem[]
-	local pick_items = {}
-	for _, item in ipairs(items) do
-		by_id[item.id] = item
-		pick_items[#pick_items + 1] = {
-			id = item.id,
-			title = item.title,
-			subtitle = item.subtitle,
-			icon = item.icon,
-		}
-	end
-
-	local picked, why = prompt("pick", {
-		title = title,
-		placeholder = placeholder,
-		confirm = "Open",
-		items = pick_items,
-	})
-	if picked == nil then
-		if why ~= "cancelled" and why ~= "unsupported" then
-			rex.log("warn", "gascity_control_center: " .. tostring(why or "no answer"))
-		end
-		return nil
-	end
-	return by_id[picked]
-end
-
 -- perform carries out `effect` on `rig` in the city at `city_root`.
 ---@param ctx RexContext
 ---@param city_root string
@@ -629,7 +252,7 @@ end
 ---@return any
 local function perform(ctx, city_root, effect, rig)
 	if effect == "open_terminal" then
-		return open_tab(ctx, { cwd = rig.path })
+		return surface.open_tab(ctx, { cwd = rig.path })
 	end
 	local output, err = gc(ctx, { city = city_root, "rig", effect, rig.name })
 	if output == nil then
@@ -651,7 +274,7 @@ local function run_command(ctx, city_root, command)
 	for _, word in ipairs(command.words or {}) do
 		words[#words + 1] = sh_quote(word)
 	end
-	return open_float(ctx, { script = gc_pane_script(words), cwd = city_root })
+	return surface.open_float(ctx, { script = gc_pane_script(words), cwd = city_root })
 end
 
 -- setup registers the Control Center. The entry shim loads this module and
@@ -665,14 +288,14 @@ local function setup(_)
 		category = "Gas City",
 		keywords = "gascity control center menu",
 		run = function(ctx)
-			local city_root, city_err = read_city_root(ctx)
+			local city_root, city_err = city.read_city_root(ctx)
 			if city_root == nil and city_err ~= nil then
 				rex.log("warn", "gascity_control_center: " .. tostring(city_err))
 			end
 
 			-- A session that does not run in a city has nothing to act on.
 			if city_root == nil then
-				choose({
+				surface.choose({
 					{
 						id = "no_city",
 						title = "No city detected",
@@ -682,26 +305,26 @@ local function setup(_)
 				return nil
 			end
 
-			local report, err = read_rigs(ctx, city_root)
+			local report, err = rigs.read_rigs(ctx, city_root)
 			if report == nil then
 				rex.log("error", "gascity_control_center: " .. tostring(err))
 				return nil
 			end
 
-			local commands, commands_err = read_commands(ctx, city_root)
-			if commands == nil then
+			local commands_list, commands_err = commands.read_commands(ctx, city_root)
+			if commands_list == nil then
 				rex.log("warn", "gascity_control_center: " .. tostring(commands_err))
 			end
 
-			local menu = control_center(report, city_root, commands)
+			local menu = control_center(report, city_root, commands_list)
 			-- Escape from a rig picker, or picking its placeholder, returns to the
 			-- menu; Escape on the menu closes the action.
 			while true do
-				local action = choose(menu.actions, "", menu.title)
+				local action = surface.choose(menu.actions, "", menu.title)
 				if action == nil then
 					return nil
 				end
-				local item = choose(action.items, "Filter", action.title)
+				local item = surface.choose(action.items, "Filter", action.title)
 				if item ~= nil then
 					if item.command ~= nil then
 						return run_command(ctx, city_root, item.command)

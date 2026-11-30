@@ -14,8 +14,20 @@ The extension is a module tree under `ui/` behind one loader:
 
 - `ui/rex/lua/gascity.lua` — the plugin module and the presentation. It
   returns `{ setup = setup }`; Rex calls `setup`, which registers
-  `gascity_control_center`. It keeps binding/rig parsing, the Control Center
-  model, the pickers and `run_command`, and requires the three modules below.
+  `gascity_control_center`. It keeps the Control Center model and
+  `run_command`, and calls the surface and read modules below.
+- `ui/rex/lua/gascity/kernel/surface.lua` — the six functions that talk to
+  Rex itself: `prompt`, `client_views_session`, `select_window`, `open_tab`,
+  `open_float`, `choose`. It requires `gascity.kernel.exec` for the session's
+  server and nothing else.
+- `ui/rex/lua/gascity/read/city.lua` — `parse_binding` and `read_city_root`,
+  the city sidecar parser beside the query that feeds it. It requires
+  `gascity.wire` and `gascity.kernel.gc`.
+- `ui/rex/lua/gascity/read/rigs.lua` — `parse_rigs` and `read_rigs`, the rig
+  report parser beside its query. It requires `gascity.kernel.gc`.
+- `ui/rex/lua/gascity/read/commands.lua` — `parse_commands` and
+  `read_commands`, the discovery parser beside its query. It requires
+  `gascity.kernel.gc`.
 - `ui/rex/lua/gascity/wire.lua` — the pure wire helpers: `GC_PLACES`,
   `sh_quote`, `marked_script`, `gc_script`, `gc_pane_script`, `b64_decode`,
   `read_answer` and their constants. It requires nothing and names no `rex.`.
@@ -33,9 +45,12 @@ The extension is a module tree under `ui/` behind one loader:
   config. This is why a broken plugin cannot take the rest of the config down;
   keep the body out of this file (ADR-0034).
 
-Imports go downward only: `gascity.lua` → `kernel.gc` → `kernel.exec` →
-`wire` (ADR-0035). `pack/tests/check-ui-layers.sh` rule 6 enforces that as a
-static text scan. The plugin resolves its own directory and prepends
+Imports go downward only: `gascity.lua` → `read/*` → `kernel.gc` →
+`kernel.exec` → `wire`, with `kernel.surface` beside `gascity.lua` (it
+requires only `kernel.exec`), and `read/*` may require only `wire` and a
+`kernel` module (ADR-0035). `pack/tests/check-ui-layers.sh` rule 6 enforces
+that as a static text scan, including a require split across lines. The plugin
+resolves its own directory and prepends
 `<dir>/?.lua` to `package.path` before requiring, so the shim's `loadfile` and
 a driver's `require` both find the same tree; `ui/init.lua` never learns the
 module layout.
@@ -98,6 +113,14 @@ marked screen, so status 3 must be `nil` plus an error (never the block's
 output) and status 0 returns the output whole. A twin that rejected status 3
 itself would hide a `run_marked` that returned the output for it. The check
 needs no Rex server.
+
+The read layer has its own harness, `pack/tests/check-ui-read.sh`. It requires
+`gascity.read.city`, `gascity.read.rigs` and `gascity.read.commands` directly,
+so it fails before a module exists, and pins each parser's current output with
+canned screens (`parse_binding`, `parse_rigs`, `parse_commands`). It then
+drives each query (`read_city_root`, `read_rigs`, `read_commands`) on the same
+`pack/tests/ui-fake-exec.lua` twin: a canned success screen is parsed, and a
+nonzero exit must be `nil` plus an error string, never output.
 
 A change that the harness does not cover — a picker item, an action's wiring —
 still wants a by-hand check:
