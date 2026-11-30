@@ -35,7 +35,11 @@ city record names it and no `gc doctor` check converts one.
 
 - A rig owner who wants the workstream view must read the bead graph directly
   (`bd export`, `gc convoy show`) instead of `gc rex dashboard`.
-- The pack drops its only Python dependency and its only consumer of `bd`.
+- The pack drops its only consumer of `bd`, and the retired `dashboard` command
+  was the pack's only reason to depend on Python for that view. The pack still
+  ships `status-dashboard`: its launcher runs
+  `exec python3 "$dir/status_dashboard.py"` and exits 127 when `python3` is
+  missing, so `python3` remains a requirement for that command.
 - The docs no longer promise a command that a reader cannot run.
 
 ## Alternatives rejected
