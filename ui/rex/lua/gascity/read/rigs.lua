@@ -8,6 +8,30 @@ local gcmod = require("gascity.kernel.gc")
 
 local gc = gcmod.gc
 
+---A rig registered with a city, from `gc rig list --json`.
+---@class GascityRig
+---@field name string
+---@field path string
+---@field prefix string
+---@field hq boolean
+---@field suspended boolean
+---@field running boolean
+---@field beads string
+
+---The `summary` object of `gc rig list --json`.
+---@class GascityRigSummary
+---@field total integer
+---@field suspended integer
+---@field running integer
+
+---The parsed output of `gc rig list --json`.
+---@class GascityRigs
+---@field ok boolean
+---@field city_name string
+---@field city_path string
+---@field rigs GascityRig[]
+---@field summary GascityRigSummary
+
 -- parse_rigs turns the JSON that `gc rig list --json` writes into a
 -- GascityRigs. Like `gc cities`, the command emits JSONL, so every non-empty
 -- line is decoded until one carries a `rigs` array; a failure record is
