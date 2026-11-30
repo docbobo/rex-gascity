@@ -68,30 +68,40 @@ check_rules() {
   # Rule 4: the editor resolves the plugin through .luarc.json, and the
   # plugin context record is declared for LuaLS.
   [ -f "$_root/.luarc.json" ] || fail "$_root: .luarc.json is missing"
-  # Join the file first: a formatter may put each array element on its own line.
-  tr -d '\n' < "$_root/.luarc.json" |
-    grep -q -E '"runtime\.path"[[:space:]]*:[[:space:]]*\[[^]]*"ui/rex/lua/\?\.lua"' ||
-    fail "$_root: .luarc.json has no \"runtime.path\" entry for ui/rex/lua/?.lua; LuaLS cannot resolve the plugin"
-  # The key must be at the JSON root. A nested object that happens to contain
-  # "runtime.path" must not satisfy the check: walk braces outside strings.
+  # The key must be the exact root-object key, and the root value must itself
+  # be an array containing the template. Walk braces and strings so
+  # "runtime.path.backup", a string that starts with the key, and a template
+  # nested under another object are all rejected; a multiline array is fine.
   awk '
-    {
-      s = $0
-      for (i = 1; i <= length(s); i++) {
-        c = substr(s, i, 1)
+    { buf = buf $0 "\n" }
+    END {
+      d = 0; q = 0; found = 0; n = length(buf)
+      for (i = 1; i <= n; i++) {
+        c = substr(buf, i, 1)
         if (q) { if (c == "\\") i++; else if (c == "\"") q = 0; continue }
         if (c == "\"") {
-          if (d == 1 && substr(s, i, 13) == "\"runtime.path") found = 1
+          if (d == 1 && substr(buf, i, 14) == "\"runtime.path\"") {
+            j = i + 14
+            while (j <= n && substr(buf, j, 1) ~ /[ \t\n\r]/) j++
+            if (substr(buf, j, 1) == ":") {
+              j++
+              while (j <= n && substr(buf, j, 1) ~ /[ \t\n\r]/) j++
+              if (substr(buf, j, 1) == "[") {
+                k = index(substr(buf, j), "]")
+                if (k > 0 && index(substr(buf, j, k), "\"ui/rex/lua/?.lua\"") > 0) found = 1
+              }
+            }
+          }
           q = 1
           continue
         }
         if (c == "{") d++
         else if (c == "}") d--
       }
+      exit found ? 0 : 1
     }
-    END { exit found ? 0 : 1 }
   ' "$_root/.luarc.json" ||
-    fail "$_root: .luarc.json puts \"runtime.path\" inside a nested object, not at the root"
+    fail "$_root: .luarc.json has no root \"runtime.path\" array containing ui/rex/lua/?.lua; LuaLS cannot resolve the plugin"
   [ -f "$_ui/types/amber.lua" ] ||
     fail "$_ui/types/amber.lua is missing; AmberPluginContext is undeclared"
   grep -q -F -- '---@class AmberPluginContext' "$_ui/types/amber.lua" ||
@@ -192,6 +202,16 @@ case_dir=$work/luarc-nested
 seed "$case_dir"
 printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "settings": {' '    "runtime.path": ["ui/rex/lua/?.lua"]' '  },' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
 expect_red "a runtime.path nested in another object" "$case_dir" "rule 4"
+
+case_dir=$work/luarc-suffixed
+seed "$case_dir"
+printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path.backup": true,' '  "settings": {' '    "runtime.path": ["ui/rex/lua/?.lua"]' '  },' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
+expect_red "a runtime.path prefix key" "$case_dir" "rule 4"
+
+case_dir=$work/luarc-empty-root
+seed "$case_dir"
+printf '%s\n' '{' '  "runtime.version": "Lua 5.1",' '  "runtime.path": [],' '  "settings": {' '    "runtime.path": ["ui/rex/lua/?.lua"]' '  },' '  "workspace.library": ["./ui/types"]' '}' >"$case_dir/.luarc.json"
+expect_red "an empty root runtime.path with the template nested" "$case_dir" "rule 4"
 
 case_dir=$work/amber
 seed "$case_dir"
