@@ -270,10 +270,19 @@ The reader needs `jq`. It prints one row per method, sorted by total time. The c
 ### Unit and e2e
 
 ```sh
-make test            # go test ./..., no rex needed
+make test            # go test ./..., no rex needed, under the memory guard
 make vet             # go vet ./...
 make test-e2e        # fake-rex e2e suites plus pack/tests/check-import.sh
 ```
+
+The two test targets run capped: `GOMEMLIMIT=4GiB`, a 6 GB address-space limit
+(`ulimit -v 6000000`, skipped with a warning where the shell has no `ulimit -v`)
+and `go test -timeout 10m`. Override any of them with `MEMLIMIT=`, `VSIZE_KB=`
+or `TEST_TIMEOUT=`. A test loop that cannot stop dies as a failed test instead
+of eating the host: one such loop polled Rex through the fake tens of millions
+of times and took the suite to 9.5 GB RSS on a 16 GB host (gcrex-xmcy5tf). The
+fake's own recording is bounded for the same reason (`faketest.MaxBlockCalls`).
+Run a bare `go test` on the provider package only with the same numbers.
 
 The e2e suites select the in-repo fake `rex` (`provider/internal/rex/fakerex`) when `REX_E2E` is unset or `fake`. They need no Rex install. The real `cli.Client` runs unmodified against the fake. Argv, wire shapes, paging and child processes are exercised.
 
@@ -347,7 +356,7 @@ Both jobs cache the pinned `gc` binary and skip the Conformance steps on a docs-
 make help            # list targets
 make build           # bin/gc-runtime-rex, stamped with the pack version
 make vet             # go vet ./...
-make test            # go test ./...
+make test            # go test ./..., under the memory guard
 make test-e2e        # fake-rex e2e suites, no rex install needed
 make verify          # every pack/tests/check-*.sh
 make check           # gc runtime check against testdata/city

@@ -3,6 +3,16 @@ BIN := $(BIN_DIR)/gc-runtime-rex
 CITY_DIR ?= testdata/city
 GC_REX_CITY ?= rex-verify
 
+# The memory guard every test target runs under (gcrex-xmcy5tf). A test loop
+# that cannot stop polled Rex through the fake tens of millions of times and took
+# the provider suite to 9.5 GB RSS on a 16 GB host, within 0.5 GB of an OOM that
+# would have taken the supervisor and every agent with it. A capped run dies as a
+# failed test instead of an outage.
+MEMLIMIT ?= 4GiB
+VSIZE_KB ?= 6000000
+TEST_TIMEOUT ?= 10m
+MEMGUARD = ulimit -v $(VSIZE_KB) 2>/dev/null || echo 'make: ulimit -v unsupported here; running with GOMEMLIMIT=$(MEMLIMIT) only'; export GOMEMLIMIT=$(MEMLIMIT)
+
 # Resolve a user-supplied path against this checkout as one quoted shell word.
 # GNU make's $(abspath) splits its argument on whitespace, so a BIN_DIR such as
 # "build output" became two absolute prefixes: the build wrote outside the
@@ -37,14 +47,14 @@ adr: ## Write the next docs/adr/NNNN-<slug>.md from the template (TITLE="...")
 vet: ## Run go vet across all packages
 	go -C provider vet ./...
 
-test: ## Run unit tests across all packages
-	go -C provider test ./...
+test: ## Run unit tests across all packages under the memory guard
+	@$(MEMGUARD); go -C provider test -timeout $(TEST_TIMEOUT) ./...
 
 bench: ## Run Go micro benchmarks (no tests); compare runs with benchstat
 	go -C provider test -run '^$$' -bench . -benchmem ./internal/...
 
 test-e2e: ## Run the fake-backed e2e suites (no rex on PATH needed)
-	REX_E2E=fake go -C provider test ./internal/provider ./cmd/gc-runtime-rex -run TestE2E -v
+	@$(MEMGUARD); REX_E2E=fake go -C provider test -timeout $(TEST_TIMEOUT) ./internal/provider ./cmd/gc-runtime-rex -run TestE2E -v
 	sh pack/tests/check-import.sh
 
 verify: ## Run the pack check scripts (pack/tests/verify.sh)
