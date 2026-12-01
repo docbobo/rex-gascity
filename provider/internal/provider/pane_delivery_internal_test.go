@@ -172,6 +172,59 @@ func TestNudgeNonAttachedPaneIgnoresDraft(t *testing.T) {
 	}
 }
 
+// detachingGateFake makes the app client disappear on the gate's second
+// attachment read after the test enables it: a human detached while the gate
+// waited out its settle window.
+type detachingGateFake struct {
+	*faketest.Fake
+	enabled bool
+	reads   int
+}
+
+func (d *detachingGateFake) ListClients(ctx context.Context, sid rex.SessionID) ([]rex.ClientInfo, error) {
+	if d.enabled {
+		d.reads++
+		if d.reads >= 2 {
+			d.Clients = nil
+		}
+	}
+	return d.Fake.ListClients(ctx, sid)
+}
+
+// TestNudgeRefusesDraftWhenPaneDetachesInSettleWindow pins the detach-with-
+// unsent-text case for gc's own delivery path (gcrex-kut71ba). A human types a
+// reply into the attached composer, then detaches while the gate waits out its
+// settle window. The draft is still in the pane, so the write that would
+// follow must not append to it and submit it: the gate keeps the draft it
+// observed instead of ending on the detach.
+func TestNudgeRefusesDraftWhenPaneDetachesInSettleWindow(t *testing.T) {
+	fake := faketest.New()
+	gate := &detachingGateFake{Fake: fake}
+	calls := 0
+	fake.FormatFunc = func(rex.BlockID) string {
+		calls++
+		if calls == 1 {
+			return "> "
+		}
+		return "> a human typed a reply"
+	}
+	p := nudgeStarted(t, gate, provider.WithDraftSettleWindow(20*time.Millisecond))
+	markAttached(fake)
+	gate.enabled = true
+
+	_, err := p.NudgeReport(context.Background(), activityName, "hello", provider.NudgeModeWait)
+	outcome := needOutcome(t, err, "busy")
+	if outcome.Detail != draftRefusalDetail {
+		t.Errorf("detail = %q, want %q", outcome.Detail, draftRefusalDetail)
+	}
+	if wroteText(fake) {
+		t.Errorf("block ops = %v, want no write onto the reply the human left unsent", ops(fake))
+	}
+	if len(fake.SentKeys) != 0 {
+		t.Errorf("send-keys calls = %+v, want none", fake.SentKeys)
+	}
+}
+
 // TestNudgeUnknownComposerProceeds proves REQ-002/REQ-012: a screen with no
 // recognized live prompt is unknown, so delivery proceeds and the reason is
 // recorded rather than refusing.

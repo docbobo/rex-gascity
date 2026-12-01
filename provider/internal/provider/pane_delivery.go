@@ -597,8 +597,10 @@ type draftGateOutcome struct {
 
 // guardComposerDraft samples the composer of an attached pane and reports
 // whether the nudge must be refused. It reads attachment twice (before the
-// first sample and after the settle window) so a detach ends the gate for this
-// attempt (REQ-004).
+// first sample and after the settle window), so a detach narrows the gate to
+// the screen: a draft that appeared while the gate waited is still in the
+// pane, and the write would append to it and submit it, so the refusal stands
+// (gcrex-kut71ba, ADR-0039).
 func (p *Provider) guardComposerDraft(ctx context.Context, b Binding) draftGateOutcome {
 	attached, err := p.attached(ctx, b)
 	if err != nil {
@@ -624,17 +626,23 @@ func (p *Provider) guardComposerDraft(ctx context.Context, b Binding) draftGateO
 	if err != nil {
 		return draftGateOutcome{Waited: true, Reason: "attachment read failed: " + err.Error()}
 	}
-	if !attached {
-		return draftGateOutcome{Waited: true}
-	}
+	// The sample runs whether or not the human is still attached. A detach ends
+	// the gate for an empty pane, never for text it already saw appear: the
+	// write would append to that reply and submit it (gcrex-kut71ba, ADR-0039).
+	// A pane that never showed an app client returned above, so an unattended
+	// ordinary nudge still reads no screen here (REQ-003).
 	rest, ok, err = p.sampleComposer(ctx, b)
 	switch {
+	case rest != "":
+		return draftGateOutcome{Waited: true, Refused: true}
+	case !attached:
+		// The human left and the composer is empty: nothing to protect, and a
+		// failed or unknown reading keeps today's silent path.
+		return draftGateOutcome{Waited: true}
 	case err != nil:
 		return draftGateOutcome{Waited: true, Reason: "composer capture failed: " + err.Error()}
 	case !ok:
 		return draftGateOutcome{Waited: true, Reason: "no recognized live prompt on screen"}
-	case rest != "":
-		return draftGateOutcome{Waited: true, Refused: true}
 	}
 	return draftGateOutcome{Waited: true}
 }

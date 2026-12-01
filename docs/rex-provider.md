@@ -109,11 +109,21 @@ The gate reads the rendered screen twice. It samples the composer once; a
 non-empty draft refuses immediately. An empty live composer waits the settle
 window (`defaultDraftSettleWindow`, 500 ms; `WithDraftSettleWindow`) and
 samples again, so a human who starts typing just as delivery begins is still
-caught (REQ-004). A refused nudge types nothing and answers the existing RPP
-`busy` outcome (exit 80) with the fixed detail
+caught (REQ-004). The second sample runs whether or not the app client is still
+attached: a detach does not empty the composer, so text that appeared while the
+gate waited still refuses (ADR-0039). A refused nudge types nothing and answers
+the existing RPP `busy` outcome (exit 80) with the fixed detail
 `refusing to type: attached pane holds a composer draft`, distinct from the
 Wait-mode "pane is working" detail (REQ-005). No new outcome word or sentinel
 is introduced.
+
+A pane that never reported an app client returns before the first sample, so an
+unattended ordinary nudge keeps its call sequence and its input behavior exactly
+(REQ-003) and a stale draft cannot wedge the seat. A reply the Rex client
+buffered and never sent to the pane leaves no screen trace at all, and a reply
+left unsent on a pane that was already detached when the gate began reads as a
+non-attached pane; both stay out of the gate and are recorded as the residual in
+`gcrex-kut71ba` (ADR-0039).
 
 A failed attachment read fails open toward "not attached", and a failed screen
 capture or a screen with no recognized live prompt is *unknown*, not empty:
