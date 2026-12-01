@@ -293,10 +293,25 @@ if [ $(( $(date +%s) - start )) -ge 5 ]; then
 fi
 
 # No reply before the deadline is exit 1, and the request was still sent.
-THREAD_REPLY_AFTER=999 run --timeout 0.3 --poll 0.05
+#
+# The poll interval is far longer than the deadline on purpose. A poll is
+# handed only the time left before the deadline, so a short deadline with a
+# short interval gives the last poll a sliver of time; on a loaded runner the
+# fake `gc` then needs longer than that sliver and the run reports "timed out"
+# instead of "no reply". One poll with the whole deadline cannot race it.
+THREAD_REPLY_AFTER=999 run --timeout 1 --poll 30
 code_is 1 "timeout"
 has "$work/err" "no reply from mayor" "timeout"
 has "$log.argv" "mail send mayor" "timeout still sent the request"
+
+# The same holds when one poll eats a large part of the deadline: the answer
+# is still "no reply", never a poll cut off by the deadline.
+THREAD_REPLY_AFTER=999 GC_FAKE_SLEEP=0.2 run --timeout 1 --poll 30
+code_is 1 "slow poll"
+has "$work/err" "no reply from mayor" "slow poll"
+if grep -qF "timed out" "$work/err"; then
+  fail "slow poll: the deadline cut a poll off instead of ending the wait"
+fi
 
 # A failed send is exit 1 and no thread is polled.
 GC_FAKE_EXIT=2 run --timeout 10
