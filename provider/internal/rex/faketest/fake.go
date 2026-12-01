@@ -482,20 +482,27 @@ func (f *Fake) BlockProcess(_ context.Context, sid rex.SessionID, block rex.Bloc
 }
 
 func (f *Fake) BlockFormat(ctx context.Context, sid rex.SessionID, block rex.BlockID) (string, error) {
-	f.mu.Lock()
-	f.record(sid, block, "format")
-	if hook := f.FormatCtxFunc; hook != nil {
-		f.mu.Unlock()
+	hook, formatFunc, format, formatErr := f.blockFormatState(sid, block)
+	if hook != nil {
 		return hook(ctx, block)
 	}
+	if formatErr != nil {
+		return "", formatErr
+	}
+	if formatFunc != nil {
+		return formatFunc(block), nil
+	}
+	return format, nil
+}
+
+// blockFormatState records the call and snapshots the reply under f.mu. The
+// deferred unlock covers a recording-bound panic, so a test that recovers the
+// panic can keep using the fake (see MaxBlockCalls).
+func (f *Fake) blockFormatState(sid rex.SessionID, block rex.BlockID) (hook func(context.Context, rex.BlockID) (string, error), formatFunc func(rex.BlockID) string, format string, formatErr error) {
+	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.FormatErr != nil {
-		return "", f.FormatErr
-	}
-	if f.FormatFunc != nil {
-		return f.FormatFunc(block), nil
-	}
-	return f.Formats[block], nil
+	f.record(sid, block, "format")
+	return f.FormatCtxFunc, f.FormatFunc, f.Formats[block], f.FormatErr
 }
 
 func (f *Fake) BlockWrite(ctx context.Context, sid rex.SessionID, block rex.BlockID, text string) error {
@@ -547,11 +554,7 @@ func (f *Fake) BlockProgramStatus(_ context.Context, sid rex.SessionID, block re
 }
 
 func (f *Fake) BlockInputMode(ctx context.Context, sid rex.SessionID, block rex.BlockID) (rex.InputMode, error) {
-	f.mu.Lock()
-	boundedAppend(&f.InputModeReads, BlockCall{SessionID: sid, BlockID: block, Op: "input_mode"})
-	stall, err := f.InputModeStall, f.InputModeErr
-	mode, ok := f.InputModes[block]
-	f.mu.Unlock()
+	stall, mode, ok, err := f.inputModeState(sid, block)
 	if stall {
 		<-ctx.Done()
 		return rex.InputMode{}, ctx.Err()
@@ -563,6 +566,18 @@ func (f *Fake) BlockInputMode(ctx context.Context, sid rex.SessionID, block rex.
 		return DefaultInputMode, nil
 	}
 	return mode, nil
+}
+
+// inputModeState records the read and snapshots the reply under f.mu. The
+// caller must not hold the lock while it waits on its context, so the lock is
+// released here; the deferred unlock also covers a recording-bound panic (see
+// MaxBlockCalls).
+func (f *Fake) inputModeState(sid rex.SessionID, block rex.BlockID) (stall bool, mode rex.InputMode, ok bool, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	boundedAppend(&f.InputModeReads, BlockCall{SessionID: sid, BlockID: block, Op: "input_mode"})
+	mode, ok = f.InputModes[block]
+	return f.InputModeStall, mode, ok, f.InputModeErr
 }
 
 func (f *Fake) BlockEvent(_ context.Context, sid rex.SessionID, block rex.BlockID, _ rex.Event) error {
