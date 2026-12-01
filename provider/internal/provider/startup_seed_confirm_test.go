@@ -2,6 +2,7 @@ package provider_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -184,6 +185,53 @@ func TestStartupSeedConfirmedWhenTurnStarts(t *testing.T) {
 
 	if got := writeCount(fake); got != 1 {
 		t.Errorf("writes = %d, want 1: a started turn must not be resent", got)
+	}
+	if got := startupMarker(t, p, dogName); got != "" {
+		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want empty", got)
+	}
+}
+
+// TestStartupLargeSeedConfirmsPastBaseWindow reproduces gcrex-2diucls: a large
+// startup seed takes longer to reach a turn than the base confirmation window,
+// so the window expired, the ladder decided the submit was lost and retyped the
+// whole seed, and the pane submitted both copies (the mayor received the
+// 10542-byte prompt twice per start). The window must grow with the typed text:
+// the seed's own paste is still queued when the base window ends.
+func TestStartupLargeSeedConfirmsPastBaseWindow(t *testing.T) {
+	seed := strings.Repeat("a", 4*1024) // 4 KiB: four per-KiB allowances
+	const baseWindow = 200 * time.Millisecond
+	const flipAfter = 300 * time.Millisecond // between base and base+4*100ms
+	ctx := context.Background()
+	fake := faketest.New()
+	var wrote atomic.Bool
+	var writeAt time.Time
+	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) {
+		wrote.Store(true)
+		writeAt = time.Now()
+	}
+	fake.FormatFunc = func(rex.BlockID) string {
+		if !wrote.Load() {
+			return plainEditor
+		}
+		if time.Since(writeAt) < flipAfter {
+			return seedDraftScreen
+		}
+		return seedSubmittedScreen
+	}
+	p := clearProvider(fake, t.TempDir(),
+		provider.WithNudgeConfirmation(baseWindow, 50*time.Millisecond),
+		provider.WithNudgeConfirmPastePerKiB(100*time.Millisecond),
+		provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
+
+	if err := p.StartNew(ctx, dogName, provider.Config{Argv: []string{"claude"}, Nudge: seed}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	if got := writeCount(fake); got != 1 {
+		t.Errorf("writes = %d, want 1: a 4 KiB seed whose turn starts after the base window must not be retyped", got)
+	}
+	if got := keyCount(fake, "ctrl+u"); got != 0 {
+		t.Errorf("ctrl+u presses = %d, want 0: no resend may run", got)
 	}
 	if got := startupMarker(t, p, dogName); got != "" {
 		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want empty", got)

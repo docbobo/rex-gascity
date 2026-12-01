@@ -360,7 +360,7 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 
 	confirmStart := time.Now()
 	report := NudgeReport{Delivered: true, Write: writeDur}
-	deadline := time.Now().Add(p.nudge.nudgeConfirmWindow)
+	deadline := time.Now().Add(p.confirmWindowFor(text))
 	first := true
 	for {
 		snapshot, err := p.programStatusSnapshot(ctx, binding)
@@ -413,6 +413,19 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 	report.Confirm = time.Since(confirmStart)
 	p.writeNudgeDiagnostic(binding, text, report)
 	return report, nil
+}
+
+// confirmWindowFor is the confirmation window for one typed text. The pane
+// absorbs a large paste before it can start the turn, so the window grows with
+// the text: a seed that takes seconds to render must not be declared
+// unconfirmed while its own paste is still queued, or the resend ladder types
+// it a second time and the pane submits both (gcrex-2diucls).
+func (p *Provider) confirmWindowFor(text string) time.Duration {
+	window := p.nudge.nudgeConfirmWindow
+	if p.nudge.nudgeConfirmPastePerKiB <= 0 {
+		return window
+	}
+	return window + time.Duration(len(text)/1024)*p.nudge.nudgeConfirmPastePerKiB
 }
 
 // nudgeSubmitContext bounds the write and the submit together. It uses the op
