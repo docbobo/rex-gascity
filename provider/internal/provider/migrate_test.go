@@ -1488,6 +1488,94 @@ func TestMigratePartialMergeWindowlessDestinationObstruction(t *testing.T) {
 	}
 }
 
+// TestMigratePartialMergeDifferentBindingDestinationObstruction proves a
+// complete destination binding that names a different session, tab or bound
+// pane is not a copy of the source record that shares its name. The merge
+// retires the source only when both copies describe the same binding; retiring
+// the live source for a stale canonical record would leave the name resolving
+// to a pane that no longer exists.
+func TestMigratePartialMergeDifferentBindingDestinationObstruction(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Binding)
+	}{
+		{"session", func(b *Binding) { b.SessionID = "session:old" }},
+		{"tab", func(b *Binding) { b.WindowID = "window:old" }},
+		{"pane", func(b *Binding) { b.BlockID = "block:old" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := migrateBase(t)
+			rec := migrateRecord("acme")
+			legacy := filepath.Join(base, "default")
+			if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+				t.Fatalf("seed default: %v", err)
+			}
+			sourceFile := filepath.Join(legacy, "bindings", nameKey(rec.Name)+".json")
+			dest := NewFileStore(filepath.Join(base, "acme", "bindings"))
+			stale := rec
+			tc.mutate(&stale)
+			if err := dest.Write(rec.Name, stale); err != nil {
+				t.Fatalf("seed stale destination: %v", err)
+			}
+
+			got := migrateCityOnce(t, "acme")
+			if got.To != 0 || got.Err == "" {
+				t.Fatalf("destination naming a different %s advanced the marker or hid the failure: %+v", tc.name, got)
+			}
+			if !fileExists(sourceFile) {
+				t.Fatalf("the source was retired for a destination naming a different %s", tc.name)
+			}
+			if keep, ok := dest.Load(rec.Name); !ok || keep.SessionID != stale.SessionID || keep.WindowID != stale.WindowID || keep.BlockID != stale.BlockID {
+				t.Fatalf("the destination record changed while the mismatch was unreported: %+v", keep)
+			}
+
+			// Resolving the mismatch by hand (here: making the destination hold
+			// the live record) lets the merge finish and retire the source.
+			if err := dest.Write(rec.Name, rec); err != nil {
+				t.Fatal(err)
+			}
+			got = migrateCityOnce(t, "acme")
+			if got.To != StateVersion || got.Err != "" {
+				t.Fatalf("retry did not finish: %+v", got)
+			}
+			if dirExists(legacy) {
+				t.Errorf("source dir %s survived the finished merge", legacy)
+			}
+		})
+	}
+}
+
+// TestMigratePartialMergeRetiresLabelOnlyDifference proves the identity check
+// does not read a label difference as a different binding: the labels are what
+// the tag step rewrites, and the bound session, tab and pane decide the record.
+func TestMigratePartialMergeRetiresLabelOnlyDifference(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	legacy := filepath.Join(base, "default")
+	if err := NewFileStore(filepath.Join(legacy, "bindings")).Write(rec.Name, rec); err != nil {
+		t.Fatalf("seed default: %v", err)
+	}
+	dest := NewFileStore(filepath.Join(base, "acme", "bindings"))
+	tagged := rec
+	tagged.SessionLabel = "[city] acme"
+	tagged.TabLabel = "[rig] acme"
+	if err := dest.Write(rec.Name, tagged); err != nil {
+		t.Fatalf("seed tagged destination: %v", err)
+	}
+
+	got := migrateCityOnce(t, "acme")
+	if got.To != StateVersion || got.Err != "" {
+		t.Fatalf("a label-only difference blocked the merge: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	if keep, ok := dest.Load(rec.Name); !ok || keep.SessionID != rec.SessionID || keep.WindowID != rec.WindowID || keep.BlockID != rec.BlockID {
+		t.Errorf("destination record changed: %+v", keep)
+	}
+}
+
 // TestDestinationDecodesBindingIdentity proves a destination binding counts as
 // a copy only when it carries every identity field the Binder needs. A record
 // missing one is a manual obstruction, not a canonical copy.
