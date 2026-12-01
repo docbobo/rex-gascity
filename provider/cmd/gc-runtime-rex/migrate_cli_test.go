@@ -385,3 +385,65 @@ func TestMigrateCLIPassesEachCityToItsClient(t *testing.T) {
 		}
 	}
 }
+
+// TestMigrateCLIWarnsAboutUnreadableSibling proves the doctor row holds back
+// only the entry whose records cannot be read: the healthy city reaches the
+// newest version, the unreadable sibling keeps the exit code at 2, and the
+// skipped dir is named as a warning on the city rather than as manual work.
+func TestMigrateCLIWarnsAboutUnreadableSibling(t *testing.T) {
+	base := t.TempDir()
+	alphaDir := filepath.Join(base, "alpha")
+	store := provider.NewFileStore(filepath.Join(alphaDir, "bindings"))
+	if err := store.Write("alpha--worker", provider.Binding{
+		Name:         provider.SessionName("alpha--worker"),
+		SessionID:    rex.SessionID("session:alpha"),
+		SessionLabel: "gc:alpha",
+		WindowID:     rex.WindowID("window:alpha"),
+		BlockID:      rex.BlockID("block:alpha"),
+		TabLabel:     "Rig: alpha",
+		PaneLabel:    "worker (alpha--worker)",
+	}); err != nil {
+		t.Fatalf("seed alpha: %v", err)
+	}
+	betaDir := filepath.Join(base, "beta")
+	if err := os.MkdirAll(betaDir, 0o755); err != nil {
+		t.Fatalf("mkdir beta: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(betaDir, "bindings"), nil, 0o644); err != nil {
+		t.Fatalf("write beta bindings file: %v", err)
+	}
+
+	fake := faketest.New()
+	fake.Sessions = []rex.Session{{ID: "session:alpha", Label: "gc:alpha"}}
+	fake.Views = map[rex.SessionID]rex.SessionView{
+		"session:alpha": {
+			SessionID: "session:alpha",
+			Label:     "gc:alpha",
+			Windows: []rex.Window{{
+				ID:    "window:alpha",
+				Label: "Rig: alpha",
+				Blocks: []rex.Block{{
+					ID:    "block:alpha",
+					Label: "worker (alpha--worker)",
+				}},
+			}},
+		},
+	}
+
+	code, stdout, stderr := runMigrateCLIClient(t, base, func() rex.Client { return fake }, "--doctor")
+	if code != exitUnknown {
+		t.Fatalf("exit = %d, want %d while a city's bindings cannot be read; stdout=%q stderr=%q", code, exitUnknown, stdout, stderr)
+	}
+	if got := readFileString(t, filepath.Join(alphaDir, "format-version")); got != "2" {
+		t.Fatalf("alpha marker = %q, want 2: the unreadable sibling must not hold it back", got)
+	}
+	if !strings.Contains(stdout, "city alpha: version 0 -> 2") {
+		t.Fatalf("stdout = %q, want alpha reported at version 2", stdout)
+	}
+	if !strings.Contains(stderr, "city alpha: warning:") || !strings.Contains(stderr, betaDir) {
+		t.Fatalf("stderr = %q, want a warning on alpha naming %s", stderr, betaDir)
+	}
+	if !strings.Contains(stderr, "city beta:") {
+		t.Fatalf("stderr = %q, want beta's read failure on its own entry", stderr)
+	}
+}

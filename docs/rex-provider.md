@@ -469,7 +469,13 @@ The provider advances a city one ordered step at a time:
    both directories by hand then. A city whose marker is already past this step
    still inspects fallback dirs: pending source records replay the steps from the
    merge, and the marker is lowered first so an interrupted tag conversion is
-   planned again after the source is gone.
+   planned again after the source is gone. A sibling directory whose records
+   cannot be read is not ownership evidence: the merge skips it and records a
+   warning against the city it was walking, while the walk reports the read
+   failure on that sibling's own entry, which is the only entry it holds back.
+   Nothing is stranded by the skip: once the sibling's records are readable and
+   name the city, the next run replans the merge even though the marker already
+   passed it.
 2. **tagged labels** — each binding record whose stored labels are pre-tag is
    rewritten to the tagged spellings, and the live session, tab and pane labels
    are renamed to match. The step reads each city's own server address from

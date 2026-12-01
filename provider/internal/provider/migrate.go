@@ -63,6 +63,10 @@ type StepResult struct {
 	// step is idempotent, so re-running it is safe. The step still ran, so it
 	// is reported with its Touched and Manual entries.
 	Retry bool
+	// Warnings names work this step skipped because it is not this city's to
+	// do. A warning is reported and the step still succeeds: unlike Manual it
+	// neither blocks the city nor keeps its marker back.
+	Warnings []string
 }
 
 // migrationSteps is the one ordered table. Step N runs only for a city whose
@@ -92,10 +96,11 @@ type MigrateOptions struct {
 
 // CityStep is one step in a city's plan or result.
 type CityStep struct {
-	Version int      `json:"version"`
-	Name    string   `json:"name"`
-	Touched []string `json:"touched,omitempty"`
-	Manual  []string `json:"manual,omitempty"`
+	Version  int      `json:"version"`
+	Name     string   `json:"name"`
+	Touched  []string `json:"touched,omitempty"`
+	Manual   []string `json:"manual,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // CityMigration is one city's state in a migration report.
@@ -122,6 +127,11 @@ type CityMigration struct {
 	// manual work. The marker stays before that step, so the step runs again,
 	// and reports the same manual work, on the next run.
 	Blocked string `json:"blocked,omitempty"`
+	// Warnings names work a step skipped as not this city's to do, such as a
+	// sibling state dir whose records cannot be read. A warning does not stop
+	// the city or keep its marker back; the sibling's read failure is reported
+	// on the sibling's own entry.
+	Warnings []string `json:"warnings,omitempty"`
 	// Err is a hard failure that stopped this city. Other cities keep going.
 	Err string `json:"err,omitempty"`
 }
@@ -174,7 +184,10 @@ func (r MigrationReport) Failed() bool {
 // failure is reported in the city's entry, not returned: one stalled city must
 // not hold the others back. That includes a city dir whose bindings cannot be
 // inspected: the walk reports it as a failed city instead of letting it
-// disappear from the report. An unreadable base is returned as an error.
+// disappear from the report. A sibling dir whose records cannot be read is not
+// ownership evidence either, so it never stops a city it does not name; the
+// migrating city records a warning that it skipped it. An unreadable base is
+// returned as an error.
 func MigrateCities(ctx context.Context, newClient func(city, dir string) (rex.Client, bool), opts MigrateOptions) (MigrationReport, error) {
 	if opts.To == 0 {
 		opts.To = StateVersion
@@ -314,16 +327,18 @@ func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Clie
 		}
 		res, err := step.Run(ctx, p)
 		if err != nil {
-			// A step that stops still reports the manual work and any store it
-			// already transferred. Keep that in the report while the version
-			// stays put; a Rex-unavailable label step that changed nothing adds
-			// no step.
+			// A step that stops still reports the manual work, any warning and
+			// any store it already transferred. Keep that in the report while
+			// the version stays put; a Rex-unavailable label step that changed
+			// nothing adds no step.
+			cm.Warnings = append(cm.Warnings, res.Warnings...)
 			if len(res.Touched) > 0 || len(res.Manual) > 0 {
 				applied = append(applied, CityStep{
-					Version: step.Version,
-					Name:    step.Name,
-					Touched: res.Touched,
-					Manual:  res.Manual,
+					Version:  step.Version,
+					Name:     step.Name,
+					Touched:  res.Touched,
+					Manual:   res.Manual,
+					Warnings: res.Warnings,
 				})
 				cm.Manual = append(cm.Manual, res.Manual...)
 			}
@@ -343,23 +358,27 @@ func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Clie
 			// report what it touched.
 			cm.Blocked = step.Name
 			cm.Manual = append(cm.Manual, res.Manual...)
+			cm.Warnings = append(cm.Warnings, res.Warnings...)
 			applied = append(applied, CityStep{
-				Version: step.Version,
-				Name:    step.Name,
-				Touched: res.Touched,
-				Manual:  res.Manual,
+				Version:  step.Version,
+				Name:     step.Name,
+				Touched:  res.Touched,
+				Manual:   res.Manual,
+				Warnings: res.Warnings,
 			})
 			break
 		}
 		if res.Retry {
 			// The step could not finish, so it stays planned for the next run.
 			applied = append(applied, CityStep{
-				Version: step.Version,
-				Name:    step.Name,
-				Touched: res.Touched,
-				Manual:  res.Manual,
+				Version:  step.Version,
+				Name:     step.Name,
+				Touched:  res.Touched,
+				Manual:   res.Manual,
+				Warnings: res.Warnings,
 			})
 			cm.Manual = append(cm.Manual, res.Manual...)
+			cm.Warnings = append(cm.Warnings, res.Warnings...)
 			break
 		}
 		if err := writeCityVersion(dir, step.Version); err != nil {
@@ -368,12 +387,14 @@ func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Clie
 		}
 		cm.To = step.Version
 		applied = append(applied, CityStep{
-			Version: step.Version,
-			Name:    step.Name,
-			Touched: res.Touched,
-			Manual:  res.Manual,
+			Version:  step.Version,
+			Name:     step.Name,
+			Touched:  res.Touched,
+			Manual:   res.Manual,
+			Warnings: res.Warnings,
 		})
 		cm.Manual = append(cm.Manual, res.Manual...)
+		cm.Warnings = append(cm.Warnings, res.Warnings...)
 	}
 	cm.Steps = applied
 	return cm, nil
@@ -479,6 +500,17 @@ func writeCityVersion(dir string, generation int) error {
 // record with no city label is reported for manual work instead. The
 // destination keeps its own version and the source's marker is discarded with
 // the source, leaving one surviving marker.
+//
+// A sibling whose records cannot be read is not evidence about ownership: the
+// merge cannot tell whether it holds this city's records, so it neither merges
+// from it nor stops this city for it. That read failure is reported on the
+// sibling's own entry by the walk, and this step records a non-blocking warning
+// here. The records are not stranded: once the sibling is readable and names
+// this city, HasFallbackSource replans this step even though the marker has
+// already passed it. The alternative — holding every city at the version before
+// this step until some sibling is readable — lets a directory a city does not
+// own keep it at version 0 forever, which is what the per-city walk exists to
+// prevent.
 func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) {
 	var res StepResult
 	// refuse records a manual item and returns it as the step's error: a
@@ -511,7 +543,13 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 		}
 		names, unnamed, err := stateDirCityNames(src)
 		if err != nil {
-			res.Manual = append(res.Manual, fmt.Sprintf("state dir %s: %v", src, err))
+			// Ownership is unknown, not this city's: an unreadable dir is not a
+			// source and not a reason to hold this city back. The walk reports
+			// the read failure on the sibling's own entry; this city only notes
+			// that it skipped it so the skip is not silent.
+			res.Warnings = append(res.Warnings, fmt.Sprintf(
+				"state dir %s: %v; its records cannot be read, so this merge cannot tell whose they are and skips it, and it replans once they are readable",
+				src, err))
 			continue
 		}
 		if !names[p.city] {
