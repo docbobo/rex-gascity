@@ -2471,6 +2471,73 @@ func TestMigrateMergeReportsForeignDestinationOwnershipRecord(t *testing.T) {
 	}
 }
 
+// TestMigrateMergeReportsForeignSourceOwnershipRecord proves a source record
+// that names another state dir is a manual step even when the destination
+// already holds a usable record. The destination record is canonical for its
+// own city, but the source record is the only pointer to the third dir's
+// server, so retiring it silently would lose that address. The merge reports
+// the mismatch, blocks, and leaves the source record and its bindings where the
+// operator can resolve them.
+func TestMigrateMergeReportsForeignSourceOwnershipRecord(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	third := filepath.Join(base, "elsewhere")
+	const sock = "unix:///run/gc/acme/rex.sock"
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	// The destination holds a valid record for this city, so it is a usable
+	// canonical record.
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatalf("seed destination dir: %v", err)
+	}
+	writeServerRecordEndpoint(t, canonical, canonical, sock, 9999)
+	// The source record decodes but names a third state dir, so it is not this
+	// source's record: only a person can say which server it belongs to.
+	writeServerRecordEndpoint(t, legacy, third, sock, 4321)
+
+	fake := migrateFake("acme")
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Blocked != "merge-fallback-state" {
+		t.Fatalf("merge = %+v, want it blocked on the foreign source record", got)
+	}
+	if !strings.Contains(strings.Join(got.Manual, "; "), "names state dir") {
+		t.Errorf("manual = %v, want the foreign source record reported", got.Manual)
+	}
+	if keep, err := readServerRecord(legacy); err != nil || keep.StateDir != third || keep.PID != 4321 {
+		t.Errorf("the foreign source record was dropped or rewritten: %+v, %v", keep, err)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(migrateRecord("acme").Name); !ok {
+		t.Errorf("bindings left the source for a foreign source record")
+	}
+	if keep, err := readServerRecord(canonical); err != nil || keep.StateDir != canonical || keep.PID != 9999 {
+		t.Errorf("the destination record changed: %+v, %v", keep, err)
+	}
+
+	// Repairing the mismatch by hand (here: dropping the source's foreign
+	// record) lets the merge finish against the canonical destination record.
+	if err := os.Remove(filepath.Join(legacy, serverRecordFile)); err != nil {
+		t.Fatalf("remove foreign source record: %v", err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" || got.Blocked != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	if keep, err := readServerRecord(canonical); err != nil || keep.StateDir != canonical || keep.PID != 9999 {
+		t.Errorf("destination record after the retry = %+v, %v; want it untouched", keep, err)
+	}
+}
+
 // TestMigrateMergeReportsDirectoryOwnershipMarker proves a source marker that
 // is an entry but not a regular file is manual work, not absence. A presence
 // test that treats a directory named rex-server.json as no record lets the
@@ -2529,5 +2596,71 @@ func TestMigrateMergeCarriesRecordPastAbsentSourceMarker(t *testing.T) {
 	}
 	if _, err := readServerRecord(canonical); !errors.Is(err, ErrNoServerRecord) {
 		t.Errorf("readServerRecord = %v, want the merge to invent no record", err)
+	}
+}
+
+// TestMigrateMergeRejectsSymlinkedDestinationOwnershipRecord proves the merge
+// does not accept a symbolic link at the destination marker path as the
+// canonical ownership record. fileExists and readServerRecord both follow the
+// link, so a link to the source record — or to any record that names the
+// destination — passes validation. Retiring the source would then leave a
+// dangling link instead of a record. The link is manual work, and the source
+// record stays where the operator can reach it.
+func TestMigrateMergeRejectsSymlinkedDestinationOwnershipRecord(t *testing.T) {
+	const sock = "unix:///run/gc/acme/rex.sock"
+	tests := []struct {
+		name string
+		// target returns the file the destination marker links to.
+		target func(t *testing.T, base, legacy, canonical string) string
+	}{
+		{
+			name: "link to the source record",
+			target: func(t *testing.T, base, legacy, canonical string) string {
+				return filepath.Join(legacy, serverRecordFile)
+			},
+		},
+		{
+			name: "link to a record naming the destination",
+			target: func(t *testing.T, base, legacy, canonical string) string {
+				dir := filepath.Join(base, "elsewhere")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatalf("create elsewhere dir: %v", err)
+				}
+				writeServerRecordEndpoint(t, dir, canonical, sock, 4321)
+				return filepath.Join(dir, serverRecordFile)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			base := migrateBase(t)
+			canonical := filepath.Join(base, "acme")
+			legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+			writeServerRecordEndpoint(t, legacy, legacy, sock, 4321)
+			if err := os.MkdirAll(canonical, 0o755); err != nil {
+				t.Fatalf("create destination dir: %v", err)
+			}
+			if err := os.Symlink(tc.target(t, base, legacy, canonical), filepath.Join(canonical, serverRecordFile)); err != nil {
+				t.Fatalf("seed destination link: %v", err)
+			}
+
+			p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
+			res, err := stepMergeFallbackState(context.Background(), p)
+			if err != nil || !res.Retry {
+				t.Fatalf("merge = %+v, %v; want the linked destination record left as manual, retryable work", res, err)
+			}
+			if !strings.Contains(strings.Join(res.Manual, "; "), "symbolic link") {
+				t.Errorf("manual = %v, want the symlinked destination record", res.Manual)
+			}
+			if info, err := os.Lstat(filepath.Join(canonical, serverRecordFile)); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("destination record = %v, %v; want the link left for the operator", info, err)
+			}
+			if _, err := os.Lstat(filepath.Join(legacy, serverRecordFile)); err != nil {
+				t.Errorf("the source ownership record was retired: %v", err)
+			}
+			if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(migrateRecord("acme").Name); !ok {
+				t.Errorf("bindings left the source before the linked destination record was settled")
+			}
+		})
 	}
 }

@@ -722,6 +722,16 @@ func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 // manual work and leaves the source attributable, never dropped.
 func carryServerRecord(from, to string) (held bool, manual []string, blocked bool) {
 	dst := filepath.Join(to, serverRecordFile)
+	// A destination record that is a symbolic link is not the canonical copy.
+	// fileExists and readServerRecord follow the link, so a link to the source
+	// record — or to any record that names this destination — passes validation,
+	// and retiring the source would then leave the destination holding a
+	// dangling link instead of a record. This is the obstruction moveStoreDir
+	// already applies to a linked store dir: report it and keep the source.
+	if info, err := os.Lstat(dst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return false, []string{fmt.Sprintf(
+			"state dir %s: %s is a symbolic link; replace it with a real record by hand before the merge, and the source's record is kept", to, serverRecordFile)}, true
+	}
 	// Read the source marker instead of testing its presence: a presence test
 	// that follows the entry reports a directory or FIFO named rex-server.json
 	// as absent. The merge would then move the bindings and leave the marker
@@ -736,6 +746,15 @@ func carryServerRecord(from, to string) (held bool, manual []string, blocked boo
 	if srcErr != nil {
 		return false, []string{fmt.Sprintf(
 			"state dir %s: %v; the ownership record is not carried, so repair or remove it by hand before the merge", from, srcErr)}, true
+	}
+	// A source record that names another state dir is not this source's record:
+	// only a person can say which server it belongs to. Report it before the
+	// destination is consulted, because a destination record that is canonical
+	// for this city does not make the source's foreign pointer safe to retire —
+	// the source copy is the only address the third dir's server has.
+	if filepath.Clean(srcRec.StateDir) != filepath.Clean(from) {
+		return false, []string{fmt.Sprintf(
+			"state dir %s: its ownership record names state dir %q, which is not this source; fix or delete the record by hand before the merge", from, srcRec.StateDir)}, true
 	}
 	// A destination record is canonical, the same rule every other store
 	// follows, but only when it is usable. A record that does not decode, or
@@ -753,10 +772,6 @@ func carryServerRecord(from, to string) (held bool, manual []string, blocked boo
 				"state dir %s: its ownership record names state dir %q, which is not this destination; the source's record is kept, so fix or delete the destination record by hand", to, rec.StateDir)}, true
 		}
 		return true, nil, false
-	}
-	if filepath.Clean(srcRec.StateDir) != filepath.Clean(from) {
-		return false, []string{fmt.Sprintf(
-			"state dir %s: its ownership record names state dir %q, which is not this source; fix or delete the record by hand before the merge", from, srcRec.StateDir)}, true
 	}
 	srcRec.StateDir = to
 	if err := writeServerRecordFile(to, srcRec); err != nil {
