@@ -305,3 +305,54 @@ func TestStartupRecoveryStopsAfterTwoEnters(t *testing.T) {
 		t.Error("GC_STARTUP_DELIVERY_UNCONFIRMED is empty, want it set after exhaustion")
 	}
 }
+
+// TestStartupRecoveryDoesNotRetypeAfterTheTurnStarts guards the recovery
+// retype's own baseline read. The pre-recovery evidence (no program_status
+// record, a recognized empty composer) can be stale by the time the recovery
+// attempt reads its baseline: a turn can start in between. Startup delivery
+// runs NudgeModeImmediate, so the ladder's busy refusal, which covers only
+// NudgeModeWait, does not stop this read, and the seed is typed a second time
+// into a pane already running the first one (docbobo/rex-gascity#335).
+func TestStartupRecoveryDoesNotRetypeAfterTheTurnStarts(t *testing.T) {
+	const seed = "prime prompt"
+	ctx := context.Background()
+	fake := faketest.New()
+	var wrote atomic.Bool
+	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { wrote.Store(true) }
+	// The pane keeps an empty, recognized composer after the write, so the
+	// ladder's pre-recovery evidence says the seed was lost.
+	fake.FormatFunc = func(rex.BlockID) string { return plainEditor }
+	// Its status reads stay empty until one reports that a turn has started.
+	// Any of the later reads is enough: the guard must stop the recovery
+	// whichever read first sees the turn, and an earlier one only makes the
+	// ladder stop sooner.
+	var statusReads int32
+	fake.ProgramStatusFunc = func(rex.BlockID) rex.ProgramStatus {
+		if !wrote.Load() || atomic.AddInt32(&statusReads, 1) < 3 {
+			return rex.ProgramStatus{}
+		}
+		return rex.ProgramStatus{Records: []rex.ProgramStatusRecord{{State: "working"}}}
+	}
+	// A flat, zero confirmation window makes the first attempt's poll read
+	// once, so the ladder's post-write status reads stay in a fixed order: the
+	// first attempt's poll, the pre-recovery snapshot, then the recovery
+	// attempt's own baseline. A status read before the write (the first
+	// attempt's baseline) does not count against that order.
+	p := clearProvider(fake, t.TempDir(),
+		provider.WithNudgeConfirmation(0, time.Millisecond),
+		provider.WithNudgeConfirmPastePerKiB(0),
+		provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
+
+	if err := p.StartNew(ctx, dogName, provider.Config{Argv: []string{"claude"}, Nudge: seed}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := writeCount(fake); got != 1 {
+		t.Errorf("writes = %d, want 1: a turn that started before the recovery retype must not get the seed again", got)
+	}
+	if got := keyCount(fake, "enter"); got != 1 {
+		t.Errorf("enter presses = %d, want 1: the recovery stops before its Enter", got)
+	}
+	if got := startupMarker(t, p, dogName); got != "" {
+		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want empty: the turn that started is the submit the first seed left", got)
+	}
+}
