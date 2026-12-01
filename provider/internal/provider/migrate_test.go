@@ -2666,6 +2666,49 @@ func TestMigrateMergeReportsForeignSourceOwnershipRecord(t *testing.T) {
 	}
 }
 
+// TestMigrateMergeReportsUnreadableSourceRecordWithUsableDestination proves a
+// usable destination record does not excuse a source record the merge cannot
+// read. The merge retires the source record once it finishes, so an unreadable
+// source record would be dropped with no manual step: read and validate the
+// source before the destination-success return, report it, and keep the source
+// and its bindings in place for a retry.
+func TestMigrateMergeReportsUnreadableSourceRecordWithUsableDestination(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	const sock = "unix:///run/gc/acme/rex.sock"
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	if err := os.WriteFile(filepath.Join(legacy, serverRecordFile), []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("write bad source record: %v", err)
+	}
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatalf("seed destination dir: %v", err)
+	}
+	writeServerRecordEndpoint(t, canonical, canonical, sock, 4321)
+
+	fake := migrateFake("acme")
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Blocked != "merge-fallback-state" {
+		t.Fatalf("merge = %+v, want it blocked on the source record", got)
+	}
+	if !strings.Contains(strings.Join(got.Manual, "; "), "parse ownership record") {
+		t.Errorf("manual = %v, want the unreadable source record reported", got.Manual)
+	}
+	if _, err := os.Stat(filepath.Join(legacy, serverRecordFile)); err != nil {
+		t.Errorf("the source record was retired without being read: %v", err)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(migrateRecord("acme").Name); !ok {
+		t.Errorf("bindings left the source before its record was read")
+	}
+	if keep, err := readServerRecord(canonical); err != nil || keep.PID != 4321 {
+		t.Errorf("the destination record changed: %+v, %v", keep, err)
+	}
+}
+
 // TestMigrateMergeReportsDirectoryOwnershipMarker proves a source marker that
 // is an entry but not a regular file is manual work, not absence. A presence
 // test that treats a directory named rex-server.json as no record lets the
