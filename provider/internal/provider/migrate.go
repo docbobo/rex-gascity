@@ -737,6 +737,15 @@ func carryServerRecord(from, to string) (held bool, manual []string, blocked boo
 		return false, []string{fmt.Sprintf(
 			"state dir %s: %v; the ownership record is not carried, so repair or remove it by hand before the merge", from, srcErr)}, true
 	}
+	// A source record that names another state dir is not this source's record:
+	// only a person can say which server it belongs to. Report it before the
+	// destination is consulted, because a destination record that is canonical
+	// for this city does not make the source's foreign pointer safe to retire —
+	// the source copy is the only address the third dir's server has.
+	if filepath.Clean(srcRec.StateDir) != filepath.Clean(from) {
+		return false, []string{fmt.Sprintf(
+			"state dir %s: its ownership record names state dir %q, which is not this source; fix or delete the record by hand before the merge", from, srcRec.StateDir)}, true
+	}
 	// A destination record is canonical, the same rule every other store
 	// follows, but only when it is usable. A record that does not decode, or
 	// that names another state dir, is an obstruction: ServerAddressIn(to)
@@ -753,10 +762,6 @@ func carryServerRecord(from, to string) (held bool, manual []string, blocked boo
 				"state dir %s: its ownership record names state dir %q, which is not this destination; the source's record is kept, so fix or delete the destination record by hand", to, rec.StateDir)}, true
 		}
 		return true, nil, false
-	}
-	if filepath.Clean(srcRec.StateDir) != filepath.Clean(from) {
-		return false, []string{fmt.Sprintf(
-			"state dir %s: its ownership record names state dir %q, which is not this source; fix or delete the record by hand before the merge", from, srcRec.StateDir)}, true
 	}
 	srcRec.StateDir = to
 	if err := writeServerRecordFile(to, srcRec); err != nil {

@@ -454,7 +454,10 @@ The provider advances a city one ordered step at a time:
    destination record, like a source record that does not decode, is not a
    regular file (a directory or FIFO named `rex-server.json`), or names another
    state dir, is a manual step that keeps the source record and blocks the
-   merge. Only an absent entry is no record: a non-regular entry is read as a
+   merge. The source record's own `state_dir` is settled first, before the
+   destination is consulted: a source record naming a third dir is the only
+   pointer to that dir's server, so it blocks the merge even when the
+   destination already holds a usable record. Only an absent entry is no record: a non-regular entry is read as a
    marker the merge reports, because treating it as absent would move the
    bindings and leave a source that no longer identifies the city. The source
    copy is retired only when the merge finishes. A record filename present in both
