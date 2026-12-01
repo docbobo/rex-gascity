@@ -54,6 +54,15 @@ cp "$entry" "$work/ui/init.lua"
 # gascity/kernel/*.lua, so a scratch tree with only the plugin cannot load.
 cp -R "$repo/ui/rex/lua/." "$work/ui/rex/lua/"
 
+# The semicolon tree: the same layout under a directory whose name contains
+# `;`. Lua splits `package.path` at `;`, so a plugin that inserted its own
+# directory there would miss its modules and the shim would register the
+# failed-to-load fallback. The plugin must load its modules by literal path.
+semi="$work/cache;dir"
+mkdir -p "$semi/ui/rex/lua"
+cp "$entry" "$semi/ui/init.lua"
+cp -R "$repo/ui/rex/lua/." "$semi/ui/rex/lua/"
+
 # The broken tree: the same entry, and a module that raises on load.
 mkdir -p "$work/broken/rex/lua"
 cp "$entry" "$work/broken/init.lua"
@@ -158,6 +167,9 @@ LUA
 
 "$lua" "$work/driver.lua" driver "$work/ui/init.lua" "$work/ui" ||
 	fail "the Amber-like driver did not register the Control Center once"
+
+"$lua" "$work/driver.lua" dofile "$semi/ui/init.lua" "$semi/ui" ||
+	fail "a cache directory containing ';' did not register the Control Center"
 
 "$lua" "$work/driver.lua" fallback "$work/broken/init.lua" "$work/broken" ||
 	fail "a raising module was not isolated into the failed-to-load fallback"

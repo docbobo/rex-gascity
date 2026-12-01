@@ -73,10 +73,12 @@ everything else through the `env` it is handed, never through `rex.`;
 `control_center` never calls `rex.action`, because every action is an op.
 `pack/tests/check-ui-layers.sh` enforces those as static text scans (rules 6
 and 7), including a require split across lines. The plugin
-resolves its own directory and prepends
-`<dir>/?.lua` to `package.path` before requiring, so the shim's `loadfile` and
-a driver's `require` both find the same tree; `ui/init.lua` never learns the
-module layout.
+resolves its own directory and installs a `require` loader that maps every
+`gascity.*` name to that directory's files by literal path, never inserting
+the directory into `package.path` (Lua splits `package.path` at `;`, so an
+install path that contains one would miss its modules). So the shim's
+`loadfile` and a driver's `require` both find the same tree; `ui/init.lua`
+never learns the module layout.
 
 `ui/types/rex.lua` declares the Rex API and `ui/types/amber.lua` declares the
 `AmberPluginContext` record the Amber host passes to `setup`; a Rex config load

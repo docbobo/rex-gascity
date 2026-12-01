@@ -8,15 +8,35 @@
 
 -- The modules are found from this file's own directory: the shim loads the
 -- plugin with `loadfile` and never adds `rex/lua` to the search path, and a
--- driver that `require`s the plugin already has it. Prepending the directory
--- makes both loaders work without the shim knowing the module layout.
+-- driver that `require`s the plugin already has it. Loading each module from
+-- its literal path makes both loaders work without the shim knowing the module
+-- layout.
 local source = (debug.getinfo(1, "S") or {}).source or ""
 if source:sub(1, 1) == "@" then
 	source = source:sub(2)
 end
 local here = source:match("^(.*)/gascity%.lua$")
+
+-- Resolve `gascity.*` from this file's own directory with a loader that never
+-- inserts `here` into `package.path`: Lua splits that string at `;`, so a cache
+-- directory such as `/tmp/rex;cache` would make the search entry miss and the
+-- shim would register its failed-to-load fallback. The loader maps a module
+-- name to its literal path and `require` still caches the result under
+-- `package.loaded`, so the modules' own `require`s find each other.
+local function from_plugin_dir(name)
+	if name:sub(1, 8) ~= "gascity." then
+		return nil
+	end
+	local path = here .. "/" .. name:gsub("%.", "/") .. ".lua"
+	local chunk = loadfile(path)
+	if chunk == nil then
+		return "\n\tno module '" .. name .. "' at '" .. path .. "'"
+	end
+	return chunk
+end
+
 if here ~= nil then
-	package.path = here .. "/?.lua;" .. package.path
+	table.insert(package.loaders or package.searchers, 1, from_plugin_dir)
 end
 
 local control_center = require("gascity.control_center")
