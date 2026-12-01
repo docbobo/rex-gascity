@@ -496,7 +496,12 @@ The provider advances a city one ordered step at a time:
    `endpoint` defers the step instead of reading a different server, as does an
    ownership entry that exists but cannot be read (a dangling symlink, a
    non-regular file): the entry is detected without following the link, so only
-   a genuinely absent entry takes the shared-server default. A record
+   a genuinely absent entry takes the shared-server default. A fallback dir
+   whose binding records cannot be read is not evidence that the city has no
+   record: when that dir also carries an ownership entry, the address stays
+   unknown and the step defers, because the hidden entry may be the city's only
+   one. A fallback dir with no ownership entry settles nothing and is skipped,
+   so a recordless city still takes the shared-server default. A record
    converts all-or-nothing: with no Rex server the record and its live label are
    left untouched and the city stays behind. A record whose live window is gone
    is reported, not rewritten.
