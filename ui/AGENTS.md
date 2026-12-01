@@ -69,7 +69,9 @@ Imports go downward only: `gascity.lua` → `control_center` → `read/*`,
 beside them (it requires only `kernel.exec`). `read/*` may require only
 `wire` and a `kernel` module (ADR-0035); `model/*` may require only
 `model/*`; `ops/*` may require only `model/*` and a sibling op, and reaches
-everything else through the `env` it is handed, never through `rex.`;
+everything else through the `env` it is handed, never through `rex.`; a
+sibling op is never `ops/registry`, which requires every op and would close a
+require cycle with one that required it.
 `control_center` never calls `rex.action`, because every action is an op.
 `pack/tests/check-ui-layers.sh` enforces those as static text scans (rules 6
 and 7), including a require split across lines. The plugin

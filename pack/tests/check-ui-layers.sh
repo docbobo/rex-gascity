@@ -274,9 +274,11 @@ check_rules() {
   # modules and requires only `model/`; `ops/` holds one action per module and
   # requires only `model/` and its sibling ops, so it never reaches up into the
   # kernel, the read parsers, the control center or the plugin, and it never
-  # names `rex.` — the env it is handed carries the surface. The control center
-  # composes them, and it never dispatches `rex.action` itself: every action is
-  # an op.
+  # names `rex.` — the env it is handed carries the surface. A sibling op is
+  # any module under `ops/` except `ops/registry.lua`: the registry requires
+  # every op, so an op that requires the registry closes a require cycle that
+  # can break plugin load. The control center composes them, and it never
+  # dispatches `rex.action` itself: every action is an op.
   _model=$_ui/rex/lua/gascity/model
   _ops=$_ui/rex/lua/gascity/ops
   _center=$_ui/rex/lua/gascity/control_center.lua
@@ -298,10 +300,13 @@ check_rules() {
   done
   for _f in "$_ops"/*.lua; do
     for _mod in $(_required_modules "$_f"); do
+      if [ "$_mod" = gascity.ops.registry ]; then
+        fail "$_root: ${_f#"$_root"/} requires gascity.ops.registry; the registry requires the ops, so this import is a cycle"
+      fi
       case $_mod in
         gascity.model.* | gascity.ops.*) ;;
         *)
-          fail "$_root: ${_f#"$_root"/} requires $_mod; ops may require only gascity.model.* and gascity.ops.*"
+          fail "$_root: ${_f#"$_root"/} requires $_mod; ops may require only gascity.model.*, gascity.ops.* and never gascity.ops.registry"
           ;;
       esac
     done
@@ -535,6 +540,11 @@ case_dir=$work/op-rex
 seed "$case_dir"
 printf '%s\n' 'local ok = rex.action({ name = "x" })' >>"$case_dir/ui/rex/lua/gascity/ops/open_terminal.lua"
 expect_red "ops/open_terminal.lua naming rex." "$case_dir" "rule 7"
+
+case_dir=$work/op-registry-cycle
+seed "$case_dir"
+printf '%s\n' 'local registry = require("gascity.ops.registry")' >>"$case_dir/ui/rex/lua/gascity/ops/resume_rig.lua"
+expect_red "ops/resume_rig.lua requiring the op registry" "$case_dir" "rule 7"
 
 case_dir=$work/registry-control-center
 seed "$case_dir"
