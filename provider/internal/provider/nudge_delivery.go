@@ -371,6 +371,27 @@ func (w *startupDialogWatch) pastDeadline(at time.Time) bool {
 	return w.seen && !at.Before(w.deadline)
 }
 
+// nextClearPoll is the delay before the clear wait's next poll: the nudge poll
+// interval, capped by the time left to the deadline. An unseen watch has no
+// deadline, so it keeps the full interval.
+//
+// At or past the deadline the delay is zero, never a full interval. Every poll
+// reads the screen before it takes the time (REQ-002, REQ-003), so the poll a
+// zero wait starts reads at or after the deadline and is the deadline poll: it
+// ends the wait on its own read time, delivering a pane that cleared inside the
+// window (REQ-004). One immediate poll cannot spin. A full interval is what
+// breaks: a timer computed just past the deadline (a stall between the read's
+// return and this computation) would start that poll after the hard stop,
+// whose expired context turns the cleared pane into dialog-unresolved. The
+// gcrex-88ccmxl guard against a spinning wait lives in dialogClearPoll's
+// unconditional read, which keeps a poll's read time set.
+func (w *startupDialogWatch) nextClearPoll(now time.Time) time.Duration {
+	if !w.seen {
+		return w.poll
+	}
+	return min(w.poll, max(w.deadline.Sub(now), 0))
+}
+
 // capped is the context the Rex calls run under until a startup delivery's
 // pre-write gate has a clear result: the parent before any sighting, else the
 // parent cut at the hard stop (REQ-002). A call cut off there is a failed read.
@@ -780,15 +801,7 @@ func (p *Provider) waitForDialogClear(ctx context.Context, b Binding, cfg Config
 		if outcome, done, ended := p.dialogClearPoll(ctx, b, cfg, w, time.Since(readyStart) >= floor); done {
 			return outcome, ended
 		}
-		// Never schedule a zero wait. The deadline poll ends the wait on its
-		// own read time (REQ-002, REQ-003), so a past deadline here means the
-		// poll already ended it; a zero wait would otherwise spin on Rex calls
-		// (gcrex-88ccmxl). A missing read time must not become a spin.
-		wait := min(w.poll, max(time.Until(w.deadline), 0))
-		if wait <= 0 {
-			wait = w.poll
-		}
-		timer := time.NewTimer(wait)
+		timer := time.NewTimer(w.nextClearPoll(time.Now()))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
