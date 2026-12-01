@@ -483,10 +483,15 @@ The provider advances a city one ordered step at a time:
    planned again after the source is gone. A sibling directory whose records
    cannot be read is not ownership evidence: the merge skips it and records a
    warning against the city it was walking, while the walk reports the read
-   failure on that sibling's own entry, which is the only entry it holds back.
-   Nothing is stranded by the skip: once the sibling's records are readable and
-   name the city, the next run replans the merge even though the marker already
-   passed it.
+   failure on that sibling's own entry. Nothing is stranded by the skip: once
+   the sibling's records are readable and name the city, the next run replans
+   the merge even though the marker already passed it. A sibling that carries a
+   version marker is the exception: a marker is written only after a dir's own
+   steps ran, so it is a real state dir rather than a stray one. The city then
+   stays before the merge step and the sibling is reported as manual work until
+   it is readable or removed by hand. Advancing past it would leave the city
+   marked while the sibling stayed a second marker, and the two-marker rule
+   would refuse the merge the run could still have done.
 2. **tagged labels** — each binding record whose stored labels are pre-tag is
    rewritten to the tagged spellings, and the live session, tab and pane labels
    are renamed to match. The step reads each city's own server address from

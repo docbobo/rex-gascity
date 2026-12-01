@@ -186,8 +186,10 @@ func (r MigrationReport) Failed() bool {
 // inspected: the walk reports it as a failed city instead of letting it
 // disappear from the report. A sibling dir whose records cannot be read is not
 // ownership evidence either, so it never stops a city it does not name; the
-// migrating city records a warning that it skipped it. An unreadable base is
-// returned as an error.
+// migrating city records a warning that it skipped it. A sibling that carries a
+// version marker is the exception: it is a real state dir, so the city stays
+// before the merge step rather than leave a second marker behind. An unreadable
+// base is returned as an error.
 func MigrateCities(ctx context.Context, newClient func(city, dir string) (rex.Client, bool), opts MigrateOptions) (MigrationReport, error) {
 	if opts.To == 0 {
 		opts.To = StateVersion
@@ -511,6 +513,14 @@ func writeCityVersion(dir string, generation int) error {
 // this step until some sibling is readable — lets a directory a city does not
 // own keep it at version 0 forever, which is what the per-city walk exists to
 // prevent.
+//
+// A sibling that carries a version marker is the exception. A marker is written
+// only after a dir's own steps ran, so a marked dir is a real state dir rather
+// than a stray one. Advancing past it would leave this city's marker claiming
+// the merge step while the sibling stays a second marker: once its records
+// become readable and name this city as their sole owner, the two-marker rule
+// refuses the merge this run could still have done. That city stays before this
+// step and the sibling is reported as manual work until it is readable.
 func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) {
 	var res StepResult
 	// refuse records a manual item and returns it as the step's error: a
@@ -547,6 +557,21 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			// source and not a reason to hold this city back. The walk reports
 			// the read failure on the sibling's own entry; this city only notes
 			// that it skipped it so the skip is not silent.
+			//
+			// A sibling that carries a version marker is the exception. This
+			// build writes a marker only after a dir's own steps ran, so a marked
+			// dir is a real state dir, not a stray one. Skipping it here would
+			// mark this city's merge step done while the sibling stays a second
+			// marker, and the two-marker rule then refuses the merge this run
+			// could still have done. Hold this city before the merge step and
+			// leave the repair to the operator instead.
+			if fileExists(cityVersionPath(src)) {
+				res.Manual = append(res.Manual, fmt.Sprintf(
+					"state dir %s carries a version marker but its records cannot be read: %v; this city stays before the merge step until the records are readable, or the dir is removed by hand",
+					src, err))
+				res.Retry = true
+				continue
+			}
 			res.Warnings = append(res.Warnings, fmt.Sprintf(
 				"state dir %s: %v; its records cannot be read, so this merge cannot tell whose they are and skips it, and it replans once they are readable",
 				src, err))

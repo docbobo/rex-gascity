@@ -354,6 +354,63 @@ func TestMigrateRepairedSiblingIsDrainedAfterSkip(t *testing.T) {
 	}
 }
 
+// TestMigrateMarkedUnreadableSiblingHoldsCityBeforeMerge proves a sibling that
+// carries a version marker but cannot be read is not skipped like a stray dir.
+// Skipping it would mark the city's merge step done while the sibling stays a
+// second marker: once its records become readable and name the city as their
+// sole owner, the two-marker rule refuses the merge this run could still have
+// done. Holding the city before the merge step leaves the repaired sibling
+// drainable.
+func TestMigrateMarkedUnreadableSiblingHoldsCityBeforeMerge(t *testing.T) {
+	base := migrateBase(t)
+	alphaDir := seedMigrateCity(t, base, "alpha", migrateRecord("alpha"))
+	betaDir := unreadableSiblingDir(t, base, "beta")
+	if err := writeCityVersion(betaDir, 0); err != nil {
+		t.Fatalf("mark beta: %v", err)
+	}
+	alphaFake := migrateFake("alpha")
+	clients := func(string, string) (rex.Client, bool) { return alphaFake, true }
+
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("first migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.To != 0 || len(alpha.Manual) != 1 {
+		t.Errorf("alpha = %+v, want it held before the merge step with one manual item", alpha)
+	}
+	if fileExists(cityVersionPath(alphaDir)) {
+		t.Errorf("alpha recorded a version while a marked sibling could not be read")
+	}
+
+	// Repair the sibling: its records now name alpha as their sole owner.
+	if err := os.Remove(filepath.Join(betaDir, "bindings")); err != nil {
+		t.Fatalf("remove unreadable bindings: %v", err)
+	}
+	moved := migrateRecord("alpha")
+	moved.Name = "alpha--worker2"
+	moved.SessionID = "session:alpha2"
+	moved.WindowID = "window:alpha2"
+	moved.BlockID = "block:alpha2"
+	if err := NewFileStore(filepath.Join(betaDir, "bindings")).Write(moved.Name, moved); err != nil {
+		t.Fatalf("seed repaired beta: %v", err)
+	}
+
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{To: 1})
+	if err != nil {
+		t.Fatalf("second migrate: %v", err)
+	}
+	if got := cityReport(t, rep, "alpha"); got.To != 1 || len(got.Manual) != 0 {
+		t.Errorf("alpha on retry = %+v, want it to drain the repaired sibling and reach 1", got)
+	}
+	if _, ok := NewFileStore(filepath.Join(alphaDir, "bindings")).Load(moved.Name); !ok {
+		t.Errorf("alpha bindings do not hold %q drained from the repaired sibling", moved.Name)
+	}
+	if _, err := os.Stat(betaDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("stat %s = %v, want the drained source removed", betaDir, err)
+	}
+}
+
 // TestMigrateCitiesStalledRexStopsBeforeLabelStep proves a city whose Rex
 // server is unreachable keeps the record-only step applied and stops at the
 // marker before the label step, while a healthy city reaches the newest
