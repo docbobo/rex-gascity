@@ -38,8 +38,11 @@ const (
 // and any other state (done, error) is IdleStateIndeterminate because it is not
 // a safe idle boundary. With no record it classifies the rendered pane: a
 // busy-indicator line is IdleStateBusy, a startup dialog is
-// IdleStateIndeterminate, a bare ready prompt is IdleStateIdle, and anything
-// else is IdleStateIndeterminate.
+// IdleStateIndeterminate, a ready glyph at the composer row is IdleStateIdle,
+// and anything else is IdleStateIndeterminate. A ready glyph with draft text
+// after it is still IdleStateIdle: this asks whether the pane is at an idle
+// boundary, not whether the composer is empty (the attached-draft gate is
+// screen.PhaseComposer).
 //
 // A session that is not there is ErrSessionNotFound, and a failed program-status
 // or pane read is returned as-is: a failed read is never reported as idle.

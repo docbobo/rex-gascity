@@ -54,8 +54,16 @@ type Kind int
 const (
 	// Ready: the pane can take a turn now. In Startup it is the configured
 	// ready prompt (prompt mode) or an idle record past the floor (status
-	// mode); in Idle it is a bare ready prompt; in Composer it is an empty
-	// recognized composer.
+	// mode); in Idle it is a ready glyph at the composer row; in Composer it is
+	// a recognized composer that is empty.
+	//
+	// Idle's Ready and Composer's Ready are not the same answer. Idle asks
+	// whether the pane sits at an idle interactive boundary, so it accepts the
+	// ready glyph with any text after it: a screen whose composer holds
+	// "Try it" under "❯ " is Ready in Idle. Composer asks whether the live
+	// composer holds a draft, so that same screen is Draft. Never use Idle's
+	// Ready to establish that writing will preserve an existing draft; ask
+	// PhaseComposer for that.
 	Ready Kind = iota
 	// Busy: a turn runs, or is blocked on an interaction.
 	Busy
@@ -223,9 +231,13 @@ func readStartupStatus(r Reading) Verdict {
 }
 
 // readIdle answers IdleSnapshot's screen branch: a startup dialog is Dialog, a
-// busy marker is Busy, a bare ready prompt over any ready glyph is Ready
-// (D4), anything else is Unknown. Menu cursors are checked with no prefix (D2)
-// and busy markers are consulted (D3).
+// busy marker is Busy, a ready glyph at the composer row is Ready (D4), and
+// anything else is Unknown. Menu cursors are checked with no prefix (D2) and
+// busy markers are consulted (D3).
+//
+// Ready here means "idle boundary", not "empty composer": screenShowsReadyPrompt
+// accepts text after the glyph, so "❯ Try it" is Ready in Idle while the
+// attached-draft gate reads the same screen as Draft (PhaseComposer).
 func readIdle(r Reading) Verdict {
 	if r.ReadErr != nil || r.Screen == "" {
 		return Verdict{Kind: Unknown}
@@ -780,12 +792,17 @@ func screenShowsBusyMarker(screen string) bool {
 	return false
 }
 
-// screenShowsReadyPrompt reports whether the bottom-most prompt-prefixed line is
-// a bare ready composer. It reuses screenHasPromptPrefix over
+// screenShowsReadyPrompt reports whether the bottom-most prompt-prefixed line
+// shows a ready glyph at the composer row. It reuses screenHasPromptPrefix over
 // readyPromptPrefixes. Text after the prefix is accepted; only a numbered-menu
 // cursor row is excluded. That is what gc's paneShowsReadyPrompt does in its
 // current source. Parity against the pinned gc v1.5.1 is unverified, because
 // that tag has no paneShowsReadyPrompt.
+//
+// Accepting text after the glyph is deliberate: idle readiness asks whether the
+// pane is at an interactive boundary, and a composer holding a draft is still
+// one. It is also why Idle's Ready cannot tell a caller that the composer is
+// empty; PhaseComposer's Draft is that answer.
 func screenShowsReadyPrompt(screen string) bool {
 	for _, prefix := range readyPromptPrefixes {
 		if screenHasPromptPrefix(screen, prefix) {
