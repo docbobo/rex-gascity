@@ -451,9 +451,13 @@ The provider advances a city one ordered step at a time:
    overwritten only when it decodes and names the destination dir: a record
    naming another dir is one `ServerAddressIn` refuses, so retiring the source
    for it would finish the merge with no server the city can resolve. Such a
-   destination record, like a source record that does not decode or that names
-   another state dir, is a manual step that keeps the source record and blocks
-   the merge. The source copy is retired only when the merge finishes. A record filename present in both
+   destination record, like a source record that does not decode, is not a
+   regular file (a directory or FIFO named `rex-server.json`), or names another
+   state dir, is a manual step that keeps the source record and blocks the
+   merge. Only an absent entry is no record: a non-regular entry is read as a
+   marker the merge reports, because treating it as absent would move the
+   bindings and leave a source that no longer identifies the city. The source
+   copy is retired only when the merge finishes. A record filename present in both
    directories is a canonical-copy conflict: the destination copy wins and the
    source entry is retired, so a completed merge leaves no source behind to
    replay. Only a regular file that decodes to a record naming its identity is
