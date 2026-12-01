@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
 	"github.com/docbobo/rex-gascity/internal/rex/faketest"
@@ -464,5 +465,71 @@ func TestRecordingFailsAtItsBound(t *testing.T) {
 	}
 	if got := len(f.BlockCalls); got != faketest.MaxBlockCalls {
 		t.Errorf("recording = %d calls after the refused call, want %d", got, faketest.MaxBlockCalls)
+	}
+}
+
+// TestRecordingBoundPanicReleasesLock pins the lock release on the bound-panic
+// path. A test that recovers the panic (as a runaway-loop test must, to report
+// it) keeps using the same fake; if the method left f.mu held, that next call
+// would hang. BlockFormat and BlockInputMode record the call before they
+// register the deferred unlock, so the panic arrives with the lock held.
+func TestRecordingBoundPanicReleasesLock(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name string
+		fill func(*faketest.Fake) error
+		call func(*faketest.Fake)
+	}{
+		{
+			name: "BlockFormat",
+			fill: func(f *faketest.Fake) error {
+				_, err := f.BlockFormat(ctx, "session:s", "block:b")
+				return err
+			},
+			call: func(f *faketest.Fake) { _, _ = f.BlockFormat(ctx, "session:s", "block:b") },
+		},
+		{
+			name: "BlockInputMode",
+			fill: func(f *faketest.Fake) error {
+				_, err := f.BlockInputMode(ctx, "session:s", "block:b")
+				return err
+			},
+			call: func(f *faketest.Fake) { _, _ = f.BlockInputMode(ctx, "session:s", "block:b") },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := faketest.New()
+			for i := 0; i < faketest.MaxBlockCalls; i++ {
+				if err := tc.fill(f); err != nil {
+					t.Fatalf("call %d: %v", i, err)
+				}
+			}
+
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				tc.call(f)
+			}()
+			if recovered == nil {
+				t.Fatal("the call past the bound did not panic: the bound must refuse it")
+			}
+
+			// Reuse the same fake. ListClients takes f.mu but records nothing,
+			// so it can only hang if the panicking call leaked the lock.
+			done := make(chan error, 1)
+			go func() {
+				_, err := f.ListClients(ctx, "session:s")
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatalf("ListClients after the panic: %v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("f.mu is still held after recovering the recording-bound panic: the fake is unusable")
+			}
+		})
 	}
 }
