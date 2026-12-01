@@ -288,13 +288,19 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 	// exists (REQ-002); an unknown reading never refuses (REQ-012); a
 	// non-attached pane skips it (REQ-003); and after a settle window the
 	// secret guard runs again (REQ-011).
+	// A secret read stops every attempt, including an Enter-only recovery: the
+	// recovery types nothing, so its Enter would submit the seed the first
+	// write already left on screen, and into a password prompt that is a
+	// password attempt (#48). A composer-draft refusal keeps its existing
+	// scope: it stops a typed attempt only, because the draft it reports is
+	// the very text a recovery Enter submits.
 	if err := p.runInputChecks(readCtx, p.preInputChecks(preInputContext{
 		point:      inputPreWrite,
 		name:       name,
 		binding:    binding,
 		readCtx:    readCtx,
 		guardDraft: guardComposerDraft,
-	})); err != nil && kind == attemptType {
+	})); err != nil && (kind == attemptType || errors.Is(err, ErrSecretRead)) {
 		return NudgeReport{State: baseline.State, Kind: baseline.Kind},
 			classifyInput(inputNudge, stageGate, err)
 	}

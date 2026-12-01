@@ -149,3 +149,45 @@ func TestStartupRecoveryWithholdsWhenNudgeProbeSeesSecretRead(t *testing.T) {
 		t.Errorf("%s = %q, want %q", provider.StartupDeliveryUnconfirmedMetaKey, got, secretReadWithheld)
 	}
 }
+
+// TestStartupRecoveryStopsWhenPreWriteSeesSecretRead covers the gap #335
+// raised: a secret read seen by the recovery attempt's own pre-write check must
+// stop the Enter-only recovery. The guard used to run only for a typed attempt,
+// so the recovery Enter submitted the retained seed into a password prompt
+// (#48). The two reads before it are the first attempt's pre-write check and
+// the recovery's pre-resend check, both on a normal prompt.
+func TestStartupRecoveryStopsWhenPreWriteSeesSecretRead(t *testing.T) {
+	const name = "Indigo--dog-1"
+	ctx := context.Background()
+	fake := &scriptedInputModeFake{
+		Fake: faketest.New(),
+		modes: []rex.InputMode{
+			faketest.DefaultInputMode, // first attempt's pre-write check
+			faketest.DefaultInputMode, // recovery's pre-resend check
+			secretReadMode,            // recovery's own pre-write check
+		},
+	}
+	fake.ProgramStatusFunc = idleStatus
+	writes := 0
+	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { writes++ }
+	p := startupProvider(fake, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond, time.Millisecond}))
+
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if writes != 1 {
+		t.Errorf("writes = %d, want only the first attempt", writes)
+	}
+	if n := keyCount(fake.Fake, "enter"); n != 1 {
+		t.Errorf("enter presses = %d, want 1: no recovery Enter follows a secret read", n)
+	}
+	if n := clearKeyPresses(fake.Fake); n != 0 {
+		t.Errorf("ctrl+u presses = %d, want 0 (recovery never clears)", n)
+	}
+	if fake.reads != 3 {
+		t.Errorf("input_mode reads = %d, want 3 (first pre-write, recovery pre-resend, recovery pre-write)", fake.reads)
+	}
+	if got, _ := p.GetMeta(ctx, name, provider.StartupDeliveryUnconfirmedMetaKey); got != secretReadWithheld {
+		t.Errorf("%s = %q, want %q", provider.StartupDeliveryUnconfirmedMetaKey, got, secretReadWithheld)
+	}
+}
