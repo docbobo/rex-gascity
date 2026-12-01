@@ -646,8 +646,10 @@ func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 // destination store. left is true when a file could neither be moved, retired
 // nor found in the destination, so the store did not fully transfer. A name in
 // both is a collision: the destination copy wins and the source copy is
-// retired; because the destination already holds that record, the store's data
-// is transferred even when the source entry could not be removed. A directory
+// retired when both name the same binding; because the destination then holds
+// that record, the store's data is transferred even when the source entry could
+// not be removed. Copies that name a different session, tab or pane are not the
+// same record, so both stay for the operator. A directory
 // where a record file must go is an obstruction, not a canonical copy: it
 // leaves the store incomplete.
 func moveStoreDir(from, to, name string) (left bool, manual []string) {
@@ -703,6 +705,18 @@ func moveStoreDir(from, to, name string) (left bool, manual []string) {
 				manual = append(manual, fmt.Sprintf("%s/%s in %s cannot be decoded; keep the source copy and fix it by hand: %v", name, file.Name(), to, derr))
 				left = true
 				continue
+			}
+			// A same-name binding is a copy only when it names the same session,
+			// tab and bound pane. A stale destination record under the name would
+			// otherwise take the live source's place, and the tag step can only
+			// report the stale record it now holds. Keep both copies for the
+			// operator to resolve rather than retire the live binding.
+			if name == "bindings" {
+				if merr := bindingCopiesMatch(d, s); merr != nil {
+					manual = append(manual, fmt.Sprintf("%s/%s exists in both %s and %s and the copies name different bindings; keep both and delete the stale copy by hand: %v", name, file.Name(), from, to, merr))
+					left = true
+					continue
+				}
 			}
 			// The destination copy is canonical, so the merge has already decided
 			// this record. Retire the source entry instead of leaving it behind:
@@ -775,6 +789,27 @@ func destinationDecodes(store, path string) error {
 		return fmt.Errorf("a metadata entry is a session-keyed directory, not a file")
 	}
 	return fmt.Errorf("unknown store %q", store)
+}
+
+// bindingCopiesMatch reports whether the source binding at src names the same
+// session, tab and bound pane as the destination binding at dst. A file name
+// shared by both stores does not prove the records are the same binding: the
+// destination may hold a complete but stale record while the source holds the
+// live one. Only matching identities let the merge treat the source as a
+// duplicate it may retire.
+func bindingCopiesMatch(dst, src string) error {
+	var d, s bindingRecord
+	if err := decodeRecord(dst, &d); err != nil {
+		return err
+	}
+	if err := decodeRecord(src, &s); err != nil {
+		return fmt.Errorf("source record cannot be read: %w", err)
+	}
+	if d.SessionID != s.SessionID || d.WindowID != s.WindowID || d.BlockID != s.BlockID {
+		return fmt.Errorf("the destination names session %q tab %q pane %q, the source names session %q tab %q pane %q",
+			d.SessionID, d.WindowID, d.BlockID, s.SessionID, s.WindowID, s.BlockID)
+	}
+	return nil
 }
 
 // decodeRecord decodes one record at path and reports a file that is absent.
