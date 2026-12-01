@@ -802,12 +802,16 @@ func screenShowsBusyMarker(screen string) bool {
 	return false
 }
 
-// screenShowsReadyPrompt reports whether the bottom-most prompt-prefixed line
-// shows a ready glyph at the composer row. It reuses screenHasPromptPrefix over
-// readyPromptPrefixes. Text after the prefix is accepted; only a numbered-menu
-// cursor row is excluded. That is what gc's paneShowsReadyPrompt does in its
-// current source. Parity against the pinned gc v1.5.1 is unverified, because
-// that tag has no paneShowsReadyPrompt.
+// screenShowsReadyPrompt reports whether some ready prompt prefix has a ready
+// glyph at its bottom-most matching row. It searches readyPromptPrefixes in
+// order and returns on the first prefix whose bottom-most matching line is not
+// a numbered-menu cursor row, so this is a per-prefix search, not a selection
+// of the bottom-most prompt-prefixed row across all prefixes: for
+// "❯ prior\n› 1. choice\n2. choice" the earlier ❯ row answers true before the
+// later menu cursor row is examined. Text after the prefix is accepted; only a
+// numbered-menu cursor row is excluded. That is what gc's paneShowsReadyPrompt
+// does in its current source. Parity against the pinned gc v1.5.1 is
+// unverified, because that tag has no paneShowsReadyPrompt.
 //
 // Accepting text after the glyph is deliberate: idle readiness asks whether the
 // pane is at an interactive boundary, and a composer holding a draft is still
