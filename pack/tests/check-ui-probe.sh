@@ -141,8 +141,16 @@ if mode == "runcommand" then
 	if type(script) ~= "string" then
 		fail("the city pane script is not a string")
 	end
-	if not script:find("exec \"$gc\" '--city' '/the/city' 'rex'", 1, true) then
-		fail("the city pane script does not pass --city before the words: " .. script)
+	-- The complete exec line is compared, not a prefix: an argument appended
+	-- after the discovered words, or a dropped final word, must fail.
+	local exec
+	for line in script:gmatch("[^\n]+") do
+		if line:sub(1, 5) == "exec " then
+			exec = line
+		end
+	end
+	if exec ~= 'exec "$gc" \'--city\' \'/the/city\' \'rex\' \'pane\'' then
+		fail("the city pane script does not run the complete exec line: " .. tostring(exec))
 	end
 	os.exit(0)
 end

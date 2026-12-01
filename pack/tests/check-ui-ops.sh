@@ -52,6 +52,22 @@ local function eq(got, want, what)
 	end
 end
 
+-- exec_line is the command a pane script finally runs: its last `exec` line.
+-- A test compares that whole line, not a prefix: a substring match would still
+-- pass with an argument appended after the expected words.
+local function exec_line(script)
+	if type(script) ~= "string" then
+		return nil
+	end
+	local found
+	for line in script:gmatch("[^\n]+") do
+		if line:sub(1, 5) == "exec " then
+			found = line
+		end
+	end
+	return found
+end
+
 -- The model phase: the rig model the menu renders.
 if mode == "model" then
 	local rig = require("gascity.model.rig")
@@ -197,16 +213,25 @@ if mode == "ops" then
 	eq(#calls, 1, "open terminal opens one tab")
 	eq(calls[1].tab.cwd, "/c/live", "open terminal opens the rig's directory")
 
-	calls = {}
-	local status_item = op.run_command.targets(city)[2]
-	eq(op.run_command.run(env, status_item), "float-1", "run_command returns the float id")
-	eq(calls[1].float.cwd, "/c", "run_command keeps the city as the pane directory")
-	local script = calls[1].float.script
-	if type(script) ~= "string" then
-		fail("run_command did not build a pane script")
-	end
-	if not script:find("exec \"$gc\" '--city' '/c' 'status'", 1, true) then
-		fail("run_command did not pass --city before the discovered words: " .. script)
+	-- Both a single-word and a multi-word command: the complete exec line is
+	-- compared, so an appended argument fails and a dropped final word fails
+	-- on the command that has more than one.
+	local want_exec = {
+		cmd1 = 'exec "$gc" \'--city\' \'/c\' \'rig\' \'list\'',
+		cmd2 = 'exec "$gc" \'--city\' \'/c\' \'status\'',
+	}
+	local targets = op.run_command.targets(city)
+	eq(#targets, 2, "run_command offers both discovered commands")
+	for i = 1, #targets do
+		local item = targets[i]
+		calls = {}
+		eq(op.run_command.run(env, item), "float-1", "run_command returns the float id for " .. item.id)
+		eq(calls[1].float.cwd, "/c", "run_command keeps the city as the pane directory for " .. item.id)
+		local script = calls[1].float.script
+		if type(script) ~= "string" then
+			fail("run_command did not build a pane script for " .. item.id)
+		end
+		eq(exec_line(script), want_exec[item.id], "run_command builds the complete exec line for " .. item.id)
 	end
 
 	-- A failure is the opener's `nil, err`; an opener returning nil with no
