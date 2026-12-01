@@ -515,12 +515,12 @@ func TestStartupDialogDuringBackoffStopsResend(t *testing.T) {
 	}
 }
 
-// TestStartupDialogClearBeforeSeedKeepsResend pins the lost-Enter rescue when a
-// dialog is seen and cleared before the first seed. The resend gate runs under
-// ctx, not the pre-write hard stop: a backoff that outlasts the clear window
-// and its poll must still clear and retype the seed, not withhold it on a read
-// the expired hard stop cut off.
-func TestStartupDialogClearBeforeSeedKeepsResend(t *testing.T) {
+// TestStartupDialogClearBeforeSeedKeepsRecovery pins the lost-Enter rescue when
+// a dialog is seen and cleared before the first seed. The recovery gate runs
+// under ctx, not the pre-write hard stop: a backoff that outlasts the clear
+// window and its poll must still press Enter again, not withhold it on a read
+// the expired hard stop cut off. The seed is never retyped.
+func TestStartupDialogClearBeforeSeedKeepsRecovery(t *testing.T) {
 	fake := faketest.New()
 	fake.ProgramStatuses = idleProgramStatuses()
 	script := &gateScript{}
@@ -535,11 +535,14 @@ func TestStartupDialogClearBeforeSeedKeepsResend(t *testing.T) {
 	if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if n := writesOf(fake, "hello agent"); n != 2 {
-		t.Errorf("seed written %d times, want 2", n)
+	if n := writesOf(fake, "hello agent"); n != 1 {
+		t.Errorf("seed written %d times, want 1: recovery never retypes", n)
 	}
-	if n := keyCount(fake, "ctrl+u"); n != 1 {
-		t.Errorf("draft cleared %d times, want 1", n)
+	if n := keyCount(fake, "ctrl+u"); n != 0 {
+		t.Errorf("draft cleared %d times, want 0: recovery never clears", n)
+	}
+	if n := keyCount(fake, "enter"); n != 2 {
+		t.Errorf("enter pressed %d times, want 2 (the seed and one recovery)", n)
 	}
 }
 
@@ -675,14 +678,18 @@ func TestStartupDialogBetweenWriteAndSubmit(t *testing.T) {
 			t.Errorf("dialog_suspect = %v, want absent: the seed holds no marker text", timing["dialog_suspect"])
 		}
 	})
-	t.Run("a dialog appears after a resend's write", func(t *testing.T) {
+	t.Run("a dialog appears before the recovery's Enter", func(t *testing.T) {
 		stateDir := t.TempDir()
 		fake := faketest.New()
 		fake.ProgramStatuses = idleProgramStatuses()
-		var writes atomic.Int32
-		fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { writes.Add(1) }
+		written := watchWrites(fake)
+		after := 0
 		fake.FormatFunc = func(rex.BlockID) string {
-			if writes.Load() >= 2 {
+			if !written.Load() {
+				return plainEditor
+			}
+			after++
+			if after == 2 {
 				return trustDialogScreen
 			}
 			return plainEditor
@@ -691,16 +698,16 @@ func TestStartupDialogBetweenWriteAndSubmit(t *testing.T) {
 		if err := p.StartNew(context.Background(), dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 2 || k != 1 || u != 1 {
-			t.Errorf("writes %d, enters %d, ctrl+u %d; want 2, 1, 1 (the resend is written, one submit, one clear)", n, k, u)
+		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 1 || u != 0 {
+			t.Errorf("writes %d, enters %d, ctrl+u %d; want 1, 1, 0 (the seed, one submit, no retype)", n, k, u)
 		}
-		want := "delivery failed: the seed was typed but not submitted, a startup dialog appeared (" + trustName + ")"
+		want := "delivered but not confirmed: a startup dialog appeared (" + trustName + ") before a resend"
 		if got := startupMarker(t, p, dogName); got != want {
 			t.Errorf("marker = %q, want %q", got, want)
 		}
 		timing := readStartupTiming(t, stateDir, dogName)
-		if timing["dialog_gate"] != "pre-submit" || timing["readiness_outcome"] != "idle" {
-			t.Errorf("dialog_gate %v, readiness_outcome %v; want pre-submit, idle", timing["dialog_gate"], timing["readiness_outcome"])
+		if timing["dialog_gate"] != "pre-resend" || timing["readiness_outcome"] != "idle" {
+			t.Errorf("dialog_gate %v, readiness_outcome %v; want pre-resend, idle", timing["dialog_gate"], timing["readiness_outcome"])
 		}
 	})
 	t.Run("a parent cancel after the write keeps the readiness outcome", func(t *testing.T) {
@@ -833,7 +840,7 @@ func TestStartupDialogBeforeResend(t *testing.T) {
 		}
 	}
 	t.Run("before the clear key", func(t *testing.T) { run(t, 2, 0) })
-	t.Run("before the resend's write", func(t *testing.T) { run(t, 3, 1) })
+	t.Run("before the recovery's Enter", func(t *testing.T) { run(t, 3, 0) })
 	t.Run("a parent cancel during the resend's gate read", func(t *testing.T) {
 		// A dialog was seen during readiness and cleared. The resend's second
 		// gate read then fails because the parent is canceled. The first seed
@@ -869,8 +876,8 @@ func TestStartupDialogBeforeResend(t *testing.T) {
 		if err := p.StartNew(ctx, dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 1 || u != 1 {
-			t.Errorf("writes %d, enters %d, ctrl+u %d; want 1, 1, 1 (no resend's write)", n, k, u)
+		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 1 || u != 0 {
+			t.Errorf("writes %d, enters %d, ctrl+u %d; want 1, 1, 0 (no retype)", n, k, u)
 		}
 		want := "delivered but not confirmed: the screen could not be read after a startup dialog was seen (" + trustName + ") before a resend"
 		if got := startupMarker(t, p, dogName); got != want {
@@ -906,8 +913,8 @@ func TestStartupDialogBeforeResend(t *testing.T) {
 		if err := p.StartNew(ctx, dogName, seedConfig); err != nil {
 			t.Fatalf("Start: %v", err)
 		}
-		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 1 || u != 1 {
-			t.Errorf("writes %d, enters %d, ctrl+u %d; want 1, 1, 1 (no resend's write)", n, k, u)
+		if n, k, u := writeCount(fake), keyCount(fake, "enter"), keyCount(fake, "ctrl+u"); n != 1 || k != 1 || u != 0 {
+			t.Errorf("writes %d, enters %d, ctrl+u %d; want 1, 1, 0 (no retype)", n, k, u)
 		}
 		want := "delivery failed: nudge " + string(dogName) + ": context canceled"
 		if got := startupMarker(t, p, dogName); got != want {

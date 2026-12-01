@@ -53,11 +53,14 @@ func TestStartupSeedNotConfirmedByItsOwnEcho(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	if got := writeCount(fake); got < 2 {
-		t.Errorf("writes = %d, want at least 2: the draft echo confirmed the submit, so the resend ladder never ran", got)
+	if got := writeCount(fake); got != 1 {
+		t.Errorf("writes = %d, want 1: an unconfirmed submit is never retyped", got)
 	}
-	if got := keyCount(fake, "ctrl+u"); got < 1 {
-		t.Errorf("ctrl+u presses = %d, want at least 1: a resend must clear the stranded draft", got)
+	if got := keyCount(fake, "ctrl+u"); got != 0 {
+		t.Errorf("ctrl+u presses = %d, want 0: the draft is never cleared", got)
+	}
+	if got := keyCount(fake, "enter"); got != 2 {
+		t.Errorf("enter presses = %d, want 2 (the seed and one recovery)", got)
 	}
 	if got := startupMarker(t, p, dogName); got == "" {
 		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED is empty, want it set: the seed never submitted")
@@ -235,5 +238,70 @@ func TestStartupLargeSeedConfirmsPastBaseWindow(t *testing.T) {
 	}
 	if got := startupMarker(t, p, dogName); got != "" {
 		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want empty", got)
+	}
+}
+
+// TestStartupSeedRetypesOnlyWhenThePaneLostIt pins the one retype the ladder
+// still allows: no program_status record and a recognized, empty composer is
+// positive evidence the pane dropped the text, so a second write is safe.
+func TestStartupSeedRetypesOnlyWhenThePaneLostIt(t *testing.T) {
+	const seed = "prime prompt"
+	ctx := context.Background()
+	fake := faketest.New()
+	var wrote atomic.Bool
+	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { wrote.Store(true) }
+	// The pane renders an empty composer after the write: the text is gone and
+	// no turn started, so the ladder may retype it.
+	fake.FormatFunc = func(rex.BlockID) string { return plainEditor }
+	p := clearProvider(fake, t.TempDir(),
+		provider.WithNudgeConfirmation(20*time.Millisecond, 5*time.Millisecond),
+		provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
+
+	if err := p.StartNew(ctx, dogName, provider.Config{Argv: []string{"claude"}, Nudge: seed}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := writeCount(fake); got != 2 {
+		t.Errorf("writes = %d, want 2: an empty composer is evidence the text was lost", got)
+	}
+	if got := keyCount(fake, "ctrl+u"); got != 0 {
+		t.Errorf("ctrl+u presses = %d, want 0: a lost seed is retyped, never cleared", got)
+	}
+	if got := startupMarker(t, p, dogName); got == "" {
+		t.Error("GC_STARTUP_DELIVERY_UNCONFIRMED is empty, want it set: the pane never started a turn")
+	}
+}
+
+// TestStartupRecoveryStopsAfterTwoEnters pins the recovery ceiling: a pane that
+// never starts a turn gets the seed and two Enter recoveries, then the ladder
+// stops instead of pressing a third Enter into a turn it may have started.
+func TestStartupRecoveryStopsAfterTwoEnters(t *testing.T) {
+	const seed = "prime prompt"
+	ctx := context.Background()
+	fake := faketest.New()
+	var wrote atomic.Bool
+	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { wrote.Store(true) }
+	fake.FormatFunc = func(rex.BlockID) string {
+		if !wrote.Load() {
+			return plainEditor
+		}
+		return seedDraftScreen
+	}
+	p := clearProvider(fake, t.TempDir(),
+		provider.WithNudgeConfirmation(20*time.Millisecond, 5*time.Millisecond),
+		provider.WithStartupNudgeRetries([]time.Duration{
+			time.Millisecond, time.Millisecond, time.Millisecond, time.Millisecond,
+		}))
+
+	if err := p.StartNew(ctx, dogName, provider.Config{Argv: []string{"claude"}, Nudge: seed}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := writeCount(fake); got != 1 {
+		t.Errorf("writes = %d, want 1: the stranded draft is never retyped", got)
+	}
+	if got := keyCount(fake, "enter"); got != 3 {
+		t.Errorf("enter presses = %d, want 3 (the seed and two recoveries)", got)
+	}
+	if got := startupMarker(t, p, dogName); got == "" {
+		t.Error("GC_STARTUP_DELIVERY_UNCONFIRMED is empty, want it set after exhaustion")
 	}
 }

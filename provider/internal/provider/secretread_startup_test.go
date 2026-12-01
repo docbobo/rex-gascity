@@ -59,11 +59,10 @@ func TestStartWithholdsStartupNudgeDuringSecretRead(t *testing.T) {
 	}
 }
 
-// TestStartupResendSkipsClearKeyDuringSecretRead covers REQ-008 (E15): when a
-// secret read appears before a resend, the loop presses no ctrl+u (VKILL in a
-// cooked read would erase a password being typed), records the withhold and
-// stops resending.
-func TestStartupResendSkipsClearKeyDuringSecretRead(t *testing.T) {
+// TestStartupRecoveryStopsDuringSecretRead covers REQ-008 (E15): when a secret
+// read appears before a recovery, no key is pressed (Enter into a password
+// prompt would submit it), the withhold is recorded and resending stops.
+func TestStartupRecoveryStopsDuringSecretRead(t *testing.T) {
 	const name = "Indigo--dog-1"
 	ctx := context.Background()
 	fake := faketest.New()
@@ -84,11 +83,14 @@ func TestStartupResendSkipsClearKeyDuringSecretRead(t *testing.T) {
 	if n := clearKeyPresses(fake); n != 0 {
 		t.Errorf("ctrl+u pressed %d time(s) into a secret read, want 0", n)
 	}
+	if n := keyCount(fake, "enter"); n != 1 {
+		t.Errorf("enter pressed %d time(s), want 1: no recovery key follows a secret read", n)
+	}
 	if writes != 1 {
 		t.Errorf("writes = %d, want only the first attempt", writes)
 	}
 	if got := len(fake.InputModeReads); got != 2 {
-		t.Errorf("input_mode reads = %d, want 2 (first attempt, one pre-clear read, then stop)", got)
+		t.Errorf("input_mode reads = %d, want 2 (first attempt, one pre-recovery read, then stop)", got)
 	}
 	if got, _ := p.GetMeta(ctx, name, provider.StartupDeliveryUnconfirmedMetaKey); got != secretReadWithheld {
 		t.Errorf("%s = %q, want %q", provider.StartupDeliveryUnconfirmedMetaKey, got, secretReadWithheld)
@@ -111,17 +113,17 @@ func (f *scriptedInputModeFake) BlockInputMode(context.Context, rex.SessionID, r
 	return f.modes[min(f.reads, len(f.modes))-1], nil
 }
 
-// TestStartupResendWithholdsWhenNudgeProbeSeesSecretRead covers REQ-008 (E16):
-// the pre-clear read passes, ctrl+u is pressed, and then the resend nudge's own
-// read sees a secret read. Nothing more is typed, the marker is the withhold
-// (not "delivery failed"), resending stops, and Start returns nil.
-func TestStartupResendWithholdsWhenNudgeProbeSeesSecretRead(t *testing.T) {
+// TestStartupRecoveryWithholdsWhenNudgeProbeSeesSecretRead covers REQ-008 (E16):
+// the first read passes, the recovery's own read then sees a secret read.
+// Nothing more is typed, the marker is the withhold (not "delivery failed"),
+// and the recovery stops.
+func TestStartupRecoveryWithholdsWhenNudgeProbeSeesSecretRead(t *testing.T) {
 	const name = "Indigo--dog-1"
 	ctx := context.Background()
 	fake := &scriptedInputModeFake{
 		Fake: faketest.New(),
-		// first attempt, pre-clear read, resend nudge read
-		modes: []rex.InputMode{faketest.DefaultInputMode, faketest.DefaultInputMode, secretReadMode},
+		// first attempt, then the recovery's own read
+		modes: []rex.InputMode{faketest.DefaultInputMode, secretReadMode},
 	}
 	fake.ProgramStatusFunc = idleStatus
 	writes := 0
@@ -134,11 +136,14 @@ func TestStartupResendWithholdsWhenNudgeProbeSeesSecretRead(t *testing.T) {
 	if writes != 1 {
 		t.Errorf("writes = %d, want only the first attempt", writes)
 	}
-	if n := clearKeyPresses(fake.Fake); n != 1 {
-		t.Errorf("ctrl+u presses = %d, want 1 (the snapshot check passed before the clear)", n)
+	if n := clearKeyPresses(fake.Fake); n != 0 {
+		t.Errorf("ctrl+u presses = %d, want 0 (recovery never clears)", n)
 	}
-	if fake.reads != 3 {
-		t.Errorf("input_mode reads = %d, want 3 (resending stops after the withhold)", fake.reads)
+	if n := keyCount(fake.Fake, "enter"); n != 1 {
+		t.Errorf("enter presses = %d, want 1: no recovery key follows a secret read", n)
+	}
+	if fake.reads != 2 {
+		t.Errorf("input_mode reads = %d, want 2 (the recovery's own read is the second)", fake.reads)
 	}
 	if got, _ := p.GetMeta(ctx, name, provider.StartupDeliveryUnconfirmedMetaKey); got != secretReadWithheld {
 		t.Errorf("%s = %q, want %q", provider.StartupDeliveryUnconfirmedMetaKey, got, secretReadWithheld)

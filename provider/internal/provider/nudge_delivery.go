@@ -186,12 +186,13 @@ func (p *Provider) deliverStartupNudge(ctx context.Context, name string, launch 
 			return nil
 		}
 		res := p.deliverPaneText(ctx, paneTextRequest{
-			Binding:  binding,
-			Text:     cfg.Nudge,
-			Mode:     NudgeModeImmediate,
-			Backoffs: p.nudge.startupNudgeBackoffs,
-			ClearKey: startupClearKey,
-			Gate:     gate,
+			Binding:       binding,
+			Text:          cfg.Nudge,
+			Mode:          NudgeModeImmediate,
+			Backoffs:      p.nudge.startupNudgeBackoffs,
+			MaxRecoveries: startupNudgeRecoveries,
+			RetypeOnLost:  true,
+			Gate:          gate,
 		})
 		p.recordStartupAttempts(&timing, res)
 		// A pre-submit or pre-resend stop: no submit key follows and no
@@ -311,10 +312,11 @@ func (p *Provider) writeStartupTimingDiagnostic(b Binding, t startupTiming) {
 // startup marker: "withheld: the pane is reading a secret".
 const startupSecretReadWhy = "the pane is reading a secret"
 
-// startupClearKey clears the pane's draft input line before a startup-nudge
-// resend. gc's send cycle starts with C-u for the same reason (its tmux
-// adapter's sendKeys); Rex key syntax spells it ctrl+u.
-const startupClearKey = "ctrl+u"
+// startupNudgeRecoveries bounds the startup ladder's recoveries. herdr's model
+// (gas-90h) sends one explicit Enter after a stalled submit and stops; two
+// presses is the ceiling here, so a third cannot interrupt the turn the second
+// one started (gastownhall/gascity#7665).
+const startupNudgeRecoveries = 2
 
 // startupDialogScreenCap caps the dialog_screen evidence. The cut keeps the
 // last bytes, where the live screen is (REQ-006).
