@@ -4,10 +4,14 @@ import "strings"
 
 // This file is the one place that states the label grammar: a bracketed kind
 // tag, then the name, and for a pane a parenthesised identity plus a
-// display-only "#<session id>" tail. A session or tab tag is a literal prefix
-// (nothing reads it back), so it is written and compared as a string. A pane
-// label is read by identityMatch, so the pane grammar has one writer
-// (newPaneParts) and one reader (splitPaneLabel) here.
+// display-only "#<session id>" tail. It is the label module: renderLabel and
+// parseLabel render and read a session, tab or pane Rex label under every
+// grammar the pack has written, with the grammar as an input to the same
+// functions. The live resolver and the migration reader both call them, so
+// "what did the old build write" is a parameter, not a second implementation.
+//
+// A pane label is read by identityMatch, so the pane grammar has one writer
+// (newPaneParts) and one reader (splitPaneLabel) here as well.
 const (
 	labelCity = "city"
 	labelRig  = "rig"
@@ -30,7 +34,256 @@ const (
 	// marker or with the escape itself, and the reader strips exactly one, so
 	// every suffix decodes to one session.
 	paneSuffixEscape = `\`
+
+	// townTabFallback labels the town tab when the process has no city pin.
+	townTabFallback = "Gas City"
+
+	// legacyTownTab is the tab label town-level sessions had before GCREX-72.
+	legacyTownTab = "__town"
 )
+
+// labelKind names the Rex level a label names.
+type labelKind int
+
+const (
+	labelSession labelKind = iota + 1
+	labelTab
+	labelPane
+)
+
+// labelGrammar names one spelling the pack has written, in the order
+// renderLabel can be asked for them. A grammar that cannot name a kind is
+// never produced for it: a session has no bare or pane spelling, a tab has no
+// "gc:" spelling, and a pane has no city, rig or bare spelling.
+type labelGrammar int
+
+const (
+	grammarTagged  labelGrammar = iota + 1 // "[city] c", "[rig] r", "[agent] (id)"
+	grammarTagCity                         // "gc:<city>"
+	grammarTagRig                          // "Rig: <rig>"
+	grammarTagBare                         // "__town", the bare pin, the bare rig
+	grammarTagPane                         // "<agent> (<identity>)", untagged
+)
+
+// label is one Rex label, parsed. Only the fields its Kind uses are set: City
+// for a session, Rig or Pin for a tab (Pin is the town name, and legacyTownTab
+// is the pre-change town marker), and Agent, Suffix, ID and Tagged for a pane.
+// Suffix is the parenthesised identity verbatim; ID is the display-only
+// "#<session id>" tail and never an identity.
+type label struct {
+	Kind    labelKind
+	Grammar labelGrammar
+	City    string
+	Rig     string
+	Pin     string
+	Agent   string
+	Suffix  string
+	ID      string
+	Tagged  bool
+}
+
+// renderLabel writes l under l.Grammar. Clamping is per kind: a session label
+// is never clamped (a cut city would fold two cities into one session), a tab
+// is clamped to maxRexLabel, and a pane keeps its own shortening ladder in the
+// writer that fits it.
+func renderLabel(l label) string {
+	switch l.Kind {
+	case labelSession:
+		if l.Grammar == grammarTagCity {
+			return "gc:" + l.City
+		}
+		return taggedLabel(labelCity, l.City)
+	case labelTab:
+		return renderTabLabel(l)
+	case labelPane:
+		return renderPaneLabel(l)
+	}
+	return ""
+}
+
+// renderTabLabel writes a tab label. A tagged town tab names the pin under the
+// city tag; a tagged rig tab names the rig under the rig tag; the pre-tag "Rig:"
+// and bare shapes are the compatibility rungs resolution and the migration
+// still accept. The two tagged shapes clamp; the bare shapes are the stored
+// spelling verbatim.
+func renderTabLabel(l label) string {
+	switch l.Grammar {
+	case grammarTagRig:
+		return clampRexLabel(legacyRigTabPrefix + l.Rig)
+	case grammarTagBare:
+		if l.Pin != "" {
+			return l.Pin
+		}
+		return l.Rig
+	}
+	if l.Pin != "" {
+		return clampRexLabel(taggedLabel(labelCity, l.Pin))
+	}
+	return clampRexLabel(taggedLabel(labelRig, l.Rig))
+}
+
+// renderPaneLabel writes a pane label. The tagged grammar is only rendered
+// when the agent is readable; an unreadable or blank agent falls back to the
+// untagged legacy shape exactly as newPaneParts does.
+func renderPaneLabel(l label) string {
+	p := paneParts{agent: l.Agent, suffix: l.Suffix, id: l.ID, tagged: l.Tagged}
+	switch l.Grammar {
+	case grammarTagPane:
+		p.tagged = false
+	case grammarTagged:
+		p.tagged = newPaneParts(l.Agent, l.Suffix, l.ID).tagged
+	}
+	return p.String()
+}
+
+// parseLabel reads s as a label of kind, trying every grammar the pack has
+// written for that kind and recording which one matched. It never guesses a
+// level: a "[rig] x" is not a session, and a label of one kind never parses as
+// another.
+func parseLabel(kind labelKind, s string) (label, bool) {
+	var order []labelGrammar
+	switch kind {
+	case labelSession:
+		order = []labelGrammar{grammarTagged, grammarTagCity}
+	case labelTab:
+		order = []labelGrammar{grammarTagged, grammarTagRig, grammarTagBare}
+	case labelPane:
+		order = []labelGrammar{grammarTagged, grammarTagPane}
+	default:
+		return label{}, false
+	}
+	for _, g := range order {
+		if l, ok := parseLabelGrammar(kind, g, s); ok {
+			return l, true
+		}
+	}
+	return label{}, false
+}
+
+// parseLabelGrammar reads s under exactly one grammar. The migration reader
+// uses it so "what did the old build write" is a parameter, not a memory.
+func parseLabelGrammar(kind labelKind, g labelGrammar, s string) (label, bool) {
+	switch kind {
+	case labelSession:
+		switch g {
+		case grammarTagged:
+			if rest, ok := strings.CutPrefix(s, labelTagOpen+labelCity+labelTagClose); ok {
+				return label{Kind: kind, Grammar: g, City: rest, Tagged: true}, true
+			}
+		case grammarTagCity:
+			if rest, ok := strings.CutPrefix(s, "gc:"); ok {
+				return label{Kind: kind, Grammar: g, City: rest}, true
+			}
+		}
+	case labelTab:
+		switch g {
+		case grammarTagged:
+			if rest, ok := strings.CutPrefix(s, labelTagOpen+labelRig+labelTagClose); ok {
+				return label{Kind: kind, Grammar: g, Rig: rest, Tagged: true}, true
+			}
+			if rest, ok := strings.CutPrefix(s, labelTagOpen+labelCity+labelTagClose); ok {
+				return label{Kind: kind, Grammar: g, Pin: rest, Tagged: true}, true
+			}
+		case grammarTagRig:
+			if rest, ok := strings.CutPrefix(s, legacyRigTabPrefix); ok {
+				return label{Kind: kind, Grammar: g, Rig: rest}, true
+			}
+		case grammarTagBare:
+			if s == legacyTownTab {
+				return label{Kind: kind, Grammar: g, Pin: s}, true
+			}
+			// A bare spelling names a town or a rig only together with the name
+			// shape; the grammar records it and the caller applies that rule.
+			if s != "" && !strings.HasPrefix(s, labelTagOpen) {
+				return label{Kind: kind, Grammar: g, Pin: s}, true
+			}
+		}
+	case labelPane:
+		p, ok := splitPaneLabel(s)
+		if !ok {
+			return label{}, false
+		}
+		got := grammarTagPane
+		if p.tagged {
+			got = grammarTagged
+		}
+		if got != g {
+			return label{}, false
+		}
+		return label{Kind: kind, Grammar: got, Agent: p.agent, Suffix: p.suffix, ID: p.id, Tagged: p.tagged}, true
+	}
+	return label{}, false
+}
+
+// sameLabel reports whether two spellings name the same object: "[city] c"
+// and "gc:c" are one city's session label, so a record written under one still
+// settles a view that carries the other.
+func sameLabel(kind labelKind, a, b string) bool {
+	if a == b {
+		return true
+	}
+	la, oka := parseLabel(kind, a)
+	lb, okb := parseLabel(kind, b)
+	if !oka || !okb {
+		return false
+	}
+	switch kind {
+	case labelSession:
+		return la.City == lb.City
+	case labelTab:
+		if la.Pin != "" || lb.Pin != "" {
+			return la.Pin == lb.Pin
+		}
+		return la.Rig == lb.Rig
+	case labelPane:
+		// The "#<id>" tail is display-only and never an identity.
+		return la.Agent == lb.Agent && la.Suffix == lb.Suffix
+	}
+	return false
+}
+
+// tabFromStored renders the canonical tab label for a record's stored (or live)
+// label. A tagged label is already canonical; "Rig: <rig>" and a bare rig name
+// gain their tag; the pre-change town labels ("__town", the bare pin, or the
+// fallback) become "[city] <town>".
+func tabFromStored(name SessionName, stored, town string) string {
+	if stored == "" {
+		return tabLabel(name, nil, town)
+	}
+	if strings.HasPrefix(stored, labelTagOpen) {
+		return stored
+	}
+	if l, ok := parseLabelGrammar(labelTab, grammarTagRig, stored); ok {
+		return renderLabel(label{Kind: labelTab, Grammar: grammarTagged, Rig: l.Rig})
+	}
+	if stored == legacyTownTab || (name.IsTown() && stored == town) {
+		return townTabLabel(town)
+	}
+	if name.IsTown() {
+		// A town-level record's bare label is the pin itself, so it names the
+		// town even when the caller is unpinned.
+		return townTabLabel(stored)
+	}
+	return renderLabel(label{Kind: labelTab, Grammar: grammarTagged, Rig: stored})
+}
+
+// paneFromStored renders the tagged form of an untagged pane label. ok is false
+// when the label is already tagged or is not a pane label this grammar wrote (a
+// bare agent with no identity parenthesis).
+func paneFromStored(stored string) (string, bool) {
+	if stored == "" {
+		return "", false
+	}
+	l, ok := parseLabelGrammar(labelPane, grammarTagPane, stored)
+	if !ok {
+		return "", false
+	}
+	p := newPaneParts(l.Agent, l.Suffix, l.ID)
+	if !p.tagged {
+		return "", false
+	}
+	return p.String(), true
+}
 
 // taggedLabel renders a session or tab label: "[city] Shady_Sands".
 func taggedLabel(kind, name string) string { return labelTagOpen + kind + labelTagClose + name }

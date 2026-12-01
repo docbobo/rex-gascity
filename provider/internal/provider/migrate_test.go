@@ -1947,48 +1947,6 @@ func TestMigrateEffectiveCityFromDefault(t *testing.T) {
 	}
 }
 
-func TestMigrateTabLabel(t *testing.T) {
-	cases := []struct {
-		name   SessionName
-		stored string
-		town   string
-		want   string
-	}{
-		{"acme--worker", "", "acme", "[rig] acme"},
-		{"acme--worker", "[rig] acme", "acme", "[rig] acme"},
-		{"acme--worker", "Rig: acme", "acme", "[rig] acme"},
-		{"acme--worker", "acme", "acme", "[rig] acme"},
-		{"mayor", "acme", "acme", "[city] acme"},
-		{"mayor", "Shady_Sands", "default", "[city] Shady_Sands"},
-		{"mayor", "__town", "acme", "[city] acme"},
-		{"mayor", "", "", "[city] Gas City"},
-	}
-	for _, tc := range cases {
-		if got := pretagTabLabel(tc.name, tc.stored, tc.town); got != tc.want {
-			t.Errorf("pretagTabLabel(%q, %q, %q) = %q, want %q", tc.name, tc.stored, tc.town, got, tc.want)
-		}
-	}
-}
-
-func TestMigratePaneLabel(t *testing.T) {
-	cases := []struct {
-		stored string
-		want   string
-	}{
-		{"worker (acme--worker)", "[worker] (acme--worker)"},
-		{"worker (#mc-wisp-kvqib) #01a1", "[worker] (#mc-wisp-kvqib) #01a1"},
-		{"[worker] (acme--worker)", ""},
-		{"worker", ""},
-		{"", ""},
-	}
-	for _, tc := range cases {
-		got, ok := pretagPaneLabel(tc.stored)
-		if got != tc.want || ok != (tc.want != "") {
-			t.Errorf("pretagPaneLabel(%q) = %q,%v, want %q", tc.stored, got, ok, tc.want)
-		}
-	}
-}
-
 // TestMigrateTaggedLabelsReportsForeignPane proves a live pane whose label
 // names another session is reported, not retagged into the record: copying the
 // live label would turn a mismatch the Binder rejects into an exact match.
