@@ -497,9 +497,11 @@ The provider advances a city one ordered step at a time:
    the sibling's records are readable and name the city, the next run replans
    the merge even though the marker already passed it. A sibling that carries a
    version marker is the exception: a marker is written only after a dir's own
-   steps ran, so it is a real state dir rather than a stray one. The city then
-   stays before the merge step and the sibling is reported as manual work until
-   it is readable or removed by hand. Advancing past it would leave the city
+   steps ran, so it is a real state dir rather than a stray one. A marker whose
+   presence cannot even be settled — the stat failed for a reason other than
+   absence — counts as marked, because the failure is not proof that the dir is
+   a stray one. The city then stays before the merge step and the sibling is
+   reported as manual work until it is readable or removed by hand. Advancing past it would leave the city
    marked while the sibling stayed a second marker, and the two-marker rule
    would refuse the merge the run could still have done.
 2. **tagged labels** — each binding record whose stored labels are pre-tag is
