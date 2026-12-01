@@ -234,6 +234,12 @@ means a named test that fails without the change and passes with it. Cite that
 test in the task notes, commit, or PR. `make test` must pass before the work is
 called done.
 
+The test targets are capped: `GOMEMLIMIT=4GiB`, `ulimit -v 6000000` and
+`go test -timeout 10m`. A bare `go test` on the provider package measured
+9.5 GB RSS on this host (gcrex-xmcy5tf), so a run from an agent uses
+`make test` or repeats the same three numbers. Do not raise them to make a test
+pass; find what grows.
+
 An existing test may be the proof when it already fails for the bug. Name it.
 
 The provider and rex e2e suites run against the in-repo fake `rex`, so they

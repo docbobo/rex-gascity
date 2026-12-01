@@ -3,7 +3,9 @@ package faketest_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
@@ -426,5 +428,41 @@ func TestListSessionsClones(t *testing.T) {
 	}
 	if len(second) != 1 || second[0].Label != "a" {
 		t.Errorf("sessions after mutating a returned copy = %+v, want label a", second)
+	}
+}
+
+// TestRecordingFailsAtItsBound pins the host guard (gcrex-xmcy5tf). A test
+// that records block calls without end is driving a loop that cannot stop, and
+// the recording is where the loop's memory goes: a startup wait that spun on a
+// zero-length timer polled through this fake until the recording passed 9 GB on
+// a 16 GB host. The bound must admit every call under it, keep the recording
+// whole there, and refuse the call past it with a message naming the spin.
+func TestRecordingFailsAtItsBound(t *testing.T) {
+	ctx := context.Background()
+	f := faketest.New()
+	for i := 0; i < faketest.MaxBlockCalls; i++ {
+		if _, err := f.BlockFormat(ctx, "session:s", "block:b"); err != nil {
+			t.Fatalf("BlockFormat %d: %v", i, err)
+		}
+	}
+	if got := len(f.BlockCalls); got != faketest.MaxBlockCalls {
+		t.Fatalf("recording = %d calls, want %d: the bound must admit the calls under it", got, faketest.MaxBlockCalls)
+	}
+
+	// The call past the bound must fail rather than grow the recording.
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		_, _ = f.BlockFormat(ctx, "session:s", "block:b")
+	}()
+	msg := fmt.Sprint(recovered)
+	if recovered == nil {
+		t.Fatal("the call past the bound was recorded: a spinning loop would grow the recording without end")
+	}
+	if !strings.Contains(msg, "spinning") || !strings.Contains(msg, fmt.Sprint(faketest.MaxBlockCalls)) {
+		t.Errorf("panic = %q, want it to name the spinning loop and the %d-call bound", msg, faketest.MaxBlockCalls)
+	}
+	if got := len(f.BlockCalls); got != faketest.MaxBlockCalls {
+		t.Errorf("recording = %d calls after the refused call, want %d", got, faketest.MaxBlockCalls)
 	}
 }

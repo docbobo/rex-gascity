@@ -97,7 +97,8 @@ type Fake struct {
 	FormatCtxFunc func(ctx context.Context, block rex.BlockID) (string, error)
 
 	// BlockCalls records each block-method call with the session that held the
-	// block, so tests can assert the provider scopes the call correctly.
+	// block, so tests can assert the provider scopes the call correctly. The
+	// recording stops at MaxBlockCalls; see boundedAppend.
 	BlockCalls []BlockCall
 
 	CreatedSessions   []string
@@ -503,7 +504,7 @@ func (f *Fake) BlockWrite(ctx context.Context, sid rex.SessionID, block rex.Bloc
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.BlockCalls = append(f.BlockCalls, BlockCall{SessionID: sid, BlockID: block, Op: "write", Text: text})
+	boundedAppend(&f.BlockCalls, BlockCall{SessionID: sid, BlockID: block, Op: "write", Text: text})
 	if f.WriteFunc != nil {
 		f.WriteFunc(sid, block, text)
 	}
@@ -547,7 +548,7 @@ func (f *Fake) BlockProgramStatus(_ context.Context, sid rex.SessionID, block re
 
 func (f *Fake) BlockInputMode(ctx context.Context, sid rex.SessionID, block rex.BlockID) (rex.InputMode, error) {
 	f.mu.Lock()
-	f.InputModeReads = append(f.InputModeReads, BlockCall{SessionID: sid, BlockID: block, Op: "input_mode"})
+	boundedAppend(&f.InputModeReads, BlockCall{SessionID: sid, BlockID: block, Op: "input_mode"})
 	stall, err := f.InputModeStall, f.InputModeErr
 	mode, ok := f.InputModes[block]
 	f.mu.Unlock()
@@ -580,7 +581,31 @@ func (f *Fake) BlockClear(_ context.Context, sid rex.SessionID, block rex.BlockI
 
 // record appends a block-method call to the recording. f.mu must be held.
 func (f *Fake) record(sid rex.SessionID, block rex.BlockID, op string) {
-	f.BlockCalls = append(f.BlockCalls, BlockCall{SessionID: sid, BlockID: block, Op: op})
+	boundedAppend(&f.BlockCalls, BlockCall{SessionID: sid, BlockID: block, Op: op})
+}
+
+// MaxBlockCalls bounds each recording of block calls, so a loop that cannot
+// stop fails its test instead of growing the recording without end. No
+// provider test comes close: the heaviest test in an instrumented run of the
+// main suite recorded 205 calls.
+//
+// The bound is a host guard, not a style rule (gcrex-xmcy5tf). A startup wait
+// that spun on a zero-length timer polled Rex through this fake tens of
+// millions of times; the recording reached 3.4 GB in seconds and 9.5 GB in the
+// suite that found it, on a 16 GB host that had 140 MB free and was within
+// 0.5 GB of an OOM taking the supervisor and every agent with it. A runaway
+// loop now panics in the test that drives it, naming the cause.
+const MaxBlockCalls = 100_000
+
+// boundedAppend records one call, refusing to grow the recording past
+// MaxBlockCalls. A test that records more block calls than the bound is not
+// collecting evidence: it is driving a loop that cannot stop, and every
+// iteration adds a call. It fails loudly there instead. See MaxBlockCalls.
+func boundedAppend(dst *[]BlockCall, c BlockCall) {
+	if len(*dst) >= MaxBlockCalls {
+		panic(fmt.Sprintf("faketest: a recording reached its %d-call bound: a Rex call loop is spinning (gcrex-xmcy5tf)", MaxBlockCalls))
+	}
+	*dst = append(*dst, c)
 }
 
 func (f *Fake) Events(_ context.Context, _ rex.SessionID) (<-chan rex.Event, error) {
