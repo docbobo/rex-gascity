@@ -42,7 +42,10 @@ const (
 // and anything else is IdleStateIndeterminate. A ready glyph with draft text
 // after it is still IdleStateIdle: this asks whether the pane is at an idle
 // boundary, not whether the composer is empty (the attached-draft gate is
-// screen.PhaseComposer).
+// screen.PhaseComposer). That acceptance is not unconditional, because the
+// pane classifier checks the busy indicators before the ready glyph: text that
+// reads as a busy marker wins, so a footer reading "esc to interrupt" is
+// IdleStateBusy rather than IdleStateIdle.
 //
 // A session that is not there is ErrSessionNotFound, and a failed program-status
 // or pane read is returned as-is: a failed read is never reported as idle.

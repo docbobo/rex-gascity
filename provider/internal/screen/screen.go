@@ -67,6 +67,11 @@ const (
 	// composer holds a draft, so that same screen is Draft. Never use Idle's
 	// Ready to establish that writing will preserve an existing draft; ask
 	// PhaseComposer for that.
+	//
+	// "Any text" is limited to what survives the earlier checks in readIdle:
+	// the startup-dialog and busy-marker checks run before the ready glyph, so
+	// text that matches either one wins. A footer reading "esc to interrupt"
+	// makes Idle report Busy, not Ready.
 	Ready Kind = iota
 	// Busy: a turn runs, or is blocked on an interaction.
 	Busy
@@ -240,7 +245,9 @@ func readStartupStatus(r Reading) Verdict {
 //
 // Ready here means "idle boundary", not "empty composer": screenShowsReadyPrompt
 // accepts text after the glyph, so "❯ Try it" is Ready in Idle while the
-// attached-draft gate reads the same screen as Draft (PhaseComposer).
+// attached-draft gate reads the same screen as Draft (PhaseComposer). The
+// dialog and busy-marker checks above run first, so that acceptance is not
+// unconditional: a footer reading "esc to interrupt" is Busy, not Ready.
 func readIdle(r Reading) Verdict {
 	if r.ReadErr != nil || r.Screen == "" {
 		return Verdict{Kind: Unknown}
