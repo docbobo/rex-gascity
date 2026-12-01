@@ -2361,3 +2361,67 @@ func TestMigrateMergeReportsUnreadableOwnershipRecord(t *testing.T) {
 		t.Errorf("an unreadable record was carried into %s", canonical)
 	}
 }
+
+// TestMigrateMergeReportsForeignDestinationOwnershipRecord proves a destination
+// record that decodes but names another state dir is not a usable record to
+// retire the source for. ServerAddressIn rejects such a record, so carrying the
+// source's valid record away and dropping it would leave the merged city with
+// no server it can resolve. The merge reports the mismatch and keeps the source
+// record where the operator can repair it.
+func TestMigrateMergeReportsForeignDestinationOwnershipRecord(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	const sock = "unix:///run/gc/acme/rex.sock"
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	writeServerRecordEndpoint(t, legacy, legacy, sock, 4321)
+	if err := os.MkdirAll(canonical, 0o755); err != nil {
+		t.Fatalf("seed destination dir: %v", err)
+	}
+	// The destination record decodes, but it names the source dir, so it is not
+	// this destination's server and ServerAddressIn(canonical) cannot read it.
+	writeServerRecordEndpoint(t, canonical, legacy, sock, 9999)
+
+	fake := migrateFake("acme")
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	got := cityReport(t, rep, "acme")
+	if got.To != 0 || got.Blocked != "merge-fallback-state" {
+		t.Fatalf("merge = %+v, want it blocked on the foreign destination record", got)
+	}
+	if !strings.Contains(strings.Join(got.Manual, "; "), "names state dir") {
+		t.Errorf("manual = %v, want the foreign destination record reported", got.Manual)
+	}
+	if _, err := os.Stat(filepath.Join(legacy, serverRecordFile)); err != nil {
+		t.Errorf("the valid source record was retired for a foreign destination record: %v", err)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(migrateRecord("acme").Name); !ok {
+		t.Errorf("bindings left the source for a foreign destination record")
+	}
+	if keep, err := readServerRecord(canonical); err != nil || keep.StateDir != legacy || keep.PID != 9999 {
+		t.Errorf("the destination record changed: %+v, %v", keep, err)
+	}
+
+	// Repairing the mismatch by hand (here: dropping the foreign destination
+	// record) lets the merge carry the source record in and finish.
+	if err := os.Remove(filepath.Join(canonical, serverRecordFile)); err != nil {
+		t.Fatalf("remove foreign destination record: %v", err)
+	}
+	rep, err = MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate retry: %v", err)
+	}
+	got = cityReport(t, rep, "acme")
+	if got.To != StateVersion || got.Err != "" || got.Blocked != "" {
+		t.Fatalf("retry did not finish: %+v", got)
+	}
+	if dirExists(legacy) {
+		t.Errorf("source dir %s survived the finished merge", legacy)
+	}
+	rec, err := readServerRecord(canonical)
+	if err != nil || rec.StateDir != canonical || rec.PID != 4321 {
+		t.Errorf("carried record = %+v, %v; want state_dir %q pid 4321", rec, err, canonical)
+	}
+}

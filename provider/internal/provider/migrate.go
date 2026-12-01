@@ -727,12 +727,19 @@ func carryServerRecord(from, to string) (held bool, manual []string, blocked boo
 		return fileExists(dst), nil, false
 	}
 	// A destination record is canonical, the same rule every other store
-	// follows. A record that exists but does not decode is the one obstruction
-	// here: the merge must not retire a readable source record for it.
+	// follows, but only when it is usable. A record that does not decode, or
+	// that names another state dir, is an obstruction: ServerAddressIn(to)
+	// refuses such a record, so retiring the readable source record for it
+	// would finish the merge with no server this city can resolve.
 	if fileExists(dst) {
-		if _, err := readServerRecord(to); err != nil {
+		rec, err := readServerRecord(to)
+		if err != nil {
 			return true, []string{fmt.Sprintf(
 				"state dir %s: %v; the ownership record is not carried and the source's is kept, so fix or remove the destination record by hand", to, err)}, true
+		}
+		if filepath.Clean(rec.StateDir) != filepath.Clean(to) {
+			return true, []string{fmt.Sprintf(
+				"state dir %s: its ownership record names state dir %q, which is not this destination; the source's record is kept, so fix or delete the destination record by hand", to, rec.StateDir)}, true
 		}
 		return true, nil, false
 	}
