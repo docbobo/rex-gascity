@@ -46,6 +46,15 @@ type nudgeConfig struct {
 	nudgePollInterval  time.Duration
 	nudgeSubmitBudget  time.Duration
 
+	// nudgeConfirmPastePerKiB extends nudgeConfirmWindow by this much for each
+	// KiB of typed text. A pane renders a large paste at its own pace: a
+	// 10.5 KiB startup seed took 6.8 s to reach a turn on pig 0.9.0 (measured
+	// from mayor-startup-timing.json at 2026-11-30T23:44:07Z), far past the
+	// base window, so the ladder declared a landed submit unconfirmed and
+	// retyped the seed, which the pane then submitted as a second prompt
+	// (gcrex-2diucls). <= 0 keeps the window flat.
+	nudgeConfirmPastePerKiB time.Duration
+
 	// claimProbe reads back the work bead a session most recently claimed
 	// through `gc hook --claim`, and returns it only while the session still
 	// holds it (mirroring gc's claimedWorkStillHeldBy: a closed, released, or
@@ -84,9 +93,10 @@ type nudgeConfig struct {
 // defaultNudgeConfig returns the production nudge and startup-delivery config.
 func defaultNudgeConfig() nudgeConfig {
 	return nudgeConfig{
-		nudgeConfirmWindow:   defaultNudgeConfirmWindow,
-		nudgePollInterval:    defaultNudgePollInterval,
-		nudgeSubmitBudget:    defaultNudgeSubmitBudget,
+		nudgeConfirmWindow:      defaultNudgeConfirmWindow,
+		nudgePollInterval:       defaultNudgePollInterval,
+		nudgeSubmitBudget:       defaultNudgeSubmitBudget,
+		nudgeConfirmPastePerKiB: defaultNudgeConfirmPastePerKiB,
 		startupReadyWindow:   defaultStartupReadyWindow,
 		startupSettleDelay:   defaultStartupSettleDelay,
 		startupDialogClear:   defaultStartupDialogClearWindow,
@@ -100,6 +110,12 @@ const (
 	defaultNudgeConfirmWindow = 3 * time.Second
 	defaultNudgePollInterval  = 100 * time.Millisecond
 )
+
+// defaultNudgeConfirmPastePerKiB is the confirmation-window allowance per KiB
+// of typed text. The one measurement available is the mayor startup seed:
+// 10542 bytes typed in 17 ms reached its turn 6.8 s later, about 650 ms/KiB,
+// so 1 s/KiB leaves margin without making a small nudge wait.
+const defaultNudgeConfirmPastePerKiB = 1 * time.Second
 
 // defaultDraftSettleWindow is the pause between the two composer samples of the
 // attached-only draft gate. It is long enough for a keystroke to render and
@@ -125,6 +141,16 @@ func WithNudgeConfirmation(window, interval time.Duration) Option {
 		if interval > 0 {
 			p.nudge.nudgePollInterval = interval
 		}
+	}
+}
+
+// WithNudgeConfirmPastePerKiB sets the confirmation-window allowance added for
+// each KiB of typed text, which covers a pane that spends longer rendering a
+// large paste than the base window allows before it starts the turn. A value
+// <= 0 keeps the window flat.
+func WithNudgeConfirmPastePerKiB(d time.Duration) Option {
+	return func(p *Provider) {
+		p.nudge.nudgeConfirmPastePerKiB = d
 	}
 }
 
