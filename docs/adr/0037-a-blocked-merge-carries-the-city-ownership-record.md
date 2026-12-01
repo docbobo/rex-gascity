@@ -32,7 +32,10 @@ names the server: instance id, pid and endpoint are copied unchanged, and only
 move invalidates. `rex-server.json` is no longer an unknown entry; the source
 copy is retired only when the merge completes, and `carryServerRecord` reports
 a record it cannot carry (unreadable, or naming another state dir) as manual
-work that leaves the source attributable.
+work that leaves the source attributable. The same check applies to a
+destination record: one that decodes but names another dir is not usable
+ownership, because `ServerAddressIn` refuses it, so it blocks the merge and
+keeps the source record instead of being read as the canonical copy.
 
 The carried record is the merge's, not the supervisor's: `writeServerRecordFile`
 exists for this one caller and writes only fields read from a record the
@@ -50,8 +53,10 @@ supervisor wrote. No record, no pid and no endpoint is invented.
   the version stays, the source stays, and a retry reports it again.
 - The named tests are `TestMigrateMergeCarriesOwnershipRecord`,
   `TestMigrateBlockedMergeKeepsOwnershipRecord` (block, repair, retry with the
-  source record deleted) and `TestMigrateMergeReportsUnreadableOwnershipRecord`
-  in `provider/internal/provider/migrate_test.go`.
+  source record deleted),
+  `TestMigrateMergeReportsUnreadableOwnershipRecord` and
+  `TestMigrateMergeReportsForeignDestinationOwnershipRecord` in
+  `provider/internal/provider/migrate_test.go`.
 
 ## Alternatives rejected
 
@@ -69,6 +74,11 @@ supervisor wrote. No record, no pid and no endpoint is invented.
   `ServerAddressIn` refuses a record that names another dir, so the city would
   keep `Recorded=true, Known=false` and the live-label step would stay pending
   for a server it can name.
+- **Accept any destination record that decodes as the canonical copy.** A
+  record that names another state dir still decodes, but `ServerAddressIn`
+  refuses it, so accepting it retires the readable source and completes the
+  merge with no server the city can resolve — the same lost endpoint the
+  carry exists to prevent, reached from the destination side.
 - **Write the record when the destination has none, only after a successful
   merge.** The blocked merge is the case that loses the endpoint, so writing
   at the end fixes nothing.

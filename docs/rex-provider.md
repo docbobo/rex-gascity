@@ -448,9 +448,12 @@ The provider advances a city one ordered step at a time:
    pinned dir even while the source waits for a person: the record keeps its
    instance id, pid and endpoint and only `state_dir` is rewritten to the dir
    the state moved to. A destination record is canonical and is not
-   overwritten; a source record that does not decode, or that names another
-   state dir, is a manual step and is never dropped. The source copy is retired
-   only when the merge finishes. A record filename present in both
+   overwritten only when it decodes and names the destination dir: a record
+   naming another dir is one `ServerAddressIn` refuses, so retiring the source
+   for it would finish the merge with no server the city can resolve. Such a
+   destination record, like a source record that does not decode or that names
+   another state dir, is a manual step that keeps the source record and blocks
+   the merge. The source copy is retired only when the merge finishes. A record filename present in both
    directories is a canonical-copy conflict: the destination copy wins and the
    source entry is retired, so a completed merge leaves no source behind to
    replay. Only a regular file that decodes to a record naming its identity is
