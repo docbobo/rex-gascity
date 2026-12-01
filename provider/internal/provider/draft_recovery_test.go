@@ -51,7 +51,19 @@ func TestEnterOnlyRecoveryIgnoresComposerDraftRefusal(t *testing.T) {
 		WithNudgeConfirmation(20*time.Millisecond, time.Millisecond),
 		WithDraftSettleWindow(10*time.Millisecond),
 	)
-	p.nudge = defaultNudgeConfig()
+	// New already applies defaultNudgeConfig() before the options, and it also
+	// wires claimProbe to the live-claim probe. Never reassign p.nudge here: the
+	// reset would discard the short timings above and nil the probe that
+	// pane_delivery.go consults.
+	if got := p.nudge.draftSettleWindow; got != 10*time.Millisecond {
+		t.Errorf("draft settle window = %v, want the 10ms option to stay in effect", got)
+	}
+	if got := p.nudge.nudgeConfirmWindow; got != 20*time.Millisecond {
+		t.Errorf("nudge confirm window = %v, want the 20ms option to stay in effect", got)
+	}
+	if p.nudge.claimProbe == nil {
+		t.Error("claimProbe = nil, want the probe New wires to probeLiveClaim")
+	}
 	if err := p.StartNew(ctx, "Indigo--dog-1", Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
