@@ -92,7 +92,10 @@ local function one_registration(what)
 end
 
 -- The action name is not proof: the shim's fallback registers the same name.
--- Where the run function is defined separates the plugin from the fallback.
+-- Where the run function is defined separates the plugin from the fallback:
+-- the plugin's run lives in a module under `rex/lua/gascity/` (the Control
+-- Center loop is `gascity/control_center.lua`, ADR-0036), the fallback's run
+-- in the shim itself. The plugin tree, not one file, is what separates them.
 local function run_source(what, want)
 	local info = debug.getinfo(registered[1].run, "S")
 	local src = (info and info.source) or ""
@@ -104,7 +107,7 @@ end
 if mode == "dofile" then
 	dofile(init)
 	one_registration("dofile(ui/init.lua)")
-	run_source("dofile(ui/init.lua)", "rex/lua/gascity.lua")
+	run_source("dofile(ui/init.lua)", "rex/lua/gascity")
 	os.exit(0)
 end
 
@@ -116,7 +119,7 @@ if mode == "driver" then
 	end
 	plugin.setup({}, { session_id = "sess-1" })
 	one_registration("the Amber-like driver")
-	run_source("the Amber-like driver", "rex/lua/gascity.lua")
+	run_source("the Amber-like driver", "rex/lua/gascity")
 	os.exit(0)
 end
 

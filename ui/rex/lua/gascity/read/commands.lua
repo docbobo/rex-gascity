@@ -9,6 +9,14 @@ local gcmod = require("gascity.kernel.gc")
 
 local gc = gcmod.gc
 
+---A command the Control Center can run, from `gc rex discovery`.
+---@class GascityCommand
+---@field id string
+---@field title string
+---@field description string
+---@field icon string
+---@field words string[]
+
 -- parse_commands turns the JSON that `gc rex discovery` writes into a list
 -- of GascityCommand. Like `gc cities`, the command emits JSONL, so every
 -- non-empty line is decoded until one carries a `commands` array; a failure

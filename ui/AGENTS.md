@@ -14,8 +14,26 @@ The extension is a module tree under `ui/` behind one loader:
 
 - `ui/rex/lua/gascity.lua` — the plugin module and the presentation. It
   returns `{ setup = setup }`; Rex calls `setup`, which registers
-  `gascity_control_center`. It keeps the Control Center model and
-  `run_command`, and calls the surface and read modules below.
+  `gascity_control_center` and hands its `run` to
+  `gascity.control_center.run`. It requires the control center and nothing
+  else from the tree.
+- `ui/rex/lua/gascity/control_center.lua` — the read → render → dispatch loop.
+  `run` reads the city, the rig report and the discovered commands, builds the
+  one `GascityCityView` and the one `env` table the ops act through, then
+  dispatches the picked item's op. It is the only place `env` is constructed.
+- `ui/rex/lua/gascity/model/rig.lua` — the rig view: `rig_state`, `rig_item`
+  and `rig_targets`. It requires nothing.
+- `ui/rex/lua/gascity/model/menu.lua` — the menu as data: the `GascityOp`,
+  item and city-view classes, and `control_center(city, registry)`, which
+  turns a registry of ops into the actions the picker shows. It requires
+  nothing and never requires `ops/`.
+- `ui/rex/lua/gascity/ops/registry.lua` — the four ops in menu order:
+  `open_terminal`, `resume_rig`, `suspend_rig`, `run_command`. This is the
+  only list of actions.
+- `ui/rex/lua/gascity/ops/{open_terminal,resume_rig,suspend_rig,run_command}.lua`
+  — one action per op: its `targets(city)` and its `run(env, item)`. An op
+  requires only `gascity.model.*`, acts through the `env` it is handed and
+  names no `rex.`.
 - `ui/rex/lua/gascity/kernel/surface.lua` — the six functions that talk to
   Rex itself: `prompt`, `client_views_session`, `select_window`, `open_tab`,
   `open_float`, `choose`. It requires `gascity.kernel.exec` for the session's
@@ -29,8 +47,9 @@ The extension is a module tree under `ui/` behind one loader:
   `read_commands`, the discovery parser beside its query. It requires
   `gascity.kernel.gc`.
 - `ui/rex/lua/gascity/wire.lua` — the pure wire helpers: `GC_PLACES`,
-  `sh_quote`, `marked_script`, `gc_script`, `gc_pane_script`, `b64_decode`,
-  `read_answer` and their constants. It requires nothing and names no `rex.`.
+  `sh_quote`, `marked_script`, `gc_script`, `gc_pane_script`,
+  `gc_city_pane_script`, `b64_decode`, `read_answer` and their constants. It
+  requires nothing and names no `rex.`.
 - `ui/rex/lua/gascity/kernel/exec.lua` — the executor port: `session_server`,
   `probe`, `run_marked` and the probe constants. It requires only
   `gascity.wire`.
@@ -45,11 +64,15 @@ The extension is a module tree under `ui/` behind one loader:
   config. This is why a broken plugin cannot take the rest of the config down;
   keep the body out of this file (ADR-0034).
 
-Imports go downward only: `gascity.lua` → `read/*` → `kernel.gc` →
-`kernel.exec` → `wire`, with `kernel.surface` beside `gascity.lua` (it
-requires only `kernel.exec`), and `read/*` may require only `wire` and a
-`kernel` module (ADR-0035). `pack/tests/check-ui-layers.sh` rule 6 enforces
-that as a static text scan, including a require split across lines. The plugin
+Imports go downward only: `gascity.lua` → `control_center` → `read/*`,
+`kernel/*`, `model/*`, `ops/registry` and `wire`, with `kernel.surface`
+beside them (it requires only `kernel.exec`). `read/*` may require only
+`wire` and a `kernel` module (ADR-0035); `model/*` may require only
+`model/*`; `ops/*` may require only `model/*` and a sibling op, and reaches
+everything else through the `env` it is handed, never through `rex.`;
+`control_center` never calls `rex.action`, because every action is an op.
+`pack/tests/check-ui-layers.sh` enforces those as static text scans (rules 6
+and 7), including a require split across lines. The plugin
 resolves its own directory and prepends
 `<dir>/?.lua` to `package.path` before requiring, so the shim's `loadfile` and
 a driver's `require` both find the same tree; `ui/init.lua` never learns the
@@ -83,23 +106,33 @@ Test the logic, not the UI. A test must not open the picker, invoke the
 action's `run(ctx)` end-to-end, or assert on `rex.ui.pick` items. The seam is
 the pure functions — output parsing (`parse_binding`, `parse_rigs`,
 `parse_commands`), answer extraction (`read_answer`), quoting and the script
-builders (`sh_quote`, `gc_script`, `gc_pane_script`), and the entry builders
-(`rig_state`, `rig_item`, `control_center`). Drive the UI by hand instead.
+builders (`sh_quote`, `gc_script`, `gc_pane_script`,
+`gc_city_pane_script`), and the entry builders (`rig_state`, `rig_item`,
+`rig_targets`, `control_center`, and each op's `targets`/`run` against a stub
+`env`). Drive the UI by hand instead.
 
 The harness is `pack/tests/check-ui-probe.sh`, and `pack/tests/verify.sh` (and
-so CI) runs it. It stubs the `rex` table, requires `gascity.wire` for the wire
-helpers, and loads `ui/rex/lua/gascity.lua` with its final
-`return { setup = setup }` stripped for the presentation functions it drives:
-the shell half it writes runs through real `sh`, the screen that produces is
-read back by `read_answer`, and the probe's screen read — taken from
-`gascity.kernel.exec` — is checked
-for the documented `block.method` shape (the method and its input
-under `args`). It also checks that the probe encodes stdout alone, so a
+so CI) runs it. It drives the wire modules directly: `marked_script` writes a
+probe script that runs through real `sh`, `read_answer` decodes the screen that
+produces, and the probe's screen read — taken from `gascity.kernel.exec` — is
+checked for the documented `block.method` shape (the method and its input
+under `args`). It never loads the plugin chunk, so a presentation syntax error
+cannot break a wire test. It also checks that the probe encodes stdout alone, so a
 stderr diagnostic (a `grep` on an unreadable binding) cannot be decoded as
-part of the answer, and that `run_command` passes `--city <city_root>` before
-the discovered words. It exits 0 with a notice
+part of the answer, and that `wire.gc_city_pane_script` passes `--city
+<city_root>` before the discovered words. It exits 0 with a notice
 when no Lua interpreter is on PATH, since Lua is not a pack dependency; the
 `pack-verify` CI job installs one so the check runs there.
+
+The op registry has its own harness, `pack/tests/check-ui-ops.sh`. It requires
+`gascity.model.rig`, the four ops and `gascity.ops.registry` directly, so a
+missing module fails before the tree is ready: the model phase pins
+`rig_state`/`rig_item`/`rig_targets`, the ops phase drives each op's `targets`
+(order, HQ exclusion, `empty` text) and its `run` against a recording stub
+`env` (the `gc` words, the tab and float calls, the pane-script order, a
+propagated `nil, err`, and an opener's bare `nil`), and the menu phase is the
+slice-0 Control Center characterization, built from
+`menu.control_center(city, registry)`. It needs no Rex server.
 
 The executor contract has its own harness, `pack/tests/check-ui-exec.sh`.
 It drives `gascity.kernel.gc` on the in-memory twin in

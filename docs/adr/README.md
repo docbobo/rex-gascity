@@ -65,3 +65,4 @@ live in the `AGENTS.md` files.
 | [0033](0033-the-ui-extension-is-one-file-with-one-action.md) | The UI extension is one file with one action | Superseded by ADR-0034 |
 | [0034](0034-the-ui-extension-is-a-plugin-module-behind-a-guarded-loader.md) | The UI extension is a plugin module behind a guarded loader | Accepted |
 | [0035](0035-the-ui-modules-import-downward-only.md) | The UI modules import downward only | Accepted |
+| [0036](0036-the-control-center-dispatches-an-op-registry.md) | The Control Center dispatches an op registry, not an effect tag | Accepted |

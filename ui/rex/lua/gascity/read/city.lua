@@ -11,6 +11,14 @@ local gcmod = require("gascity.kernel.gc")
 local sh_quote = wire.sh_quote
 local on_session = gcmod.on_session
 
+---A sidecar record for one Rex pane, written by the gc provider. Only the
+---fields the Control Center reads are named.
+---@class GascityBinding
+---@field gc_name string
+---@field rex_session_id string
+---@field rex_session_label string
+---@field work_dir string
+
 -- bindings_lines prints the sidecar of the `mayor` binding for session
 -- `session_id`. The sidecar is the record that ties a Rex session to a city:
 -- `rex_session_label` names the city and `work_dir` is where its agent

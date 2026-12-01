@@ -79,12 +79,22 @@ local function select_window(srv, session_id, window_id)
 	end
 end
 
+---The arguments `open_tab` takes: a directory, and a command to run in it.
+---@class GascityTabSpec
+---@field command? string[]
+---@field cwd? string
+
+---The arguments `open_float` takes: the script to run and its directory.
+---@class GascityFloatSpec
+---@field script string
+---@field cwd? string
+
 -- open_tab opens a terminal tab in the session the action ran for, in `spec`'s
 -- directory and running `spec.command`, and returns the new block's id. A new
 -- window becomes the active tab in Rex, so its shell takes focus, which a split
 -- on the current tab does not reliably.
 ---@param ctx RexContext
----@param spec { command?: string[], cwd?: string }
+---@param spec GascityTabSpec
 ---@return string?
 local function open_tab(ctx, spec)
 	---@type RexTerminalOptions
@@ -135,7 +145,7 @@ end
 -- when the command exits (exit.on_completion = false), so its output is
 -- readable.
 ---@param ctx RexContext
----@param spec { script: string, cwd?: string }
+---@param spec GascityFloatSpec
 ---@return string?
 local function open_float(ctx, spec)
 	local session_id = ctx and ctx.session_id
@@ -179,7 +189,7 @@ end
 
 -- choose shows `items` under `title` and returns the picked one, or nil on
 -- cancel or an unsupported prompt.
----@generic T: GascityMenuItem
+---@generic T: GascityPickItem
 ---@param items T[]
 ---@param placeholder string
 ---@param title string
