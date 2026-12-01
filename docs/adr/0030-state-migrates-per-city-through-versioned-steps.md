@@ -65,7 +65,13 @@ skips it and records a non-blocking warning against the city being migrated;
 that city still advances. The walk reports the read failure on the sibling's own
 entry, and that entry alone is held back. The skip strands nothing: when the
 sibling's records become readable and name the city, `HasFallbackSource` replans
-the merge even though the city's marker already passed that step.
+the merge even though the city's marker already passed that step. A sibling that
+carries a version marker is the exception: a marker is written only after that
+dir's own steps ran, so it is a real state dir rather than a stray one. Skipping
+it would leave the city marked while the sibling stayed a second marker, and the
+two-marker rule would then refuse the merge the run could still have done. The
+city therefore stays before the merge step, and the sibling is reported as
+manual work until its records are readable or the dir is removed by hand.
 
 The same rule governs the labels step's server address. A sibling whose binding
 records cannot be read is not evidence that the city has no ownership record, so
@@ -135,6 +141,15 @@ is not kept as a compatibility shim.
   not a smaller failure than deferring: the labels step is idempotent and
   resumable, so a deferred step costs a red doctor row until the entry is
   readable, while a wrong-server write can corrupt state that no retry repairs.
+
+- **Skip a marked sibling like an unmarked one and merge it on a later run.**
+  The skip advances the city's marker, so the later run replans the merge from a
+  city that is already past it. If the repaired sibling still carries its own
+  marker, the two-marker rule refuses that merge: the destination acquired its
+  marker while skipping the source, so the two markers do not disagree, yet the
+  rule cannot tell that from disk. Holding the city before the merge step while
+  the marked sibling is unreadable keeps the two cases apart, and a marked dir
+  is a real state dir, so holding for it is not the whole-base stall above.
 - **Drop legacy support and read only the tagged spellings (gcrex-02jau1s,
   commit 966c583).** A city that still has pre-tag state has no way to convert,
   so its labels go unread. Convert first; delete the readers after a restart.
