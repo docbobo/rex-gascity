@@ -450,7 +450,10 @@ The provider advances a city one ordered step at a time:
    the state moved to. A destination record is canonical and is not
    overwritten only when it decodes and names the destination dir: a record
    naming another dir is one `ServerAddressIn` refuses, so retiring the source
-   for it would finish the merge with no server the city can resolve. Such a
+   for it would finish the merge with no server the city can resolve. A
+   destination record that is a symbolic link is an obstruction that blocks the
+   merge and keeps the source, because the readable check follows the link and
+   would accept a link to the very source file the merge then retires. Such a
    destination record, like a source record that does not decode, is not a
    regular file (a directory or FIFO named `rex-server.json`), or names another
    state dir, is a manual step that keeps the source record and blocks the

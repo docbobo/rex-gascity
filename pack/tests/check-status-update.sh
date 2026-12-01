@@ -21,6 +21,31 @@ fail() {
 
 tools=$work/tools
 mkdir -p "$tools"
+
+# The command under test gets the POSIX tools but no rex, so the fake answers
+# for it and the "no rex" cases are real. A distribution keeps those tools in
+# /usr/bin, but NixOS keeps them in the store, so mirror the running PATH into
+# one directory of symlinks, skipping rex.
+tool_bin=$work/toolbin
+mkdir -p "$tool_bin"
+_old_ifs=$IFS
+IFS=:
+for _dir in $PATH; do
+  [ -n "$_dir" ] || continue
+  case $_dir in
+    /*) ;;
+    *) _dir=$(CDPATH='' cd -- "$_dir" 2>/dev/null && pwd) || continue ;;
+  esac
+  [ -d "$_dir" ] || continue
+  for _exe in "$_dir"/*; do
+    [ -f "$_exe" ] && [ -x "$_exe" ] || continue
+    _name=${_exe##*/}
+    case $_name in rex|rex-*) continue ;; esac
+    [ -e "$tool_bin/$_name" ] && continue
+    ln -s "$_exe" "$tool_bin/$_name" 2>/dev/null || true
+  done
+done
+IFS=$_old_ifs
 cat > "$tools/rex" <<'FAKE'
 #!/bin/sh
 for word in "$@"; do printf '%s\n' "$word"; done > "$REX_FAKE_LOG.argv"
@@ -39,7 +64,7 @@ log=$work/rex
 run() {
   rm -f "$log.argv" "$log.stdin"
   code=0
-  PATH="$tools:/usr/bin:/bin" REX_FAKE_LOG=$log REX_BIN_DIR= GC_PACK_DIR= \
+  PATH="$tools:$tool_bin:/usr/bin:/bin" REX_FAKE_LOG=$log REX_BIN_DIR= GC_PACK_DIR= \
     sh "$cmd" "$@" > "$work/out" 2> "$work/err" || code=$?
 }
 
@@ -201,14 +226,14 @@ lacks "$work/out" "Opened" "rex fails"
 
 # No rex anywhere: 127.
 code=0
-PATH=/usr/bin:/bin REX_BIN_DIR= sh "$cmd" --session ID < "$body" > "$work/out" 2> "$work/err" || code=$?
+PATH=$tool_bin:/usr/bin:/bin REX_BIN_DIR= sh "$cmd" --session ID < "$body" > "$work/out" 2> "$work/err" || code=$?
 code_is 127 "no rex"
 has "$work/err" "rex is not on PATH" "no rex"
 
 # rex from REX_BIN_DIR when PATH has none.
 code=0
 rm -f "$log.argv"
-PATH=/usr/bin:/bin REX_BIN_DIR=$tools REX_FAKE_LOG=$log sh "$cmd" --session ID < "$body" > "$work/out" 2> "$work/err" || code=$?
+PATH=$tool_bin:/usr/bin:/bin REX_BIN_DIR=$tools REX_FAKE_LOG=$log sh "$cmd" --session ID < "$body" > "$work/out" 2> "$work/err" || code=$?
 code_is 0 "REX_BIN_DIR"
 [ -e "$log.argv" ] || fail "REX_BIN_DIR: the fake rex was not called"
 

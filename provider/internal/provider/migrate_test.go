@@ -2598,3 +2598,69 @@ func TestMigrateMergeCarriesRecordPastAbsentSourceMarker(t *testing.T) {
 		t.Errorf("readServerRecord = %v, want the merge to invent no record", err)
 	}
 }
+
+// TestMigrateMergeRejectsSymlinkedDestinationOwnershipRecord proves the merge
+// does not accept a symbolic link at the destination marker path as the
+// canonical ownership record. fileExists and readServerRecord both follow the
+// link, so a link to the source record — or to any record that names the
+// destination — passes validation. Retiring the source would then leave a
+// dangling link instead of a record. The link is manual work, and the source
+// record stays where the operator can reach it.
+func TestMigrateMergeRejectsSymlinkedDestinationOwnershipRecord(t *testing.T) {
+	const sock = "unix:///run/gc/acme/rex.sock"
+	tests := []struct {
+		name string
+		// target returns the file the destination marker links to.
+		target func(t *testing.T, base, legacy, canonical string) string
+	}{
+		{
+			name: "link to the source record",
+			target: func(t *testing.T, base, legacy, canonical string) string {
+				return filepath.Join(legacy, serverRecordFile)
+			},
+		},
+		{
+			name: "link to a record naming the destination",
+			target: func(t *testing.T, base, legacy, canonical string) string {
+				dir := filepath.Join(base, "elsewhere")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatalf("create elsewhere dir: %v", err)
+				}
+				writeServerRecordEndpoint(t, dir, canonical, sock, 4321)
+				return filepath.Join(dir, serverRecordFile)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			base := migrateBase(t)
+			canonical := filepath.Join(base, "acme")
+			legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+			writeServerRecordEndpoint(t, legacy, legacy, sock, 4321)
+			if err := os.MkdirAll(canonical, 0o755); err != nil {
+				t.Fatalf("create destination dir: %v", err)
+			}
+			if err := os.Symlink(tc.target(t, base, legacy, canonical), filepath.Join(canonical, serverRecordFile)); err != nil {
+				t.Fatalf("seed destination link: %v", err)
+			}
+
+			p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
+			res, err := stepMergeFallbackState(context.Background(), p)
+			if err != nil || !res.Retry {
+				t.Fatalf("merge = %+v, %v; want the linked destination record left as manual, retryable work", res, err)
+			}
+			if !strings.Contains(strings.Join(res.Manual, "; "), "symbolic link") {
+				t.Errorf("manual = %v, want the symlinked destination record", res.Manual)
+			}
+			if info, err := os.Lstat(filepath.Join(canonical, serverRecordFile)); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("destination record = %v, %v; want the link left for the operator", info, err)
+			}
+			if _, err := os.Lstat(filepath.Join(legacy, serverRecordFile)); err != nil {
+				t.Errorf("the source ownership record was retired: %v", err)
+			}
+			if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(migrateRecord("acme").Name); !ok {
+				t.Errorf("bindings left the source before the linked destination record was settled")
+			}
+		})
+	}
+}
