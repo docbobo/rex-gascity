@@ -74,7 +74,8 @@ sibling op is never `ops/registry`, which requires every op and would close a
 require cycle with one that required it.
 `control_center` never calls `rex.action`, because every action is an op.
 `pack/tests/check-ui-layers.sh` enforces those as static text scans (rules 6
-and 7), including a require split across lines. The plugin
+and 7), including a require split across lines and a module named as a Lua
+long string (`require([[gascity.x]])`). The plugin
 resolves its own directory and installs a `require` loader that maps every
 `gascity.*` name to that directory's files by literal path, never inserting
 the directory into `package.path` (Lua splits `package.path` at `;`, so an
