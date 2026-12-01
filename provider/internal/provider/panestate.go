@@ -180,13 +180,20 @@ func turnVerdict(baseline, now paneObservation) (screen.Kind, NudgeSource) {
 // is LateTurn. Without a status record the screen is the only evidence, and
 // the module compares it with the settled sample (the last confirmation
 // observation). Without a settled sample only the status record decides.
-func lateTurnVerdict(settledScreen string, settledOK bool, o paneObservation) screen.Kind {
+//
+// A status record alone says a turn is running, not which input started it:
+// a person attached to the pane or a concurrent nudge starts one too. So the
+// verdict reports whether the record was the evidence (statusOnly), and the
+// caller keeps the startup marker uncertain instead of claiming the seed
+// landed (ADR-0038). A verdict the screen decided means the seed's own settled
+// draft gave way to a turn, which is the submit this ladder watched for.
+func lateTurnVerdict(settledScreen string, settledOK bool, o paneObservation) (kind screen.Kind, statusOnly bool) {
 	switch o.status.State {
 	case "working", "blocked":
-		return screen.LateTurn
+		return screen.LateTurn, true
 	}
 	if o.status.Present || !settledOK {
-		return screen.Unknown
+		return screen.Unknown, false
 	}
 	text, err := o.screen.get()
 	return screen.Read(screen.Reading{
@@ -195,7 +202,7 @@ func lateTurnVerdict(settledScreen string, settledOK bool, o paneObservation) sc
 		Screen:   text,
 		ReadErr:  err,
 		Baseline: &screen.Reading{Screen: settledScreen},
-	}).Kind
+	}).Kind, false
 }
 
 // nudgeSource maps the module's evidence source to the report's. Only the

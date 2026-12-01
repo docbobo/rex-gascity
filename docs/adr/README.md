@@ -67,3 +67,4 @@ live in the `AGENTS.md` files.
 | [0035](0035-the-ui-modules-import-downward-only.md) | The UI modules import downward only | Accepted |
 | [0036](0036-the-control-center-dispatches-an-op-registry.md) | The Control Center dispatches an op registry, not an effect tag | Accepted |
 | [0037](0037-a-blocked-merge-carries-the-city-ownership-record.md) | A blocked merge carries the city ownership record | Accepted |
+| [0038](0038-a-bare-program-status-record-does-not-clear-the-startup-delivery-marker.md) | A bare `program_status` record does not clear the startup-delivery marker | Accepted |

@@ -148,7 +148,7 @@ func TestPaneStateReadCounts(t *testing.T) {
 				got = startupVerdict(now, row.prefix, row.pastFloor, row.atBound).Kind
 			case "turn":
 				if row.late {
-					got = lateTurnVerdict("", false, now)
+					got, _ = lateTurnVerdict("", false, now)
 					break
 				}
 				baseStatus := noRecord

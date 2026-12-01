@@ -27,6 +27,11 @@ const seedDraftScreen = "pi v1\n❯ [Pasted text #1 +118 lines]"
 // the agent shows its busy marker.
 const seedSubmittedScreen = "pi v1\n❯ \n  esc to interrupt"
 
+// startupLateTurnDetail prefixes GC_STARTUP_DELIVERY_UNCONFIRMED when the
+// ladder stopped on a program_status record that reports a turn, with no
+// evidence that the record's turn is the seed's submit.
+const startupLateTurnDetail = "late-turn: "
+
 // startupScreenProvider is a provider whose fake serves editorScreen until a
 // write lands, then writtenScreen. The fake reports no program_status, as a
 // Claude pane does.
@@ -352,7 +357,56 @@ func TestStartupRecoveryDoesNotRetypeAfterTheTurnStarts(t *testing.T) {
 	if got := keyCount(fake, "enter"); got != 1 {
 		t.Errorf("enter presses = %d, want 1: the recovery stops before its Enter", got)
 	}
-	if got := startupMarker(t, p, dogName); got != "" {
-		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want empty: the turn that started is the submit the first seed left", got)
+	// A working record only says a turn is running. It cannot say whose turn:
+	// a person attached to the pane or a concurrent nudge starts one too, so the
+	// marker keeps the uncertainty instead of claiming the seed landed.
+	got := startupMarker(t, p, dogName)
+	if got == "" {
+		t.Error("GC_STARTUP_DELIVERY_UNCONFIRMED is empty, want it set: a bare working record does not prove the seed's submit started that turn")
+	}
+	if !strings.HasPrefix(got, startupLateTurnDetail) || !strings.Contains(got, "may not be in that turn") {
+		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want a %q detail naming the uncertain turn", got, startupLateTurnDetail)
+	}
+}
+
+// TestStartupStatusOnlyLateTurnLeavesTheMarker guards the ladder's own late
+// turn: a program_status record that reports a turn after the confirmation
+// window is the same evidence as the recovery retype's baseline. It stops the
+// resend (the turn may be the seed, and a second copy would duplicate it) but
+// it does not prove the seed's submit started that turn, so the marker stays.
+func TestStartupStatusOnlyLateTurnLeavesTheMarker(t *testing.T) {
+	const seed = "prime prompt"
+	ctx := context.Background()
+	fake := faketest.New()
+	var wrote atomic.Bool
+	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { wrote.Store(true) }
+	// The pane reports a record, so its screen never decides. Every record is
+	// idle until the late check: the confirmation poll reads once (the window
+	// is flat and zero) and the late check then sees a turn that started
+	// during the backoff.
+	at := time.Now()
+	var postWriteReads int32
+	fake.ProgramStatusFunc = func(rex.BlockID) rex.ProgramStatus {
+		if wrote.Load() && atomic.AddInt32(&postWriteReads, 1) >= 2 {
+			return rex.ProgramStatus{Records: []rex.ProgramStatusRecord{{State: "working", UpdatedAt: at.Add(time.Second)}}}
+		}
+		return rex.ProgramStatus{Records: []rex.ProgramStatusRecord{{State: "idle", UpdatedAt: at}}}
+	}
+	p := clearProvider(fake, t.TempDir(),
+		provider.WithNudgeConfirmation(0, time.Millisecond),
+		provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond}))
+
+	if err := p.StartNew(ctx, dogName, provider.Config{Argv: []string{"claude"}, Nudge: seed}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if got := writeCount(fake); got != 1 {
+		t.Errorf("writes = %d, want 1: a turn that started during the backoff must not be resent", got)
+	}
+	if got := keyCount(fake, "enter"); got != 1 {
+		t.Errorf("enter presses = %d, want 1: the late turn stops the ladder before a resend", got)
+	}
+	got := startupMarker(t, p, dogName)
+	if !strings.HasPrefix(got, startupLateTurnDetail) {
+		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want a %q detail: a bare working record does not prove the seed landed", got, startupLateTurnDetail)
 	}
 }
