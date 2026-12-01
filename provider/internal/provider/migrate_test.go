@@ -844,6 +844,51 @@ func TestMigrateCheckpointFailureReportsNoSteps(t *testing.T) {
 	}
 }
 
+// TestMigrateMarkerWriteFailureKeepsStepWarnings proves a step's warnings
+// survive a failed marker write: the step already ran and reported what it
+// skipped, so the report keeps that warning beside the marker error instead of
+// dropping it on the branch that records the version.
+func TestMigrateMarkerWriteFailureKeepsStepWarnings(t *testing.T) {
+	base := migrateBase(t)
+	alphaDir := seedMigrateCity(t, base, "alpha", migrateRecord("alpha"))
+	// The unreadable sibling makes the merge step report a warning and succeed.
+	unreadableSiblingDir(t, base, "beta")
+
+	// A read-only city dir lets its marker be read but makes the version write
+	// fail after the merge step already ran. Root ignores the mode, so the
+	// check needs an unprivileged run.
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory modes; the write cannot be made to fail")
+	}
+	if err := os.Chmod(alphaDir, 0o555); err != nil {
+		t.Fatalf("lock alpha: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(alphaDir, 0o755) })
+
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return migrateFake("alpha"), true
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	alpha := cityReport(t, rep, "alpha")
+	if alpha.Err == "" {
+		t.Fatalf("alpha = %+v, want a marker write error", alpha)
+	}
+	if alpha.To != 0 {
+		t.Errorf("alpha to = %d, want the unchanged marker 0", alpha.To)
+	}
+	kept := false
+	for _, warning := range alpha.Warnings {
+		if strings.Contains(warning, "beta") {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Errorf("alpha warnings = %v, want the skipped beta sibling's warning kept despite the marker write failure", alpha.Warnings)
+	}
+}
+
 // TestMigrateVersionedDestinationReportsTwoMarkers proves resolving a source
 // for an already-versioned destination does not hide the two-marker refusal: a
 // readable source marker is a manual step, not a reason to skip the merge.
