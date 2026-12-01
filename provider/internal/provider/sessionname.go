@@ -7,12 +7,6 @@ import (
 // nameSep separates the rig from the agent in a gc session name.
 const nameSep = "--"
 
-// townTabFallback labels the town tab when the process has no city pin.
-const townTabFallback = "Gas City"
-
-// legacyTownTab is the tab label town-level sessions had before GCREX-72.
-const legacyTownTab = "__town"
-
 // maxRexLabel is Rex's limit for session/window/block labels.
 const maxRexLabel = 128
 
@@ -49,35 +43,30 @@ func (n SessionName) IsTown() bool {
 // SessionLabels would then fold them into one Rex session. A city too long for
 // Rex's label limit fails loudly at session creation instead of silently
 // reusing another city's session.
-func rexSessionLabel(city string) string { return taggedLabel(labelCity, city) }
+func rexSessionLabel(city string) string {
+	return renderLabel(label{Kind: labelSession, Grammar: grammarTagged, City: city})
+}
 
 // legacySessionLabel is the session label providers before the bracketed-tag
 // grammar wrote: "gc:<city>". It stays an accepted label forever, so a session
 // created by an older provider is still found without recreation.
-func legacySessionLabel(city string) string { return "gc:" + city }
+func legacySessionLabel(city string) string {
+	return renderLabel(label{Kind: labelSession, Grammar: grammarTagCity, City: city})
+}
 
 // sameCityLabel reports whether two Rex session labels name the same city: the
 // canonical "[city] <city>" and the legacy "gc:<city>" are one city's session,
 // so a record written under one still settles a view that carries the other.
-func sameCityLabel(a, b string) bool {
-	if a == b {
-		return true
-	}
-	ca, oka := cityOfSessionLabel(a)
-	cb, okb := cityOfSessionLabel(b)
-	return oka && okb && ca == cb
-}
+func sameCityLabel(a, b string) bool { return sameLabel(labelSession, a, b) }
 
 // cityOfSessionLabel returns the city a session label names under either
 // grammar.
 func cityOfSessionLabel(label string) (string, bool) {
-	if rest, ok := strings.CutPrefix(label, labelTagOpen+labelCity+labelTagClose); ok {
-		return rest, true
+	l, ok := parseLabel(labelSession, label)
+	if !ok {
+		return "", false
 	}
-	if rest, ok := strings.CutPrefix(label, "gc:"); ok {
-		return rest, true
-	}
-	return "", false
+	return l.City, true
 }
 
 // townTabName is the town tab's name: the pin itself, or townTabFallback when
@@ -95,7 +84,7 @@ func townTabName(pin string) string {
 // townTabLabel is the canonical town tab label: "[city] <pin>", or
 // "[city] Gas City" when there is no pin. No tab is untagged.
 func townTabLabel(pin string) string {
-	return clampRexLabel(taggedLabel(labelCity, townTabName(pin)))
+	return renderLabel(label{Kind: labelTab, Grammar: grammarTagged, Pin: townTabName(pin)})
 }
 
 // clampRexLabel truncates s to maxRexLabel runes, replacing the tail with "…"
@@ -158,10 +147,11 @@ const paneLabelShortForm = "#"
 // shape the provider ever wrote is accepted, and a label that does not parse
 // names nobody.
 func identityMatch(name SessionName, label string) bool {
-	parts, ok := splitPaneLabel(label)
+	l, ok := parseLabel(labelPane, label)
 	if !ok {
 		return false
 	}
+	parts := paneParts{agent: l.Agent, suffix: l.Suffix, id: l.ID, tagged: l.Tagged}
 	return parts.namesSession(name)
 }
 

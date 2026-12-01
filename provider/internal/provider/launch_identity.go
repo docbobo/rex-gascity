@@ -68,12 +68,12 @@ func isTownStart(name SessionName, env map[string]string) bool {
 // Every result is clamped to maxRexLabel.
 func tabLabel(name SessionName, env map[string]string, town string) string {
 	if isTownStart(name, env) {
-		return townTabLabel(town)
+		return renderLabel(label{Kind: labelTab, Grammar: grammarTagged, Pin: townTabName(town)})
 	}
 	if rig := env["GC_RIG"]; rig != "" {
-		return clampRexLabel(taggedLabel(labelRig, rig))
+		return renderLabel(label{Kind: labelTab, Grammar: grammarTagged, Rig: rig})
 	}
-	return clampRexLabel(taggedLabel(labelRig, name.Rig()))
+	return renderLabel(label{Kind: labelTab, Grammar: grammarTagged, Rig: name.Rig()})
 }
 
 // legacyRigTabFor is the tab label the provider derived before the bracketed
@@ -84,10 +84,10 @@ func tabLabel(name SessionName, env map[string]string, town string) string {
 // unclamped candidate would never match it.
 func legacyRigTabFor(n SessionName, env map[string]string) string {
 	if rig := env["GC_RIG"]; rig != "" {
-		return clampRexLabel(legacyRigTabPrefix + rig)
+		return renderLabel(label{Kind: labelTab, Grammar: grammarTagRig, Rig: rig})
 	}
 	if rig := n.Rig(); rig != "" {
-		return clampRexLabel(legacyRigTabPrefix + rig)
+		return renderLabel(label{Kind: labelTab, Grammar: grammarTagRig, Rig: rig})
 	}
 	return ""
 }
@@ -105,12 +105,12 @@ func legacyTabLabelFor(n SessionName, env map[string]string) string {
 	// The old tabLabelFor read GC_RIG first, so a short pool name such as
 	// dog-1 sat in its rig tab, not __town.
 	if rig := env["GC_RIG"]; rig != "" {
-		return rig
+		return renderLabel(label{Kind: labelTab, Grammar: grammarTagBare, Rig: rig})
 	}
 	if n.IsTown() {
-		return legacyTownTab
+		return renderLabel(label{Kind: labelTab, Grammar: grammarTagBare, Pin: legacyTownTab})
 	}
-	return n.Rig()
+	return renderLabel(label{Kind: labelTab, Grammar: grammarTagBare, Rig: n.Rig()})
 }
 
 // paneLabelFor returns the Rex pane label for a started session. See

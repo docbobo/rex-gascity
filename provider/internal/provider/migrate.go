@@ -1117,7 +1117,7 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 					"record %q names tab %s, which live session %s does not have; the record is stale", rec.Name, rec.WindowID, sid))
 				liveOK = false
 			case window.Label != canonicalTab:
-				if pretagTabLabel(rec.Name, window.Label, p.townTab) != canonicalTab {
+				if tabFromStored(rec.Name, window.Label, p.townTab) != canonicalTab {
 					res.Manual = append(res.Manual, fmt.Sprintf(
 						"record %q names tab %s labelled %q, not the pre-tag form of %q; relabel it by hand",
 						rec.Name, rec.WindowID, window.Label, canonicalTab))
@@ -1136,7 +1136,7 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 					"record %q names pane %s in tab %s, which live session %s does not have there; the record is stale", rec.Name, rec.BlockID, rec.WindowID, sid))
 				liveOK = false
 			default:
-				canon, legacy := pretagPaneLabel(block.Label)
+				canon, legacy := paneFromStored(block.Label)
 				switch {
 				case legacy && !paneNamesRecord(rec, block.Label):
 					// Untagging the live label would copy another session's
@@ -1191,72 +1191,21 @@ func (p *Provider) pretagRecordNeeds(rec Binding) (session, tab, pane string, ne
 	// record to "[city] default" and mislabelling the city.
 	session = rexSessionLabel(p.city)
 	sessionNeeds := false
-	if city, legacy := preTagCity(rec.SessionLabel); legacy {
-		session = rexSessionLabel(city)
+	if l, ok := parseLabelGrammar(labelSession, grammarTagCity, rec.SessionLabel); ok && l.City != "" {
+		session = renderLabel(label{Kind: labelSession, Grammar: grammarTagged, City: l.City})
 		sessionNeeds = true
 	} else {
-		if city, ok := cityOfSessionLabel(rec.SessionLabel); ok {
-			session = rexSessionLabel(city)
+		if l, ok := parseLabel(labelSession, rec.SessionLabel); ok {
+			session = renderLabel(label{Kind: labelSession, Grammar: grammarTagged, City: l.City})
 		}
 		sessionNeeds = rec.SessionLabel != "" && rec.SessionLabel != session
 	}
-	tab = pretagTabLabel(rec.Name, rec.TabLabel, p.townTab)
-	pane, _ = pretagPaneLabel(rec.PaneLabel)
+	tab = tabFromStored(rec.Name, rec.TabLabel, p.townTab)
+	pane, _ = paneFromStored(rec.PaneLabel)
 	needs = sessionNeeds ||
 		(rec.TabLabel != "" && rec.TabLabel != tab) ||
 		(rec.PaneLabel != "" && pane != "" && rec.PaneLabel != pane)
 	return session, tab, pane, needs
-}
-
-// preTagCity returns the city a pre-tag "gc:<city>" label names.
-func preTagCity(label string) (string, bool) {
-	if rest, ok := strings.CutPrefix(label, "gc:"); ok && rest != "" {
-		return rest, true
-	}
-	return "", false
-}
-
-// pretagTabLabel renders the canonical tab label for a record's stored (or
-// live) label. A tagged label is already canonical; "Rig: <rig>" and a bare
-// rig name gain their tag; the pre-change town labels ("__town", the bare pin,
-// or the fallback) become "[city] <town>".
-func pretagTabLabel(name SessionName, stored, town string) string {
-	if stored == "" {
-		return tabLabel(name, nil, town)
-	}
-	if strings.HasPrefix(stored, labelTagOpen) {
-		return stored
-	}
-	if rest, ok := strings.CutPrefix(stored, legacyRigTabPrefix); ok {
-		return clampRexLabel(taggedLabel(labelRig, rest))
-	}
-	if stored == legacyTownTab || (name.IsTown() && stored == town) {
-		return townTabLabel(town)
-	}
-	if name.IsTown() {
-		// A town-level record's bare label is the pin itself, so it names the
-		// town even when the caller is unpinned.
-		return townTabLabel(stored)
-	}
-	return clampRexLabel(taggedLabel(labelRig, stored))
-}
-
-// pretagPaneLabel renders the tagged form of an untagged pane label. ok is
-// false when the label is already tagged or is not a pane label this grammar
-// wrote (a bare agent with no identity parenthesis).
-func pretagPaneLabel(stored string) (string, bool) {
-	if stored == "" {
-		return "", false
-	}
-	parts, ok := splitPaneLabel(stored)
-	if !ok || parts.tagged {
-		return "", false
-	}
-	tagged := newPaneParts(parts.agent, parts.suffix, parts.id)
-	if !tagged.tagged {
-		return "", false
-	}
-	return tagged.String(), true
 }
 
 // paneNamesRecord reports whether the live pane label is the record's pane:

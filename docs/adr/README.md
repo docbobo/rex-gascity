@@ -69,3 +69,4 @@ live in the `AGENTS.md` files.
 | [0037](0037-a-blocked-merge-carries-the-city-ownership-record.md) | A blocked merge carries the city ownership record | Accepted |
 | [0038](0038-a-bare-program-status-record-does-not-clear-the-startup-delivery-marker.md) | A bare `program_status` record does not clear the startup-delivery marker | Accepted |
 | [0039](0039-a-detach-does-not-end-the-composer-draft-gate.md) | A detach does not end the composer-draft gate | Proposed |
+| [0041](0041-the-rex-label-module-owns-every-grammar.md) | The Rex label module owns every grammar | Accepted |
