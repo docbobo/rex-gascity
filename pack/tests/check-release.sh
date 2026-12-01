@@ -144,6 +144,12 @@ repo=$work/repo
 git init -q "$repo"
 git -C "$repo" config user.email test@example.test
 git -C "$repo" config user.name "check-release"
+# The fixture repository is scratch state: signing it proves nothing, and the
+# developer's global commit.gpgsign/tag.gpgsign must not decide whether the
+# check runs. An explicit `git tag -s` still signs, which is what release.sh
+# pushes.
+git -C "$repo" config commit.gpgsign false
+git -C "$repo" config tag.gpgsign false
 # Signing key for the release tag. release.sh pushes a signed annotated tag;
 # ssh signing keeps the test hermetic (no gpg keyring, no passphrase).
 ssh-keygen -t ed25519 -N '' -f "$work/tagkey" -q
