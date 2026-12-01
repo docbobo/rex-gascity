@@ -43,7 +43,10 @@ const (
 	// start?
 	PhaseTurn
 	// PhaseComposer is the attached-draft gate: does the live composer hold
-	// text a person is typing?
+	// text a person is typing? Its verdicts are the answer: Ready means the
+	// recognized composer is empty, Draft means it contains text (Draft carries
+	// that text), and Unknown means no recognized composer shows, so emptiness
+	// is unknown rather than assumed.
 	PhaseComposer
 )
 
@@ -802,7 +805,8 @@ func screenShowsBusyMarker(screen string) bool {
 // Accepting text after the glyph is deliberate: idle readiness asks whether the
 // pane is at an interactive boundary, and a composer holding a draft is still
 // one. It is also why Idle's Ready cannot tell a caller that the composer is
-// empty; PhaseComposer's Draft is that answer.
+// empty. The composer's own verdicts do: PhaseComposer's Ready means the
+// recognized composer is empty, and its Draft means the composer holds text.
 func screenShowsReadyPrompt(screen string) bool {
 	for _, prefix := range readyPromptPrefixes {
 		if screenHasPromptPrefix(screen, prefix) {
