@@ -27,13 +27,17 @@ type paneTextRequest struct {
 	Binding Binding
 	Text    string
 	Mode    NudgeMode
-	// Backoffs is the delay before each resend after a delivered-but-
-	// unconfirmed attempt. Empty disables resending.
+	// Backoffs is the delay before each recovery after a delivered-but-
+	// unconfirmed attempt. Empty disables recovery.
 	Backoffs []time.Duration
-	// ClearKey empties the draft line before each resend; empty presses none.
-	// A failed clear stops the ladder, because pasting onto a draft that may
-	// still hold the first copy duplicates the text.
-	ClearKey string
+	// MaxRecoveries bounds the recovery attempts, so the ladder is
+	// len(Backoffs) delays at most. Zero disables recovery.
+	MaxRecoveries int
+	// RetypeOnLost allows re-typing the text, but only on positive evidence
+	// that the pane lost it: no program_status record, a recognized live
+	// prompt, and an empty composer. A pane that may still hold the text is
+	// never retyped (gcrex-2diucls).
+	RetypeOnLost bool
 	// Gate, when non-nil, is checked right before input reaches the pane.
 	// Startup delivery passes its dialog gate; ordinary nudges pass none, so
 	// their behavior does not change (#205, REQ-001).
@@ -42,6 +46,16 @@ type paneTextRequest struct {
 	// whose live composer holds a draft. Startup delivery leaves it false.
 	GuardComposerDraft bool
 }
+
+// attemptKind says what one ladder attempt does to the pane. attemptType types
+// the text and submits it; attemptEnterOnly submits again, because the first
+// write already left the text in the pane and retyping would duplicate it.
+type attemptKind int
+
+const (
+	attemptType attemptKind = iota
+	attemptEnterOnly
+)
 
 // paneTextAttempt is one attempt in the shared ladder: the backoff that
 // preceded it (zero for the first), its report, and the error that ended it.
@@ -100,10 +114,19 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 	var sample confirmSample
 	var settledScreen string
 	settledOK := false
+	// base is the pre-type observation the confirmation poll compares against.
+	// It is read on the first typing attempt and reused by every Enter-only
+	// recovery, so a turn that starts from the recovery Enter is still seen as
+	// newer than the text the pane already held.
+	var base paneObservation
 	for attempt := 1; ; attempt++ {
 		sample = confirmSample{}
 		var backoff time.Duration
+		kind := attemptType
 		if attempt > 1 {
+			if attempt-2 >= len(req.Backoffs) {
+				return res
+			}
 			backoff = req.Backoffs[attempt-2]
 			if !p.sleepStartupBackoff(ctx, backoff) {
 				return res
@@ -150,14 +173,20 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 				res.Err = err
 				return res
 			}
-			if req.ClearKey != "" {
-				if err := p.client.SendKeys(ctx, req.Binding.SessionID, req.Binding.BlockID, req.ClearKey); err != nil {
-					res.Err = fmt.Errorf("clear the draft line before a resend: %w", err)
-					return res
+			// Recover without retyping: the first write already put the text in
+			// the pane, so the only safe recovery is another Enter. Retyping
+			// (or clearing first) duplicates the seed on a pane that took it,
+			// which is exactly gcrex-2diucls. Re-type only on positive evidence
+			// that the text is gone: no status record, a recognized live prompt,
+			// and an empty composer.
+			kind = attemptEnterOnly
+			if req.RetypeOnLost && !snap.Present {
+				if draft, ok, err := p.sampleComposer(ctx, req.Binding); err == nil && ok && draft == "" {
+					kind = attemptType
 				}
 			}
 		}
-		report, err := p.deliverPaneTextOnce(ctx, req.Binding, req.Text, req.Mode, req.Gate, req.GuardComposerDraft, attempt, &sample)
+		report, err := p.deliverPaneTextOnce(ctx, req.Binding, req.Text, req.Mode, req.Gate, req.GuardComposerDraft, attempt, &sample, kind, &base)
 		res.Report, res.Err = report, err
 		res.Attempts = append(res.Attempts, paneTextAttempt{Attempt: attempt, Backoff: backoff, Report: report, Err: err})
 		// A startup dialog gate stopped the attempt before an input call: no
@@ -180,7 +209,7 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 		if err != nil {
 			return res
 		}
-		if attempt-1 >= len(req.Backoffs) {
+		if attempt > req.MaxRecoveries {
 			return res
 		}
 		settledScreen, settledOK = sample.screen, sample.ok
@@ -198,7 +227,7 @@ var errBeforeTyping = errors.New("before typing")
 // deadline, and the confirmation poll. It takes a binding, not a name, so
 // startup delivery types into the pane it launched, not whatever a name
 // lookup resolves to after a concurrent stop and start of the same name.
-func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, text string, mode NudgeMode, gate inputGate, guardComposerDraft bool, attempt int, sample *confirmSample) (NudgeReport, error) {
+func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, text string, mode NudgeMode, gate inputGate, guardComposerDraft bool, attempt int, sample *confirmSample, kind attemptKind, base *paneObservation) (NudgeReport, error) {
 	name := string(binding.Name)
 	// Startup delivery enters here without NudgeReport, so the UTF-8 check
 	// runs again: no caller can type corrupted text.
@@ -216,8 +245,9 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 	// pool slot whose routed trigger bead changes while the seat is still on
 	// its first claim. Refuse to type that prompt while a claim is live: the
 	// seat is not idle, and the prompt would send it back through
-	// `gc hook --claim` to abandon its in-flight work (GCREX-33).
-	if isPoolClaimNudge(text) {
+	// `gc hook --claim` to abandon its in-flight work (GCREX-33). An
+	// Enter-only recovery types nothing, so the probe is skipped.
+	if kind == attemptType && isPoolClaimNudge(text) {
 		claim, err := p.nudge.claimProbe(readCtx, binding)
 		// A probe that the startup hard stop cut off is a failed probe: it
 		// reports no claim, as a failed probe always has (claimProbeTimeout).
@@ -232,11 +262,11 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 		}
 	}
 	baseline, _ := p.programStatusSnapshot(readCtx, binding)
-	if mode == NudgeModeWait && baseline.State == "working" {
+	if kind == attemptType && mode == NudgeModeWait && baseline.State == "working" {
 		return NudgeReport{State: baseline.State, Kind: baseline.Kind},
 			classifyInput(inputNudge, stageGate, fmt.Errorf("%w: %s", ErrNudgeBusy, name))
 	}
-	if mode == NudgeModeWait && baseline.State == "blocked" {
+	if kind == attemptType && mode == NudgeModeWait && baseline.State == "blocked" {
 		report := NudgeReport{State: baseline.State, Kind: baseline.Kind}
 		var err error
 		if baseline.Kind != "" {
@@ -264,14 +294,25 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 		binding:    binding,
 		readCtx:    readCtx,
 		guardDraft: guardComposerDraft,
-	})); err != nil {
+	})); err != nil && kind == attemptType {
 		return NudgeReport{State: baseline.State, Kind: baseline.Kind},
 			classifyInput(inputNudge, stageGate, err)
 	}
 
 	// Without a program_status record, the pane's rendered output is the only
 	// available confirmation signal. turnBaseline reads it now, before typing.
-	base := turnBaseline(p.observePane(readCtx, binding, baseline))
+	// An Enter-only recovery reuses the baseline read before the first write:
+	// the text is already on screen, so a fresh read would absorb it and the
+	// turn that the recovery Enter starts would look like the original paste.
+	var preType paneObservation
+	if kind == attemptEnterOnly && base != nil {
+		preType = *base
+	} else {
+		preType = turnBaseline(p.observePane(readCtx, binding, baseline))
+		if base != nil {
+			*base = preType
+		}
+	}
 
 	// The startup dialog gate reads the screen tail right before the write: pre-
 	// write on the first attempt, the second pre-resend check on a resend,
@@ -321,14 +362,17 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 	// confirmation poll.
 	defer cancelSubmit()
 	writeStart := time.Now()
-	if err := p.client.BlockWrite(submitCtx, binding.SessionID, binding.BlockID, text); err != nil {
-		return NudgeReport{State: baseline.State, Kind: baseline.Kind, Write: time.Since(writeStart)},
-			classifyInput(inputNudge, stageSend, fmt.Errorf("nudge %s: type text: %w", name, err))
+	if kind == attemptType {
+		if err := p.client.BlockWrite(submitCtx, binding.SessionID, binding.BlockID, text); err != nil {
+			return NudgeReport{State: baseline.State, Kind: baseline.Kind, Write: time.Since(writeStart)},
+				classifyInput(inputNudge, stageSend, fmt.Errorf("nudge %s: type text: %w", name, err))
+		}
 	}
 	writeDur := time.Since(writeStart)
 	// The text is in the pane now: stamp the input floor so the delivery is
-	// visible to idle detection before the program's output renders.
-	if inputPolicies[inputNudge].notesInput {
+	// visible to idle detection before the program's output renders. An
+	// Enter-only recovery types nothing, so it stamps nothing.
+	if kind == attemptType && inputPolicies[inputNudge].notesInput {
 		p.noteInput(binding)
 	}
 	// The text is in the pane now, so the Enter must be attempted even if the
@@ -371,7 +415,7 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 			report.State, report.Kind = snapshot.State, snapshot.Kind
 		}
 		obs := p.observePane(ctx, binding, snapshot)
-		verdict, source := turnVerdict(base, obs)
+		verdict, source := turnVerdict(preType, obs)
 		// The last confirmation observation is the resend ladder's baseline:
 		// a turn that starts between this poll and the backoff still shows as
 		// a busy marker the sample did not have. Record every poll, including

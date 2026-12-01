@@ -642,24 +642,26 @@ func TestStartupNudgeConfirmedClearsMarker(t *testing.T) {
 	}
 }
 
-// TestStartupNudgeResendsUnconfirmedSubmit covers the bug the task was opened
-// for: readiness can be visible while the TUI still drops the Enter, so a
-// delivered but unconfirmed startup nudge is cleared and re-sent down the
-// bounded ladder. The second attempt is confirmed and the marker is cleared.
-func TestStartupNudgeResendsUnconfirmedSubmit(t *testing.T) {
+// TestStartupNudgeRecoversUnconfirmedSubmitWithEnter covers the bug the task
+// was opened for: readiness can be visible while the TUI still drops the Enter.
+// The recovery presses Enter again and never retypes the seed, and the second
+// submit is confirmed, so the marker is cleared.
+func TestStartupNudgeRecoversUnconfirmedSubmitWithEnter(t *testing.T) {
 	const name = "Indigo--dog-1"
 	ctx := context.Background()
-	fake := faketest.New()
+	fake := &enterCountingFake{Fake: faketest.New()}
+	// No program_status record, as a Claude pane reports: the screen is the
+	// only confirmation signal. The stranded draft holds until the recovery
+	// Enter; after it the pane shows a started turn.
+	fake.FormatFunc = func(rex.BlockID) string {
+		if fake.enterCount() >= 2 {
+			return seedSubmittedScreen
+		}
+		return seedDraftScreen
+	}
 	var writes int
 	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { writes++ }
-	fake.ProgramStatusFunc = func(rex.BlockID) rex.ProgramStatus {
-		state := "idle"
-		if writes >= 2 {
-			state = "working"
-		}
-		return rex.ProgramStatus{Records: []rex.ProgramStatusRecord{{State: state}}}
-	}
-	p := startupProvider(fake, provider.WithStartupNudgeRetries([]time.Duration{5 * time.Millisecond}))
+	p := clearProvider(fake, t.TempDir(), provider.WithStartupNudgeRetries([]time.Duration{5 * time.Millisecond}))
 
 	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:  []string{"pi"},
@@ -668,20 +670,78 @@ func TestStartupNudgeResendsUnconfirmedSubmit(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
-	if writes < 2 {
-		t.Fatalf("startup nudge not resent: %d write(s), calls=%+v", writes, fake.BlockCalls)
+	if writes != 1 {
+		t.Errorf("writes = %d, want 1: the recovery must not retype the seed", writes)
 	}
-	sawClear := false
+	if n := fake.enterCount(); n != 2 {
+		t.Errorf("enter presses = %d, want 2 (the seed and one recovery)", n)
+	}
 	for _, k := range fake.SentKeys {
 		if len(k.Keys) == 1 && k.Keys[0] == "ctrl+u" {
-			sawClear = true
+			t.Errorf("ctrl+u pressed: the recovery must not clear the draft")
 		}
 	}
-	if !sawClear {
-		t.Errorf("resend did not clear the drafted line: %+v", fake.SentKeys)
-	}
 	if got, err := p.GetMeta(ctx, name, provider.StartupDeliveryUnconfirmedMetaKey); err != nil || got != "" {
-		t.Errorf("confirmed resend left marker %q (err %v)", got, err)
+		t.Errorf("confirmed recovery left marker %q (err %v)", got, err)
+	}
+}
+
+// enterCountingFake counts the submit key presses a startup delivery makes and
+// can fail the nth one, so a test can model a swallowed submit or a dead key.
+type enterCountingFake struct {
+	*faketest.Fake
+	mu     sync.Mutex
+	enters int
+	failAt int
+}
+
+func (f *enterCountingFake) SendKeys(ctx context.Context, sid rex.SessionID, block rex.BlockID, keys ...string) error {
+	f.mu.Lock()
+	n := f.enters
+	for _, k := range keys {
+		if k == "enter" {
+			n++
+		}
+	}
+	f.enters = n
+	fail := f.failAt > 0 && n >= f.failAt
+	f.mu.Unlock()
+	if fail {
+		return errors.New("rex: send-keys failed")
+	}
+	return f.Fake.SendKeys(ctx, sid, block, keys...)
+}
+
+func (f *enterCountingFake) enterCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.enters
+}
+
+// TestStartupRecoveryStopsWhenEnterFails pins the ladder's rule for a failed
+// submit: nothing more is typed, the seed stays in the pane, and the marker
+// records a delivery failure rather than a success.
+func TestStartupRecoveryStopsWhenEnterFails(t *testing.T) {
+	const name = "Indigo--dog-1"
+	ctx := context.Background()
+	fake := &enterCountingFake{Fake: faketest.New(), failAt: 2}
+	fake.ProgramStatusFunc = idleStatus
+	var writes int
+	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { writes++ }
+	p := startupProvider(fake, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond, time.Millisecond}))
+
+	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if writes != 1 {
+		t.Errorf("writes = %d, want only the first attempt (a failed Enter must not retype)", writes)
+	}
+	if n := fake.enterCount(); n != 2 {
+		t.Errorf("enter presses = %d, want 2: the recovery presses Enter once and stops on its error", n)
+	}
+	got, _ := p.GetMeta(ctx, name, provider.StartupDeliveryUnconfirmedMetaKey)
+	if !strings.HasPrefix(got, "delivery failed:") {
+		t.Errorf("%s = %q, want a delivery-failed marker naming the failed submit", provider.StartupDeliveryUnconfirmedMetaKey, got)
 	}
 }
 
@@ -885,50 +945,4 @@ func TestStartupNudgeRejectsInvalidUTF8(t *testing.T) {
 	}
 }
 
-// clearFailFake fails the ctrl+u that a startup resend presses before it
-// re-types the nudge, counted separately so the test can tell the clear from
-// the submit.
-type clearFailFake struct {
-	*faketest.Fake
-	clears int
-}
 
-func (f *clearFailFake) SendKeys(ctx context.Context, sid rex.SessionID, block rex.BlockID, keys ...string) error {
-	if len(keys) == 1 && keys[0] == "ctrl+u" {
-		f.clears++
-	}
-	if len(keys) == 1 && keys[0] == "ctrl+u" {
-		return errors.New("rex: send-keys failed")
-	}
-	return f.Fake.SendKeys(ctx, sid, block, keys...)
-}
-
-// TestStartupResendStopsWhenClearKeyFails pins the shared retry ladder's rule
-// for the draft clear: gc's nudge clears with C-u and returns the clear error
-// before pasting (v1.5.1 internal/runtime/tmux/tmux.go:3723,
-// composer_clear.go:337), and a paste onto a draft that may still hold the
-// first copy duplicates the text. The provider does the same: one attempt, no
-// second write, and the pane keeps the unconfirmed marker.
-func TestStartupResendStopsWhenClearKeyFails(t *testing.T) {
-	const name = "Indigo--dog-1"
-	ctx := context.Background()
-	fake := &clearFailFake{Fake: faketest.New()}
-	fake.ProgramStatusFunc = idleStatus
-	writes := 0
-	fake.WriteFunc = func(rex.SessionID, rex.BlockID, string) { writes++ }
-	p := startupProvider(fake, provider.WithStartupNudgeRetries([]time.Duration{time.Millisecond, time.Millisecond}))
-
-	if err := p.StartNew(ctx, name, provider.Config{Argv: []string{"pi"}, Nudge: "hello agent"}); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	if writes != 1 {
-		t.Errorf("writes = %d, want only the first attempt (a failed clear must not re-type)", writes)
-	}
-	if fake.clears != 1 {
-		t.Errorf("ctrl+u presses = %d, want 1", fake.clears)
-	}
-	got, _ := p.GetMeta(ctx, name, provider.StartupDeliveryUnconfirmedMetaKey)
-	if !strings.HasPrefix(got, "delivery failed:") {
-		t.Errorf("%s = %q, want a delivery-failed marker naming the clear", provider.StartupDeliveryUnconfirmedMetaKey, got)
-	}
-}
