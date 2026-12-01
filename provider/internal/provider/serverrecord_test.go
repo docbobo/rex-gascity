@@ -109,6 +109,46 @@ func TestServerAddressInTreatsNonRegularRecordAsUnknown(t *testing.T) {
 	}
 }
 
+// TestServerAddressInTreatsDanglingRecordLinkAsUnknown proves a dangling
+// symlink at the ownership path is recorded but unknown, not absent. os.Stat
+// follows the link and reports the missing target, so treating that as
+// ErrNoServerRecord would let the migration substitute the shared server for a
+// city whose record entry exists but cannot be read.
+func TestServerAddressInTreatsDanglingRecordLinkAsUnknown(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Symlink(filepath.Join(dir, "gone.json"), filepath.Join(dir, serverRecordFile)); err != nil {
+		t.Fatalf("symlink ownership record: %v", err)
+	}
+	got := ServerAddressIn(dir)
+	if !got.Recorded || got.Known || got.Endpoint != "" {
+		t.Errorf("ServerAddressIn = %+v, want recorded but unknown", got)
+	}
+}
+
+// TestServerStopRefusesDanglingRecordLink proves the ownership guard does not
+// read a dangling record link as a missing record: the entry exists, so the
+// stop refuses with a failure rather than the no-record refusal that a caller
+// reads as "this city owns no server".
+func TestServerStopRefusesDanglingRecordLink(t *testing.T) {
+	dir := t.TempDir()
+	host := &prochost.Fake{}
+	p := newServerStopProvider(t, dir, host)
+	if err := os.Symlink(filepath.Join(dir, "gone.json"), filepath.Join(dir, serverRecordFile)); err != nil {
+		t.Fatalf("symlink ownership record: %v", err)
+	}
+
+	err := p.ServerStop(context.Background())
+	if err == nil {
+		t.Fatal("ServerStop = nil, want a dangling-record failure")
+	}
+	if errors.Is(err, ErrNoServerRecord) {
+		t.Fatalf("ServerStop = %v, want a failure, not the no-record refusal", err)
+	}
+	if len(host.Signals) != 0 {
+		t.Errorf("signals = %v, want none", host.Signals)
+	}
+}
+
 // writeServerRecordEndpoint writes an ownership marker that names the endpoint
 // the recorded server answers on.
 func writeServerRecordEndpoint(t *testing.T, dir, stateDir, endpoint string, pid int) {

@@ -165,15 +165,23 @@ func (p *Provider) ServerStop(ctx context.Context) error {
 // readServerRecord reads and validates the ownership marker in dir.
 func readServerRecord(dir string) (serverRecord, error) {
 	path := filepath.Join(dir, serverRecordFile)
+	// Lstat before anything that follows the link: os.Stat on a dangling
+	// symlink reports the missing target, and reading that as "no record"
+	// would let the migration pick the shared server for a city whose record
+	// entry exists but cannot be read. Only a genuinely absent entry is
+	// ErrNoServerRecord.
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return serverRecord{}, ErrNoServerRecord
+	} else if err != nil {
+		return serverRecord{}, fmt.Errorf("server-stop: stat ownership record entry %s: %w", path, err)
+	}
 	// Stat before reading: opening a FIFO with no writer blocks forever, which
 	// would hang the migration walk before it could report the city. A
-	// non-regular record is recorded but settles nothing.
+	// non-regular record, or an entry whose link does not resolve, is recorded
+	// but settles nothing.
 	info, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return serverRecord{}, ErrNoServerRecord
-	}
 	if err != nil {
-		return serverRecord{}, fmt.Errorf("server-stop: read ownership record: %w", err)
+		return serverRecord{}, fmt.Errorf("server-stop: read ownership record %s: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
 		return serverRecord{}, fmt.Errorf("server-stop: ownership record %s is not a regular file", path)

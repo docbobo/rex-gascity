@@ -485,7 +485,10 @@ The provider advances a city one ordered step at a time:
    waits to be merged. A city with no ownership record is on the shared server;
    only the process's pinned city substitutes `GC_REX_SERVER`, so an unpinned
    process applies it to no city. A city-owned record that does not name an
-   `endpoint` defers the step instead of reading a different server. A record
+   `endpoint` defers the step instead of reading a different server, as does an
+   ownership entry that exists but cannot be read (a dangling symlink, a
+   non-regular file): the entry is detected without following the link, so only
+   a genuinely absent entry takes the shared-server default. A record
    converts all-or-nothing: with no Rex server the record and its live label are
    left untouched and the city stays behind. A record whose live window is gone
    is reported, not rewritten.
