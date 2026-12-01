@@ -97,11 +97,11 @@ func defaultNudgeConfig() nudgeConfig {
 		nudgePollInterval:       defaultNudgePollInterval,
 		nudgeSubmitBudget:       defaultNudgeSubmitBudget,
 		nudgeConfirmPastePerKiB: defaultNudgeConfirmPastePerKiB,
-		startupReadyWindow:   defaultStartupReadyWindow,
-		startupSettleDelay:   defaultStartupSettleDelay,
-		startupDialogClear:   defaultStartupDialogClearWindow,
-		startupNudgeBackoffs: defaultStartupNudgeBackoffs,
-		draftSettleWindow:    defaultDraftSettleWindow,
+		startupReadyWindow:      defaultStartupReadyWindow,
+		startupSettleDelay:      defaultStartupSettleDelay,
+		startupDialogClear:      defaultStartupDialogClearWindow,
+		startupNudgeBackoffs:    defaultStartupNudgeBackoffs,
+		draftSettleWindow:       defaultDraftSettleWindow,
 	}
 }
 
