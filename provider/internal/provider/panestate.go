@@ -4,40 +4,26 @@ import (
 	"context"
 	"strings"
 	"time"
+
+	"github.com/docbobo/rex-gascity/internal/screen"
 )
 
-// The pane-state module is meant to answer every question the provider asks
-// about what a pane shows: is it idle (IdleSnapshot), is it ready for the first
-// turn (the startup readiness wait), and did a nudged turn start (nudge
-// confirmation and the resend ladder). Each question has one entry point that
-// takes one observation of the pane and returns one verdict. The screen
-// predicates in readiness.go are called from here and nowhere else.
+// The pane-state module used to answer every question the provider asks about
+// what a pane shows: is it idle, is it ready for the first turn, and did a
+// nudged turn start. The answers now come from internal/screen, one Reading in
+// and one Verdict out. This file keeps the two things the module must not own:
 //
-// The callers combine program_status and the screen differently on purpose.
-// Those divergences (D1-D6, issue #44) are kept, and TestPaneStateVerdict pins
-// each one as a named row:
+//   - the observation: one memoized screen read per poll, with the time it
+//     returned (the startup clear window's clock, REQ-002), and the newest
+//     program_status record the caller read;
+//   - the adapters below, which translate the record and the configured mode
+//     into a Reading and the Verdict back into the provider's own answers.
 //
-//   - D1: the idle snapshot trusts a status record over a dialog on screen.
-//   - D2: the idle snapshot checks menu cursors with "" only; startup uses the
-//     configured ready_prompt_prefix in prompt mode.
-//   - D3: startup does not consult busyMarkers.
-//   - D4: the idle snapshot reads readyPromptPrefixes; startup only the
-//     configured prefix.
-//   - D5: the idle snapshot trims the status state; startup and the resend
-//     ladder do not.
-//   - D6: startup in status mode reads no screen before the floor and the
-//     bound.
-
-// paneVerdict is the pane-state module's one answer.
-type paneVerdict string
-
-const (
-	verdictWaiting     paneVerdict = "waiting"      // evidence of nothing yet, or not decided
-	verdictDialog      paneVerdict = "dialog"       // a startup dialog owns the input
-	verdictPromptReady paneVerdict = "prompt-ready" // the configured ready prompt shows
-	verdictIdle        paneVerdict = "idle"         // an idle boundary
-	verdictBusy        paneVerdict = "busy"         // a turn runs, or is blocked on an interaction
-)
+// The adapters keep the old callers' divergences (D1-D6, issue #44) by where
+// they put the record: the idle snapshot lets the record decide alone (D1) and
+// trims it (D5); startup reads the record untrimmed and only in status mode
+// (D5, D6). The screen rules themselves, and their ordering inside each phase,
+// live in internal/screen and nowhere else.
 
 // paneObservation is one observation of a pane: the newest program_status
 // record (Present=false when there is none, or the status read failed) and a
@@ -94,107 +80,59 @@ func (p *Provider) observePane(ctx context.Context, b Binding, status programSta
 }
 
 // idleVerdict answers IdleSnapshot. A status record decides alone (trimmed,
-// D5) and the screen is not read (D1). Without a record the screen decides: a
-// startup dialog is dialog, a busyMarkers line is busy, a bare ready prompt over
-// readyPromptPrefixes is idle (D4), anything else is waiting. Menu cursors are
-// checked with an empty prefix (D2) and busy markers are consulted (D3). A
-// failed screen read is returned as the error and is never a verdict.
-func idleVerdict(o paneObservation) (paneVerdict, error) {
+// D5) and the screen is not read (D1). Without a record the screen decides,
+// through the idle phase. A failed screen read is returned as the error and is
+// never a verdict.
+func idleVerdict(o paneObservation) (screen.Kind, error) {
 	if o.status.Present {
 		switch strings.TrimSpace(o.status.State) {
 		case "idle":
-			return verdictIdle, nil
+			return screen.Ready, nil
 		case "working", "blocked":
-			return verdictBusy, nil
+			return screen.Busy, nil
 		default:
-			return verdictWaiting, nil
+			return screen.Unknown, nil
 		}
 	}
-	screen, err := o.screen.get()
+	text, err := o.screen.get()
 	if err != nil {
-		return "", err
+		return screen.Unknown, err
 	}
-	switch {
-	case screen == "":
-		return verdictWaiting, nil
-	case withholdsFirstTurn(screen, ""):
-		return verdictDialog, nil
-	case screenShowsBusyMarker(screen):
-		return verdictBusy, nil
-	case screenShowsReadyPrompt(screen):
-		return verdictIdle, nil
-	default:
-		return verdictWaiting, nil
-	}
+	return screen.Read(screen.Reading{Phase: screen.PhaseIdle, Screen: text}).Kind, nil
 }
 
-// startupVerdict answers one poll of the startup readiness wait. prefix is
-// ready_prompt_prefix; "" selects status mode. pastFloor reports that the
-// ready_delay_ms floor has elapsed, atBound that the wait's bound has. waiting
-// with atBound means "deliver on the bound".
+// startupVerdict answers one poll of the startup readiness wait, the clear
+// wait and the pre-write gate. prefix is ready_prompt_prefix; "" selects
+// status mode, where the record decides and the screen can only withhold.
 //
-// Prompt mode reads the screen on every poll: a dialog withholds, the
-// configured prompt is prompt-ready, anything else (a failed read too) waits.
-// Status mode reads the screen only when it can decide (D6): an untrimmed
-// "idle" record past the floor (D5) is idle unless a dialog shows (GCREX-59),
-// and at the bound a dialog withholds. Busy markers are not consulted (D3). A
-// failed read there means "no dialog". It reads the screen tail
-// (startupScreen), not the whole block (REQ-007).
-func startupVerdict(o paneObservation, prefix string, pastFloor, atBound bool) paneVerdict {
+// Prompt mode asks the module on every poll. Status mode asks it only when it
+// can decide (D6): an untrimmed "idle" record past the floor (D5) becomes
+// PastFloor, and the bound becomes AtBound. Busy markers are not consulted
+// (D3). The module reads the screen tail (REQ-007), not the whole block.
+func startupVerdict(o paneObservation, prefix string, pastFloor, atBound bool) screen.Verdict {
 	if prefix != "" {
-		screen, err := startupScreen(o)
-		switch {
-		case err != nil:
-			return verdictWaiting
-		case withholdsFirstTurn(screen, prefix):
-			return verdictDialog
-		case screenHasPromptPrefix(screen, prefix):
-			return verdictPromptReady
-		default:
-			return verdictWaiting
-		}
+		text, err := o.screen.get()
+		return screen.Read(screen.Reading{
+			Phase:     screen.PhaseStartup,
+			Screen:    text,
+			ReadErr:   err,
+			Prefix:    prefix,
+			PastFloor: pastFloor,
+			AtBound:   atBound,
+		})
 	}
-	if pastFloor && o.status.Present && o.status.State == "idle" {
-		if screenWithholdsFirstTurn(o) {
-			return verdictDialog
-		}
-		return verdictIdle
+	idlePastFloor := pastFloor && o.status.Present && o.status.State == "idle"
+	if !idlePastFloor && !atBound {
+		return screen.Verdict{Kind: screen.Unknown}
 	}
-	if atBound && screenWithholdsFirstTurn(o) {
-		return verdictDialog
-	}
-	return verdictWaiting
-}
-
-// screenWithholdsFirstTurn is status mode's dialog check: the screen reads and
-// shows a dialog with no configured prefix. A failed read is no dialog.
-func screenWithholdsFirstTurn(o paneObservation) bool {
-	screen, err := startupScreen(o)
-	return err == nil && withholdsFirstTurn(screen, "")
-}
-
-// startupScreen is the startup path's view of the pane: the last
-// startupDialogTailLines lines of the observation's one screen read (REQ-007).
-// idleVerdict and the delivery ladder read the whole screen and never call it.
-func startupScreen(o paneObservation) (string, error) {
-	screen, err := o.screen.get()
-	if err != nil {
-		return "", err
-	}
-	return startupScreenTail(screen), nil
-}
-
-// startupDialog reads the startup screen and names the dialog it shows, from
-// the observation's one memoized read. ok is false for a clear read and for a
-// failed one; err tells them apart. The startup path calls it to record
-// evidence (#205, REQ-006); it decides nothing startupVerdict does not.
-func startupDialog(o paneObservation, prefix string) (name, screen string, ok bool, err error) {
-	screen, err = startupScreen(o)
-	if err != nil {
-		return "", "", false, err
-	}
-	name, ok = matchedStartupDialog(screen, prefix)
-	return name, screen, ok, nil
+	text, err := o.screen.get()
+	return screen.Read(screen.Reading{
+		Phase:     screen.PhaseStartup,
+		Screen:    text,
+		ReadErr:   err,
+		PastFloor: idlePastFloor,
+		AtBound:   atBound,
+	})
 }
 
 // turnBaseline readies a nudge's baseline observation before the text is
@@ -209,64 +147,64 @@ func turnBaseline(o paneObservation) paneObservation {
 }
 
 // turnVerdict answers nudge confirmation for one poll. A status record that
-// shows the turn started is busy with program_status evidence, and the screen
-// is not read. Otherwise, when the baseline had no record and its screen read
-// succeeded, the poll reads the screen and a changed fingerprint is busy with
-// format_poll evidence, unless the live composer still holds a draft. Typing
-// the text changes the screen by itself, so the seed's own echo is not a turn
-// start; a started turn clears the composer (gcrex-45eos8h, gcrex-7xmm42r).
-// Anything else is waiting.
-func turnVerdict(baseline, now paneObservation) (paneVerdict, NudgeSource) {
+// shows the turn started is Busy with program_status evidence, and the screen
+// is not read. A baseline record that does not show a start leaves nothing the
+// screen can add. Otherwise the module compares the poll's screen with the
+// baseline it read before typing, and reports the source of the evidence.
+func turnVerdict(baseline, now paneObservation) (screen.Kind, NudgeSource) {
 	if now.status.Present && turnStarted(baseline.status, now.status) {
-		return verdictBusy, NudgeSourceProgramStatus
+		return screen.Busy, NudgeSourceProgramStatus
 	}
 	if baseline.status.Present {
-		return verdictWaiting, ""
+		return screen.Unknown, ""
 	}
-	before, err := baseline.screen.get()
-	if err != nil {
-		return verdictWaiting, ""
+	before, beforeErr := baseline.screen.get()
+	if beforeErr != nil {
+		// The baseline read failed, so the poll's screen cannot confirm
+		// anything; skipping it saves a Rex call. The module answers Unknown
+		// for the same reading.
+		return screen.Unknown, ""
 	}
-	after, err := now.screen.get()
-	if err != nil || formatFingerprint(after) == formatFingerprint(before) {
-		return verdictWaiting, ""
-	}
-	// A composer that still holds text means the submit did not land. The
-	// check runs before the busy marker so scrollback from an earlier turn
-	// cannot confirm a seed that is still sitting in the draft. An
-	// unrecognized composer is unknown, not empty, so it keeps the old rule.
-	if rest, ok := composerDraftRest(after); ok && rest != "" {
-		return verdictWaiting, ""
-	}
-	return verdictBusy, NudgeSourceFormatPoll
+	after, afterErr := now.screen.get()
+	verdict := screen.Read(screen.Reading{
+		Phase:    screen.PhaseTurn,
+		Screen:   after,
+		ReadErr:  afterErr,
+		Baseline: &screen.Reading{Screen: before},
+	})
+	return verdict.Kind, nudgeSource(verdict.Source)
 }
 
 // lateTurnVerdict answers the resend ladder's check for a turn that started
 // after the confirmation window: an untrimmed working or blocked record (D5)
-// is busy. Without a status record the screen is the only evidence, and a busy
-// marker counts only when it is new since the settled sample (the last
-// confirmation observation): a marker the sample already carried is the seed's
-// echo or scrollback, while a marker line that appears during the backoff is
-// the turn (the pane re-draws its footer). An unrelated line changing around an
-// old marker is not busy evidence. A composer that still holds a draft also
-// means the earlier submit did not land. Without a settled sample only the
-// status record decides.
-func lateTurnVerdict(settledScreen string, settledOK bool, o paneObservation) paneVerdict {
+// is LateTurn. Without a status record the screen is the only evidence, and
+// the module compares it with the settled sample (the last confirmation
+// observation). Without a settled sample only the status record decides.
+func lateTurnVerdict(settledScreen string, settledOK bool, o paneObservation) screen.Kind {
 	switch o.status.State {
 	case "working", "blocked":
-		return verdictBusy
+		return screen.LateTurn
 	}
 	if o.status.Present || !settledOK {
-		return verdictWaiting
+		return screen.Unknown
 	}
-	screen, err := o.screen.get()
-	if err != nil || !newBusyEvidence(settledScreen, screen) {
-		return verdictWaiting
+	text, err := o.screen.get()
+	return screen.Read(screen.Reading{
+		Phase:    screen.PhaseTurn,
+		Late:     true,
+		Screen:   text,
+		ReadErr:  err,
+		Baseline: &screen.Reading{Screen: settledScreen},
+	}).Kind
+}
+
+// nudgeSource maps the module's evidence source to the report's. Only the
+// confirmation poll's source reaches a report; the late check reports itself.
+func nudgeSource(source screen.Source) NudgeSource {
+	if source == screen.SourceFocused {
+		return NudgeSourceFormatPoll
 	}
-	if rest, ok := composerDraftRest(screen); ok && rest != "" {
-		return verdictWaiting
-	}
-	return verdictBusy
+	return ""
 }
 
 // turnStarted reports whether after a nudge the program moved from not-working
@@ -277,80 +215,4 @@ func turnStarted(before, after programStatusSnapshot) bool {
 		return true
 	}
 	return after.State == "working" && before.State != "working"
-}
-
-// newBusyEvidence reports a busy marker line that the earlier sample did not
-// already carry. Presence alone cannot tell a carried-over marker (an earlier
-// turn's footer, or the seed's own text) from a marker the pane drew after the
-// window, so each marker line in the settled sample cancels one in the current
-// screen: a leftover copy matches, a newly drawn footer does not. Both samples
-// drop the composer row first, so a seed that reads "esc to interrupt" is never
-// counted as activity of its own.
-func newBusyEvidence(settledScreen, screen string) bool {
-	carried := map[string]int{}
-	for _, line := range strings.Split(withoutComposerRow(settledScreen), "\n") {
-		if busyMarkerLine(line) {
-			carried[line]++
-		}
-	}
-	for _, line := range strings.Split(withoutComposerRow(screen), "\n") {
-		if !busyMarkerLine(line) {
-			continue
-		}
-		if carried[line] > 0 {
-			carried[line]--
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-// busyMarkerLine reports whether line carries a busy marker.
-func busyMarkerLine(line string) bool {
-	for _, marker := range busyMarkers {
-		if strings.Contains(line, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// withoutComposerRow drops the bottom-most recognized composer line, so the
-// text it holds is never counted as activity.
-func withoutComposerRow(screen string) string {
-	lines := strings.Split(screen, "\n")
-	for index := len(lines) - 1; index >= 0; index-- {
-		for _, prefix := range readyPromptPrefixes {
-			if _, ok := promptRest(lines[index], prefix); ok && !menuCursorRow(lines, index, prefix) {
-				return strings.Join(append(lines[:index:index], lines[index+1:]...), "\n")
-			}
-		}
-	}
-	return screen
-}
-
-// screenShowsBusyMarker reports whether a busyMarkers line is on screen.
-func screenShowsBusyMarker(screen string) bool {
-	for _, marker := range busyMarkers {
-		if strings.Contains(screen, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-// screenShowsReadyPrompt reports whether the bottom-most prompt-prefixed line is
-// a bare ready composer. It reuses screenHasPromptPrefix over
-// readyPromptPrefixes. Text after the prefix is accepted; only a numbered-menu
-// cursor row is excluded. That is what gc's paneShowsReadyPrompt does in its
-// current source. Parity against the pinned gc v1.5.1 is unverified, because
-// that tag has no paneShowsReadyPrompt.
-func screenShowsReadyPrompt(screen string) bool {
-	for _, prefix := range readyPromptPrefixes {
-		if screenHasPromptPrefix(screen, prefix) {
-			return true
-		}
-	}
-	return false
 }
