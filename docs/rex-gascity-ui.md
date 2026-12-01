@@ -14,7 +14,7 @@ work on both paths below. It writes:
 
 | Path | Content |
 |---|---|
-| `${GC_RUNTIME_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/rex-gascity}/<version>/ui/` | the extension: `init.lua`, its `version`, and the installer |
+| `${GC_RUNTIME_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/rex-gascity}/<version>/ui/` | the extension: the `init.lua` shim, the `rex/lua` plugin tree, its `version`, and the installer |
 | `~/.config/rex/gascity-ui.lua` (or `$REX_GASCITY_UI`) | the load stub |
 | `${REX_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/rex/init.lua}` | one marked block that loads the stub |
 
@@ -27,7 +27,15 @@ Release `v<version>` of `docbobo/rex-gascity` carries the provider binaries,
 `gascity-ui.tar.gz` and one `checksums.txt` that lists all of them. The UI
 version is the pack version.
 
-## With the provider
+## Two install paths, one per machine
+
+Choose the path by what the machine runs. A machine that runs a Gas City
+instance — a city on the `rex` provider — takes **path A**, the doctor check.
+Every other machine takes **path B**, Amber in a bare Rex with no city. Exactly
+one path owns a machine: [One installer per
+machine](#one-installer-per-machine).
+
+### Path A: a machine with a Gas City instance
 
 Import the pack as in [`rex-runtime-pack.md`](rex-runtime-pack.md), then run the
 UI check with `--fix`:
@@ -47,11 +55,38 @@ it was. Then it runs the installer with `--from-source`.
 
 `gc import install` alone does not install the UI.
 
-## Alone, on a bare machine
+**If it does not load.** The shim guards the load: when the plugin module is
+missing or raises, it registers a one-item action that reports **Gas City UI
+failed to load** instead of failing the config. Run
+`gc doctor --check rex-gascity-runtime:rex-ui` to see the verdict; it exits 1
+or 2, as in [What the doctor check reports](#what-the-doctor-check-reports).
 
-No pack, no city, no checkout. Download the release tree and run its
+### Path B: a bare Rex with no city
+
+Amber, a Rex plugin manager, loads the extension. Add the plugin to your Amber
+setup:
+
+```lua
+require("amber").setup({
+	plugins = {
+		{ "docbobo/rex-gascity", subdir = "ui", main = "gascity" },
+	},
+})
+```
+
+The two fields are the contract. The `subdir` field selects the extension's
+`ui/` directory, and the `main` field names the plugin module
+`ui/rex/lua/gascity.lua`, which returns `{ setup = setup }`.
+
+**If it does not load.** Amber reports the failure in `amber list` and
+`amber doctor`; both print the error.
+
+#### Path B without Amber, on a bare machine
+
+No pack, no city, no checkout, no Amber. Download the release tree and run its
 installer. The installer fetches the same asset again and checks its sha256
-against `checksums.txt` before it installs.
+against `checksums.txt` before it installs. Amber ultimately runs the same
+`ui/install.sh`.
 
 ```sh
 mkdir -p ~/gascity-ui-install && cd ~/gascity-ui-install
@@ -64,6 +99,37 @@ In a checkout of this repository, `sh ui/install.sh --from-source` installs
 the tree it sits in and needs no network. A private repository needs `gh`
 with `GITHUB_TOKEN` or `GH_TOKEN`; the installer falls back to it when `curl`
 fails.
+
+## One installer per machine
+
+Both paths install the same extension, and one writer does it: `ui/install.sh`
+is the only host-side writer (ADR-0019), and the doctor's `--fix` shells out to
+it instead of writing a second installer. The doctor check is never taught
+Amber, and Amber is never taught the doctor check.
+
+So exactly one path owns a machine:
+
+- A machine installed through the Gas City path must not also be configured
+  through Amber. The stub is installed already; a second loader is a second
+  owner.
+- A bare-Rex machine must not run `gc doctor --fix`: there is no pack to
+  install from, and Amber already loads the extension.
+
+## `package.path` shadowing (constraint 5)
+
+Under `<root>/rex/lua/` only `gascity*` module names resolve. The plugin keeps
+the name `gascity`, which the Amber spec's `main` field and the shim's
+`loadfile` both name; its own submodules are `gascity.*`. Neither loader adds a
+second search path for other names.
+
+The plugin resolves its own directory and installs a `require` loader that maps
+every `gascity.*` name to that directory's file by literal path (ADR-0035). It
+never inserts the directory into `package.path`: Lua splits that string at
+`;`, so a `?.lua` entry built from an install path that contains one would
+miss the module and the shim would register its failed-to-load action.
+`require` still caches each module in `package.loaded`, so the modules' own
+requires find each other, and the loader answers no name outside `gascity.*`.
+Renaming the module breaks the Amber contract.
 
 ## What the doctor check reports
 
@@ -120,7 +186,7 @@ gc import install
 gc doctor --check rex-gascity-runtime:rex-ui --fix
 ```
 
-Alone, repeat the bare-machine commands with the new version in the URL.
+Without Amber, repeat the path B download with the new version in the URL.
 Old `<version>/ui` directories stay until you remove them by hand.
 
 ## Uninstall
@@ -176,4 +242,6 @@ The extension reads no settings file of its own; it uses the variables above.
 - `pack/tests/check-ui-installer.sh` covers the installer, including the
   unwritable `init.lua`.
 - `pack/tests/check-doctor-rex-ui.sh` covers the exit codes above.
+- `pack/tests/check-ui-loader.sh` and `pack/tests/check-ui-layers.sh` cover the
+  shim, the fallback action, and the module layers this page describes.
 - `pack/tests/check-ui-version.sh` keeps `ui/version` equal to `[pack] version`.
