@@ -59,6 +59,14 @@ invent state. A legacy `default` directory is not its own canonical when its
 records name a city; the pinned `safeName(city)` directory is canonical and
 `default` is a source the merge step drains into it.
 
+Ownership is read from a sibling's binding records, so a sibling whose records
+cannot be read is not evidence that it belongs to any city. The merge step
+skips it and records a non-blocking warning against the city being migrated;
+that city still advances. The walk reports the read failure on the sibling's own
+entry, and that entry alone is held back. The skip strands nothing: when the
+sibling's records become readable and name the city, `HasFallbackSource` replans
+the merge even though the city's marker already passed that step.
+
 The provider answers `gc-runtime-rex migrate --doctor [--dry-run]`, replacing
 `doctor --check|--fix pretag-labels`. The doctor row keeps its role and verdict
 (it is a warning while a city is behind) under the stable id
@@ -101,6 +109,14 @@ is not kept as a compatibility shim.
 - **One-shot whole-base conversion with a single `format` marker.** One marker
   cannot name the city that is half-done, and one Rex failure blocks every
   city's merge. This is the design the first attempt used; it was replaced.
+
+- **Hold a city at the version before the merge until every sibling directory
+  is readable.** A sibling's records are the only ownership evidence, so an
+  unreadable one proves nothing about the city being walked. Blocking on it
+  lets one city's unreadable store keep an unrelated city at version 0 for the
+  rest of its life, which is the whole-base failure this design replaced. The
+  cost of not blocking is a warning and a second pass, not lost state: the
+  repaired sibling is re-found as a fallback source and the merge replans.
 - **Drop legacy support and read only the tagged spellings (gcrex-02jau1s,
   commit 966c583).** A city that still has pre-tag state has no way to convert,
   so its labels go unread. Convert first; delete the readers after a restart.

@@ -653,6 +653,11 @@ func reportMigrateDoctor(rep provider.MigrationReport, stdout, stderr io.Writer)
 		for _, m := range c.Manual {
 			fmt.Fprintf(stderr, "city %s: %s\n", c.City, m)
 		}
+		for _, w := range c.Warnings {
+			// A warning is not manual work: it names a step this city skipped
+			// because the dir it names is reported on its own entry.
+			fmt.Fprintf(stderr, "city %s: warning: %s\n", c.City, w)
+		}
 	}
 	if rep.DryRun && behind > 0 {
 		fmt.Fprintln(stdout, "run `gc doctor --fix` to apply the plan")
