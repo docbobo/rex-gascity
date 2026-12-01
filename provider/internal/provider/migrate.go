@@ -719,7 +719,10 @@ func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 // the merge carries its instance id, pid and endpoint and rewrites only the
 // state dir the move invalidates. held reports whether the destination holds a
 // usable record afterwards; a record that cannot be carried is reported as
-// manual work and leaves the source attributable, never dropped.
+// manual work and leaves the source attributable, never dropped. The source
+// record is validated in both branches: a destination record that already
+// settles the merge does not make an unreadable or foreign source record safe
+// to retire.
 func carryServerRecord(from, to string) (held bool, manual []string, blocked bool) {
 	dst := filepath.Join(to, serverRecordFile)
 	// Read the source marker instead of testing its presence: a presence test
@@ -737,6 +740,14 @@ func carryServerRecord(from, to string) (held bool, manual []string, blocked boo
 		return false, []string{fmt.Sprintf(
 			"state dir %s: %v; the ownership record is not carried, so repair or remove it by hand before the merge", from, srcErr)}, true
 	}
+	// The source record is validated before either branch returns: the merge
+	// retires it when it finishes, so a record it cannot attribute must not be
+	// dropped without a manual step, even when a destination record already
+	// settles the merge.
+	if filepath.Clean(srcRec.StateDir) != filepath.Clean(from) {
+		return false, []string{fmt.Sprintf(
+			"state dir %s: its ownership record names state dir %q, which is not this source; fix or delete the record by hand before the merge", from, srcRec.StateDir)}, true
+	}
 	// A destination record is canonical, the same rule every other store
 	// follows, but only when it is usable. A record that does not decode, or
 	// that names another state dir, is an obstruction: ServerAddressIn(to)
@@ -753,10 +764,6 @@ func carryServerRecord(from, to string) (held bool, manual []string, blocked boo
 				"state dir %s: its ownership record names state dir %q, which is not this destination; the source's record is kept, so fix or delete the destination record by hand", to, rec.StateDir)}, true
 		}
 		return true, nil, false
-	}
-	if filepath.Clean(srcRec.StateDir) != filepath.Clean(from) {
-		return false, []string{fmt.Sprintf(
-			"state dir %s: its ownership record names state dir %q, which is not this source; fix or delete the record by hand before the merge", from, srcRec.StateDir)}, true
 	}
 	srcRec.StateDir = to
 	if err := writeServerRecordFile(to, srcRec); err != nil {

@@ -2531,3 +2531,70 @@ func TestMigrateMergeCarriesRecordPastAbsentSourceMarker(t *testing.T) {
 		t.Errorf("readServerRecord = %v, want the merge to invent no record", err)
 	}
 }
+
+// TestMigrateMergeValidatesSourceOwnershipRecord proves a readable destination
+// record does not excuse a source record the merge cannot attribute. The merge
+// retires the source record once it finishes, so an unreadable or foreign
+// source record would be dropped with no manual step: validate the source
+// before the destination-success return and report it instead, keeping the
+// source in place for a retry.
+func TestMigrateMergeValidatesSourceOwnershipRecord(t *testing.T) {
+	tests := []struct {
+		name  string
+		seed  func(t *testing.T, dir string)
+		wants string
+	}{
+		{
+			name: "unreadable",
+			seed: func(t *testing.T, dir string) {
+				if err := os.WriteFile(filepath.Join(dir, serverRecordFile), []byte("{not json"), 0o600); err != nil {
+					t.Fatalf("write bad source record: %v", err)
+				}
+			},
+			wants: "parse ownership record",
+		},
+		{
+			name: "names another state dir",
+			seed: func(t *testing.T, dir string) {
+				writeServerRecordEndpoint(t, dir, filepath.Join(filepath.Dir(dir), "other"), "unix:///run/gc/other/rex.sock", 1234)
+			},
+			wants: "names state dir",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			base := migrateBase(t)
+			canonical := filepath.Join(base, "acme")
+			const sock = "unix:///run/gc/acme/rex.sock"
+			legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+			tc.seed(t, legacy)
+			if err := os.MkdirAll(canonical, 0o755); err != nil {
+				t.Fatalf("seed destination dir: %v", err)
+			}
+			writeServerRecordEndpoint(t, canonical, canonical, sock, 4321)
+
+			fake := migrateFake("acme")
+			clients := func(string, string) (rex.Client, bool) { return fake, true }
+			rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+			if err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			got := cityReport(t, rep, "acme")
+			if got.To != 0 || got.Blocked != "merge-fallback-state" {
+				t.Fatalf("merge = %+v, want it blocked on the source record", got)
+			}
+			if !strings.Contains(strings.Join(got.Manual, "; "), tc.wants) {
+				t.Errorf("manual = %v, want the source record reported", got.Manual)
+			}
+			if _, err := os.Stat(filepath.Join(legacy, serverRecordFile)); err != nil {
+				t.Errorf("the source record was retired without being validated: %v", err)
+			}
+			if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(migrateRecord("acme").Name); !ok {
+				t.Errorf("bindings left the source before its record was validated")
+			}
+			if keep, err := readServerRecord(canonical); err != nil || keep.PID != 4321 {
+				t.Errorf("the destination record changed: %+v, %v", keep, err)
+			}
+		})
+	}
+}
