@@ -86,6 +86,18 @@ type paneTextResult struct {
 	GateStop *startupGateStop
 }
 
+// carryLateStatusIntoReport copies a late status record's state and kind into
+// the ladder's report so the startup marker names the turn the ladder stopped
+// on instead of the idle record the confirmation poll left behind. It copies
+// only for a status-only late turn: a screen-only late turn has no status
+// record, so an unconditional copy would clear the report's state.
+func carryLateStatusIntoReport(report *NudgeReport, snap programStatusSnapshot, statusOnly bool) {
+	if !statusOnly {
+		return
+	}
+	report.State, report.Kind = snap.State, snap.Kind
+}
+
 // confirmSample is the screen the last confirmation poll observed, and whether
 // it observed one. A pane with a status record may never read the screen, so
 // the sample can be absent.
@@ -146,6 +158,7 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 			if kind, statusOnly := lateTurnVerdict(settledScreen, settledOK, p.observePane(ctx, req.Binding, snap)); kind == screen.LateTurn {
 				res.LateTurn = true
 				res.LateTurnStatusOnly = statusOnly
+				carryLateStatusIntoReport(&res.Report, snap, statusOnly)
 				return res
 			}
 			// The resend checks, in the table's published order (#239): the
