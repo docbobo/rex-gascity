@@ -192,7 +192,7 @@ func (p *Provider) deliverStartupNudge(ctx context.Context, name string, launch 
 			Backoffs:      p.nudge.startupNudgeBackoffs,
 			MaxRecoveries: startupNudgeRecoveries,
 			RetypeOnLost:  true,
-			Gate:          gate,
+			Gates:         []inputGate{gate},
 		})
 		p.recordStartupAttempts(&timing, res)
 		// A pre-submit or pre-resend stop: no submit key follows and no
@@ -204,7 +204,7 @@ func (p *Provider) deliverStartupNudge(ctx context.Context, name string, launch 
 		// own context, and a resend's read runs under the parent context: a
 		// parent cancel can arrive with the stop, and the stop keeps the
 		// readiness outcome the wait ended on (REQ-001 (b), (c)).
-		if res.GateStop != nil && res.GateStop.Point != gatePreWrite {
+		if res.GateStop != nil && res.GateStop.Point != inputPreWrite.String() {
 			p.finishStartupDelivery(ctx, name, binding, res)
 			return nil
 		}
@@ -504,13 +504,6 @@ func (p *Provider) recordStartupDeliveryUnconfirmed(ctx context.Context, binding
 // turn is the seed's submit.
 const startupLateTurnDetail = "late-turn: "
 
-// Startup dialog gate points (REQ-001).
-const (
-	gatePreWrite  = "pre-write"
-	gatePreSubmit = "pre-submit"
-	gatePreResend = "pre-resend"
-)
-
 // startupDialogSuspectSeed marks a gate match the seed's own echo may explain.
 const startupDialogSuspectSeed = "seed"
 
@@ -556,23 +549,39 @@ type startupDialogGate struct {
 	w *startupDialogWatch
 }
 
-func (g startupDialogGate) capped(parent context.Context) (context.Context, context.CancelFunc) {
-	return g.w.capped(parent)
+func (g startupDialogGate) spec() gateSpec {
+	return gateSpec{
+		name:   checkDialog,
+		points: []inputPoint{inputPreWrite, inputPreResend, inputPreSubmit},
+		caps:   true,
+	}
 }
 
-// check reads the screen tail before the input call at point. typed reports
-// that seed text may already be on screen (after the first write): a match the
-// seed alone would produce is then seed-ambiguous. It still stops the ladder,
-// because the gate cannot tell a real dialog from the seed's echo and must not
-// bypass a real one (REQ-005).
-func (g startupDialogGate) check(ctx context.Context, point string, typed bool) *startupGateStop {
+func (g startupDialogGate) capFirstAttempt(parent context.Context) (context.Context, context.CancelFunc, bool) {
+	ctx, cancel := g.w.capped(parent)
+	return ctx, cancel, true
+}
+
+// check reads the screen tail before the input call at call.point and answers
+// the startup dialog's stop, or goes ahead. typed reports that seed text may
+// already be on screen (after the first write): a match the seed alone would
+// produce is then seed-ambiguous. It still stops the ladder, because the gate
+// cannot tell a real dialog from the seed's echo and must not bypass a real one
+// (REQ-005).
+func (g startupDialogGate) check(ctx context.Context, call gateCall) gateOutcome {
+	stop := g.checkAt(ctx, call.point, call.typed)
+	return gateOutcome{Stop: stop != nil, Dialog: stop}
+}
+
+// checkAt is the dialog read itself.
+func (g startupDialogGate) checkAt(ctx context.Context, point inputPoint, typed bool) *startupGateStop {
 	text, err := g.p.paneScreen(ctx, g.b.SessionID, g.b.BlockID)
 	at := time.Now()
 	if err != nil {
 		if !g.w.seen {
 			return nil
 		}
-		return &startupGateStop{Point: point, Name: g.w.name, At: at}
+		return &startupGateStop{Point: point.String(), Name: g.w.name, At: at}
 	}
 	verdict := screen.Read(screen.Reading{
 		Screen:    text,
@@ -588,16 +597,17 @@ func (g startupDialogGate) check(ctx context.Context, point string, typed bool) 
 		if suspect {
 			tag = startupDialogSuspectSeed
 		}
-		g.w.sight(at, verdict.Dialog, verdict.Screen, point, tag)
-		return &startupGateStop{Point: point, Dialog: true, Name: verdict.Dialog, Suspect: suspect, At: at}
+		pointName := point.String()
+		g.w.sight(at, verdict.Dialog, verdict.Screen, pointName, tag)
+		return &startupGateStop{Point: pointName, Dialog: true, Name: verdict.Dialog, Suspect: suspect, At: at}
 	}
 	// A clear reply that returned at or after the hard stop is stale: the read
 	// was cut off there, and the CLI can decode a reply after its command
 	// ends. Treat it as a failed read, so the ladder types nothing (REQ-002).
 	// The hard stop bounds only the pre-write gate's reads ("resend" runs under
 	// ctx), so the check applies there alone.
-	if point == gatePreWrite && g.w.seen && !at.Before(g.w.hardStop) {
-		return &startupGateStop{Point: point, Name: g.w.name, At: at}
+	if point == inputPreWrite && g.w.seen && !at.Before(g.w.hardStop) {
+		return &startupGateStop{Point: point.String(), Name: g.w.name, At: at}
 	}
 	return nil
 }
@@ -607,7 +617,7 @@ func (g startupDialogGate) check(ctx context.Context, point string, typed bool) 
 // outcome stays as the wait left it (REQ-001).
 func (p *Provider) recordStartupGateStop(ctx context.Context, binding Binding, stop *startupGateStop) {
 	detail := "delivery failed: the seed was typed but not submitted, " + stop.reason()
-	if stop.Point == gatePreResend {
+	if stop.Point == inputPreResend.String() {
 		detail = "delivered but not confirmed: " + stop.reason() + " before a resend"
 	}
 	_ = p.SetMeta(ctx, string(binding.Name), StartupDeliveryUnconfirmedMetaKey, detail)

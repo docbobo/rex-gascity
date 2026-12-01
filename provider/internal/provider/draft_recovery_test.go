@@ -74,12 +74,12 @@ func TestEnterOnlyRecoveryIgnoresComposerDraftRefusal(t *testing.T) {
 	attachForDraftTest(fake, bd.BlockID)
 
 	res := p.deliverPaneText(ctx, paneTextRequest{
-		Binding:            bd,
-		Text:               "hello agent",
-		Mode:               NudgeModeImmediate,
-		Backoffs:           []time.Duration{time.Millisecond},
-		MaxRecoveries:      1,
-		GuardComposerDraft: true,
+		Binding:       bd,
+		Text:          "hello agent",
+		Mode:          NudgeModeImmediate,
+		Backoffs:      []time.Duration{time.Millisecond},
+		MaxRecoveries: 1,
+		Gates:         []inputGate{composerDraftGate{p: p, b: bd}},
 	})
 	if res.Err != nil {
 		t.Fatalf("deliver: %v, want the recovery to complete", res.Err)

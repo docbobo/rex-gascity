@@ -262,10 +262,11 @@ func (p *Provider) NudgeReport(ctx context.Context, name, text string, mode Nudg
 		return NudgeReport{}, err
 	}
 	// An ordinary nudge guards an attached pane's live composer draft; startup
-	// delivery leaves the field zero-valued so its ladder behavior does not
+	// delivery passes only its dialog gate, so its ladder behavior does not
 	// change (REQ-003, REQ-006).
 	res := p.deliverPaneText(ctx, paneTextRequest{
-		Binding: binding, Text: text, Mode: mode, GuardComposerDraft: true,
+		Binding: binding, Text: text, Mode: mode,
+		Gates: []inputGate{composerDraftGate{p: p, b: binding}},
 	})
 	return res.Report, res.Err
 }
