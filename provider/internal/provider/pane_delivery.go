@@ -75,7 +75,12 @@ type paneTextResult struct {
 	Err      error
 	Attempts []paneTextAttempt
 	LateTurn bool
-	Withheld bool
+	// LateTurnStatusOnly marks a late turn that only a program_status record
+	// reports: a turn is running, but the record cannot say which input
+	// started it. The ladder still stops (a second write would duplicate the
+	// seed), while the startup marker keeps the uncertainty (ADR-0038).
+	LateTurnStatusOnly bool
+	Withheld           bool
 	// GateStop is set when a startup dialog gate stopped the ladder before an
 	// input call.
 	GateStop *startupGateStop
@@ -138,8 +143,9 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 			if err != nil {
 				snap = programStatusSnapshot{}
 			}
-			if lateTurnVerdict(settledScreen, settledOK, p.observePane(ctx, req.Binding, snap)) == screen.LateTurn {
+			if kind, statusOnly := lateTurnVerdict(settledScreen, settledOK, p.observePane(ctx, req.Binding, snap)); kind == screen.LateTurn {
 				res.LateTurn = true
+				res.LateTurnStatusOnly = statusOnly
 				return res
 			}
 			// The resend checks, in the table's published order (#239): the
@@ -207,11 +213,15 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 			return res
 		}
 		// A recovery retype stopped because its own baseline read found a turn
-		// that started after the pre-recovery sample. The earlier submit landed,
-		// so this is the same stop as a turn that started after the
-		// confirmation window: no further input, and no unconfirmed marker.
+		// that started after the pre-recovery sample. No further input follows:
+		// the earlier submit may have landed, and a second write would duplicate
+		// it. A working record alone cannot say which input started that turn (a
+		// person attached to the pane or a concurrent nudge starts one too), so
+		// the caller keeps the startup marker instead of claiming the seed
+		// landed (ADR-0038).
 		if errors.Is(err, errRecoveryTurnStarted) {
 			res.LateTurn = true
+			res.LateTurnStatusOnly = true
 			return res
 		}
 		if err != nil {
@@ -231,8 +241,9 @@ var errBeforeTyping = errors.New("before typing")
 
 // errRecoveryTurnStarted marks a recovery retype refused because the attempt's
 // own baseline read found a turn that had started since the pre-recovery
-// sample. The text is already in the pane and submitted, so the ladder reports
-// a late turn instead of typing the seed a second time (docbobo/rex-gascity#335).
+// sample. The text may already be in the pane, so the ladder reports a late
+// turn instead of typing the seed a second time; the record alone does not
+// prove whose turn it is (docbobo/rex-gascity#335, ADR-0038).
 var errRecoveryTurnStarted = errors.New("recovery turn started")
 
 // deliverPaneTextOnce is one try of the ladder against an already-resolved

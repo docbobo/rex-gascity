@@ -464,6 +464,24 @@ func (p *Provider) recordStartupNudgeWithheld(ctx context.Context, binding Bindi
 	_ = p.SetMeta(ctx, string(binding.Name), StartupDeliveryUnconfirmedMetaKey, "withheld: "+why)
 }
 
+// recordStartupLateTurnUnconfirmed keeps GC_STARTUP_DELIVERY_UNCONFIRMED when
+// the ladder stopped on a program_status record alone. The marker says a turn
+// is running, so an operator who reads it can check the pane before resending;
+// it does not claim the seed landed, because the record cannot say which input
+// started that turn. Best effort; a metadata failure must not turn a live start
+// into a failure.
+func (p *Provider) recordStartupLateTurnUnconfirmed(ctx context.Context, binding Binding, report NudgeReport) {
+	detail := startupLateTurnDetail + "a turn started while the ladder waited; the seed may not be in that turn"
+	if report.State != "" {
+		detail += " (state=" + report.State
+		if report.Kind != "" {
+			detail += ", kind=" + report.Kind
+		}
+		detail += ")"
+	}
+	_ = p.SetMeta(ctx, string(binding.Name), StartupDeliveryUnconfirmedMetaKey, detail)
+}
+
 // recordStartupDeliveryUnconfirmed leaves a durable marker on the pane after a
 // startup nudge could not be confirmed. The marker is best effort; a metadata
 // write failure must not turn a live start into a failure.
@@ -480,6 +498,11 @@ func (p *Provider) recordStartupDeliveryUnconfirmed(ctx context.Context, binding
 	}
 	_ = p.SetMeta(ctx, string(binding.Name), StartupDeliveryUnconfirmedMetaKey, detail)
 }
+
+// startupLateTurnDetail prefixes the marker when the ladder stopped on a
+// turn a program_status record reports, without evidence that the record's
+// turn is the seed's submit.
+const startupLateTurnDetail = "late-turn: "
 
 // Startup dialog gate points (REQ-001).
 const (
@@ -613,10 +636,16 @@ func (p *Provider) finishStartupDelivery(ctx context.Context, name string, bindi
 	case res.GateStop != nil:
 		// A pre-submit or pre-resend stop (the caller handles pre-write).
 		p.recordStartupGateStop(ctx, binding, res.GateStop)
-	case res.LateTurn:
-		// The turn started after the confirmation window: the earlier submit
-		// landed, so a resend would enqueue a second copy.
+	case res.LateTurn && !res.LateTurnStatusOnly:
+		// The screen the settled sample did not show proves the seed's own
+		// draft gave way to a turn, so the earlier submit landed; a resend
+		// would enqueue a second copy and the marker is stale.
 		p.clearStartupDeliveryUnconfirmed(ctx, name)
+	case res.LateTurn:
+		// A status record reports a turn, but it cannot say which input
+		// started it. Stop the resend and keep the marker: for a named session
+		// it is the only signal that the seed may not have landed (ADR-0038).
+		p.recordStartupLateTurnUnconfirmed(ctx, binding, res.Report)
 	case res.Withheld:
 		// A pane reading a secret got nothing typed (#48).
 		p.recordStartupNudgeWithheld(ctx, binding, startupSecretReadWhy)
