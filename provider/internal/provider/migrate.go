@@ -420,13 +420,25 @@ func effectiveCity(dir, decoded string) string {
 func cityVersionPath(dir string) string { return filepath.Join(dir, stateVersionFile) }
 
 // readCityVersion returns a city's recorded version, 0 when the marker is
-// absent. A non-numeric marker is an error, not a guess.
+// absent. A marker that is not a regular file is an error, not a read: opening
+// a FIFO with no writer blocks, which would stall the whole run before it could
+// report the obstruction or reach the remaining cities. A non-numeric marker is
+// an error too, not a guess.
 func readCityVersion(dir string) (int, error) {
 	path := cityVersionPath(dir)
-	data, err := os.ReadFile(path)
+	// Lstat, not Stat: a link is not the marker this build writes, and following
+	// it may reach a FIFO that blocks the read this check exists to avoid.
+	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil
 	}
+	if err != nil {
+		return 0, fmt.Errorf("migrate: stat %s: %w", path, err)
+	}
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("migrate: %s is not a regular file (%s)", path, info.Mode())
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, fmt.Errorf("migrate: read %s: %w", path, err)
 	}
