@@ -721,10 +721,21 @@ func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 // usable record afterwards; a record that cannot be carried is reported as
 // manual work and leaves the source attributable, never dropped.
 func carryServerRecord(from, to string) (held bool, manual []string, blocked bool) {
-	src := filepath.Join(from, serverRecordFile)
 	dst := filepath.Join(to, serverRecordFile)
-	if !fileExists(src) {
+	// Read the source marker instead of testing its presence: a presence test
+	// that follows the entry reports a directory or FIFO named rex-server.json
+	// as absent. The merge would then move the bindings and leave the marker
+	// entry behind, and the source would stop identifying the city, so
+	// CityServerAddress reads the city as having no owned server instead of
+	// unresolved ownership. Only ErrNoServerRecord means the source carries no
+	// record; any other marker is manual work before the bindings move.
+	srcRec, srcErr := readServerRecord(from)
+	if errors.Is(srcErr, ErrNoServerRecord) {
 		return fileExists(dst), nil, false
+	}
+	if srcErr != nil {
+		return false, []string{fmt.Sprintf(
+			"state dir %s: %v; the ownership record is not carried, so repair or remove it by hand before the merge", from, srcErr)}, true
 	}
 	// A destination record is canonical, the same rule every other store
 	// follows, but only when it is usable. A record that does not decode, or
@@ -743,17 +754,12 @@ func carryServerRecord(from, to string) (held bool, manual []string, blocked boo
 		}
 		return true, nil, false
 	}
-	rec, err := readServerRecord(from)
-	if err != nil {
+	if filepath.Clean(srcRec.StateDir) != filepath.Clean(from) {
 		return false, []string{fmt.Sprintf(
-			"state dir %s: %v; the ownership record is not carried, so repair or remove it by hand before the merge", from, err)}, true
+			"state dir %s: its ownership record names state dir %q, which is not this source; fix or delete the record by hand before the merge", from, srcRec.StateDir)}, true
 	}
-	if filepath.Clean(rec.StateDir) != filepath.Clean(from) {
-		return false, []string{fmt.Sprintf(
-			"state dir %s: its ownership record names state dir %q, which is not this source; fix or delete the record by hand before the merge", from, rec.StateDir)}, true
-	}
-	rec.StateDir = to
-	if err := writeServerRecordFile(to, rec); err != nil {
+	srcRec.StateDir = to
+	if err := writeServerRecordFile(to, srcRec); err != nil {
 		return false, []string{fmt.Sprintf("state dir %s: carry the ownership record into %s: %v", from, to, err)}, true
 	}
 	return true, nil, false

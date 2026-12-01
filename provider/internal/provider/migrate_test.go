@@ -2470,3 +2470,64 @@ func TestMigrateMergeReportsForeignDestinationOwnershipRecord(t *testing.T) {
 		t.Errorf("carried record = %+v, %v; want state_dir %q pid 4321", rec, err, canonical)
 	}
 }
+
+// TestMigrateMergeReportsDirectoryOwnershipMarker proves a source marker that
+// is an entry but not a regular file is manual work, not absence. A presence
+// test that treats a directory named rex-server.json as no record lets the
+// merge move the bindings and leave the marker entry behind: the source then
+// stops identifying the city, so CityServerAddress reads the city as having no
+// owned server instead of unresolved ownership, and the live-label step probes
+// the shared server.
+func TestMigrateMergeReportsDirectoryOwnershipMarker(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	marker := filepath.Join(legacy, serverRecordFile)
+	if err := os.Mkdir(marker, 0o755); err != nil {
+		t.Fatalf("seed directory marker: %v", err)
+	}
+
+	p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
+	res, err := stepMergeFallbackState(context.Background(), p)
+	if err != nil || !res.Retry {
+		t.Fatalf("merge = %+v, %v; want the directory marker left as manual, retryable work", res, err)
+	}
+	if !strings.Contains(strings.Join(res.Manual, "; "), "not a regular file") {
+		t.Errorf("manual = %v, want the non-regular ownership marker reported", res.Manual)
+	}
+	if info, err := os.Lstat(marker); err != nil || !info.IsDir() {
+		t.Errorf("the directory marker was replaced or removed: %v, %v", info, err)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(migrateRecord("acme").Name); !ok {
+		t.Errorf("bindings left the source behind a non-regular ownership marker")
+	}
+	if fileExists(filepath.Join(canonical, serverRecordFile)) {
+		t.Errorf("a directory marker was carried into %s", canonical)
+	}
+	// The source still identifies the city, so its marker entry is recorded but
+	// settles nothing: the address stays unknown rather than absent.
+	if addr := CityServerAddress(canonical, "acme"); !addr.Recorded || addr.Known {
+		t.Errorf("CityServerAddress = %+v, want recorded but unknown ownership", addr)
+	}
+}
+
+// TestMigrateMergeCarriesRecordPastAbsentSourceMarker proves the fix keeps
+// merges whose source carries no ownership marker at all: absence is still the
+// one ErrNoServerRecord case, so the bindings move and the city finishes.
+func TestMigrateMergeCarriesRecordPastAbsentSourceMarker(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+
+	p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
+	res, err := stepMergeFallbackState(context.Background(), p)
+	if err != nil || res.Retry || len(res.Manual) != 0 {
+		t.Fatalf("merge = %+v, %v; want a source with no marker merged without manual work", res, err)
+	}
+	if dirExists(legacy) {
+		t.Errorf("fallback dir %s still exists after the merge", legacy)
+	}
+	if _, err := readServerRecord(canonical); !errors.Is(err, ErrNoServerRecord) {
+		t.Errorf("readServerRecord = %v, want the merge to invent no record", err)
+	}
+}
