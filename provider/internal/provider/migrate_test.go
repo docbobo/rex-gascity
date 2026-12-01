@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -207,6 +208,41 @@ func TestMigrateCitiesKeepsGoingWhenMarkerUnreadable(t *testing.T) {
 	}
 	if got, _ := readCityVersion(betaDir); got != StateVersion {
 		t.Errorf("beta marker on disk = %d, want %d", got, StateVersion)
+	}
+}
+
+// TestMigrateCitiesReportsUnreadableBindingsDespiteMarker proves a marker does
+// not short-circuit the binding inspection: a city already at the newest
+// version whose bindings path cannot be listed is reported as unreadable
+// instead of passing as up to date with no steps to run.
+func TestMigrateCitiesReportsUnreadableBindingsDespiteMarker(t *testing.T) {
+	base := migrateBase(t)
+	dir := filepath.Join(base, "gamma")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	if err := os.WriteFile(cityVersionPath(dir), []byte(fmt.Sprintf("%d\n", StateVersion)), 0o644); err != nil {
+		t.Fatalf("write marker: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bindings"), nil, 0o644); err != nil {
+		t.Fatalf("write bindings file: %v", err)
+	}
+
+	rep, err := MigrateCities(context.Background(), func(string, string) (rex.Client, bool) {
+		return faketest.New(), true
+	}, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	gamma := cityReport(t, rep, "gamma")
+	if gamma.Err == "" {
+		t.Errorf("gamma report has no error: %+v", gamma)
+	}
+	if gamma.From != 0 || gamma.To != 0 || len(gamma.Steps) != 0 {
+		t.Errorf("gamma = %+v, want untouched with an error", gamma)
+	}
+	if !rep.Failed() {
+		t.Error("report Failed() = false, want true while a city's bindings cannot be read")
 	}
 }
 
