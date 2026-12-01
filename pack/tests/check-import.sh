@@ -56,6 +56,11 @@ rm -rf "$src/tests"
 set_version "$src/pack.toml" "$version"
 
 git -C "$src" init -q
+# The fixture repository is scratch state: signing it proves nothing, and the
+# developer's global commit.gpgsign/tag.gpgsign must not decide whether the
+# check runs. A keyless host would otherwise fail the tag.
+git -C "$src" config commit.gpgsign false
+git -C "$src" config tag.gpgsign false
 git -C "$src" add -A
 git -C "$src" -c user.email=check@example.invalid -c user.name=check \
   commit -qm "pack $version"

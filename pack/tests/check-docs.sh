@@ -43,15 +43,39 @@ fail() {
 [ -f "$uidoc" ] || fail "docs/rex-gascity-ui.md does not exist"
 command -v gc >/dev/null 2>&1 || fail "gc is not on PATH"
 command -v git >/dev/null 2>&1 || fail "git is not on PATH"
-# Only the gc and git binaries, never their directories: gc's directory may
-# hold the developer's gc-runtime-rex, which install.sh must not see.
-tool_path=/usr/bin:/bin:/usr/sbin:/sbin
-
 tmpdir=${TMPDIR:-/tmp}; tmpdir=${tmpdir%/}
 work=$(mktemp -d "$tmpdir/check-docs.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$work/tools" "$work/releases" "$work/tree"
+
+# The fence PATH holds the fixture tools, then the POSIX tools, and never the
+# developer's rex or provider: the fake rex and the pack's shipped shim must
+# answer. A distribution keeps those tools in /usr/bin, but NixOS keeps them in
+# the store, so mirror the running PATH into one directory of symlinks. rex,
+# the provider shim and gc are skipped: gc is symlinked into $work/tools below,
+# so only its binary, never its directory, reaches a fence.
+tool_bin=$work/toolbin
+mkdir -p "$tool_bin"
+_old_ifs=$IFS
+IFS=:
+for _dir in $PATH; do
+  [ -n "$_dir" ] || continue
+  case $_dir in
+    /*) ;;
+    *) _dir=$(CDPATH='' cd -- "$_dir" 2>/dev/null && pwd) || continue ;;
+  esac
+  [ -d "$_dir" ] || continue
+  for _exe in "$_dir"/*; do
+    [ -f "$_exe" ] && [ -x "$_exe" ] || continue
+    _name=${_exe##*/}
+    case $_name in rex|rex-*|gc|gc-runtime-rex) continue ;; esac
+    [ -e "$tool_bin/$_name" ] && continue
+    ln -s "$_exe" "$tool_bin/$_name" 2>/dev/null || true
+  done
+done
+IFS=$_old_ifs
+tool_path=$tool_bin:/usr/bin:/bin:/usr/sbin:/sbin
 ln -s "$(command -v gc)" "$work/tools/gc"
 ln -s "$(command -v git)" "$work/tools/git"
 
@@ -192,6 +216,11 @@ release() { # release <version>
 }
 
 git init -q "$work/tree" || fail "cannot init the fixture repository"
+# The fixture repository is scratch state: signing it proves nothing, and the
+# developer's global commit.gpgsign/tag.gpgsign must not decide whether the
+# check runs. A keyless host would otherwise fail the tag.
+git -C "$work/tree" config commit.gpgsign false
+git -C "$work/tree" config tag.gpgsign false
 for version in "$base" "$next"; do
   release "$version"
 done
