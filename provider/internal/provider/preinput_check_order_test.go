@@ -13,14 +13,19 @@ import (
 // behavior change (a6f7d5b, 8f5c9b0, 11af6ce, 94d387e each moved them).
 
 // stubGate stands in for the startup dialog gate so the dialog step in the
-// pre-resend order is listed.
+// pre-write and pre-resend orders is listed.
 type stubGate struct{}
 
-func (stubGate) capped(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithCancel(parent)
+func (stubGate) spec() gateSpec {
+	return gateSpec{name: checkDialog, points: []inputPoint{inputPreWrite, inputPreResend, inputPreSubmit}, caps: true}
 }
 
-func (stubGate) check(context.Context, string, bool) *startupGateStop { return nil }
+func (stubGate) capFirstAttempt(parent context.Context) (context.Context, context.CancelFunc, bool) {
+	ctx, cancel := context.WithCancel(parent)
+	return ctx, cancel, false
+}
+
+func (stubGate) check(context.Context, gateCall) gateOutcome { return gateOutcome{} }
 
 // names returns the checks a context builds, in order.
 func names(p *Provider, c preInputContext) []string {
@@ -52,7 +57,8 @@ func TestPreInputCheckOrder(t *testing.T) {
 		want  []string
 	}{
 		// The first write runs every pre-input check, with the secret guard
-		// once on either side of the draft gate (REQ-011).
+		// once on either side of the draft gate (REQ-011) and the dialog gate
+		// reading right before the write (REQ-001).
 		{inputPreWrite, []string{
 			checkText,
 			checkPoolClaim,
@@ -60,6 +66,7 @@ func TestPreInputCheckOrder(t *testing.T) {
 			checkSecret,
 			checkDraftGate,
 			checkSecret,
+			checkDialog,
 		}},
 		// Before a resend's clear key: the late-turn read has already run, then
 		// the secret guard, then the dialog gate (#48, REQ-001).
@@ -72,11 +79,10 @@ func TestPreInputCheckOrder(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.point.String(), func(t *testing.T) {
 			equalNames(t, names(p, preInputContext{
-				point:      c.point,
-				waitMode:   true,
-				guardDraft: true,
-				poolClaim:  true,
-				gate:       stubGate{},
+				point:     c.point,
+				waitMode:  true,
+				poolClaim: true,
+				gates:     []inputGate{composerDraftGate{}, stubGate{}},
 			}), c.want)
 		})
 	}
@@ -91,8 +97,8 @@ func TestPreInputCheckSecretRunsAfterDraftSettle(t *testing.T) {
 	var secretAt []int
 	draftAt := -1
 	for i, check := range p.preInputChecks(preInputContext{
-		point:      inputPreWrite,
-		guardDraft: true,
+		point: inputPreWrite,
+		gates: []inputGate{composerDraftGate{}},
 	}) {
 		switch check.name {
 		case checkSecret:
@@ -118,7 +124,7 @@ func TestPreInputCheckSkipsWhatThePointDoesNotNeed(t *testing.T) {
 	p := &Provider{}
 	// An ordinary nudge with the draft guard: no claim, no Wait gate, no
 	// dialog gate.
-	equalNames(t, names(p, preInputContext{point: inputPreWrite, guardDraft: true}),
+	equalNames(t, names(p, preInputContext{point: inputPreWrite, gates: []inputGate{composerDraftGate{}}}),
 		[]string{checkText, checkSecret, checkDraftGate, checkSecret})
 	// Without the draft guard: text and the secret guard only.
 	equalNames(t, names(p, preInputContext{point: inputPreWrite}),

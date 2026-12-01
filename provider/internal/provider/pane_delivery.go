@@ -38,13 +38,11 @@ type paneTextRequest struct {
 	// prompt, and an empty composer. A pane that may still hold the text is
 	// never retyped (gcrex-2diucls).
 	RetypeOnLost bool
-	// Gate, when non-nil, is checked right before input reaches the pane.
-	// Startup delivery passes its dialog gate; ordinary nudges pass none, so
-	// their behavior does not change (#205, REQ-001).
-	Gate inputGate
-	// GuardComposerDraft, when true, refuses to type onto an attached pane
-	// whose live composer holds a draft. Startup delivery leaves it false.
-	GuardComposerDraft bool
+	// Gates are checked right before input reaches the pane, at every point
+	// their spec applies to. Startup delivery passes its dialog gate; an
+	// ordinary nudge passes the composer draft gate, so each carries its own
+	// behavior (#205, REQ-001, ADR-0022).
+	Gates []inputGate
 }
 
 // attemptKind says what one ladder attempt does to the pane. attemptType types
@@ -106,16 +104,15 @@ type confirmSample struct {
 	ok     bool
 }
 
-// inputGate is checked right before input reaches the pane. The startup dialog
-// gate (nudge_delivery.go) is the one implementation.
-type inputGate interface {
-	// capped returns the context for the first attempt's reads up to and
-	// including its pre-write check (the hard stop after a sighting).
-	capped(parent context.Context) (context.Context, context.CancelFunc)
-	// check reads the pane before the input call at point and returns a stop,
-	// or nil to go ahead. typed reports that seed text may already be on
-	// screen, so a match may be the seed's echo.
-	check(ctx context.Context, point string, typed bool) *startupGateStop
+// paneAttempt is one try of the ladder: the caller's request, the attempt
+// number and kind, and the observations the attempt fills for the resend
+// ladder.
+type paneAttempt struct {
+	req    paneTextRequest
+	n      int
+	kind   attemptKind
+	sample *confirmSample
+	base   *paneObservation
 }
 
 // deliverPaneText runs the shared pane-delivery ladder: one gated write,
@@ -176,7 +173,7 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 				name:    string(req.Binding.Name),
 				binding: req.Binding,
 				readCtx: ctx,
-				gate:    req.Gate,
+				gates:   req.Gates,
 				typed:   true,
 			}))
 			if err != nil {
@@ -205,7 +202,13 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 				}
 			}
 		}
-		report, err := p.deliverPaneTextOnce(ctx, req.Binding, req.Text, req.Mode, req.Gate, req.GuardComposerDraft, attempt, &sample, kind, &base)
+		report, err := p.deliverPaneTextOnce(ctx, paneAttempt{
+			req:    req,
+			n:      attempt,
+			kind:   kind,
+			sample: &sample,
+			base:   &base,
+		})
 		res.Report, res.Err = report, err
 		res.Attempts = append(res.Attempts, paneTextAttempt{Attempt: attempt, Backoff: backoff, Report: report, Err: err})
 		// A startup dialog gate stopped the attempt before an input call: no
@@ -265,7 +268,9 @@ var errRecoveryTurnStarted = errors.New("recovery turn started")
 // deadline, and the confirmation poll. It takes a binding, not a name, so
 // startup delivery types into the pane it launched, not whatever a name
 // lookup resolves to after a concurrent stop and start of the same name.
-func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, text string, mode NudgeMode, gate inputGate, guardComposerDraft bool, attempt int, sample *confirmSample, kind attemptKind, base *paneObservation) (NudgeReport, error) {
+func (p *Provider) deliverPaneTextOnce(ctx context.Context, a paneAttempt) (NudgeReport, error) {
+	binding, text, mode := a.req.Binding, a.req.Text, a.req.Mode
+	attempt, kind, sample, base := a.n, a.kind, a.sample, a.base
 	name := string(binding.Name)
 	// Startup delivery enters here without NudgeReport, so the UTF-8 check
 	// runs again: no caller can type corrupted text.
@@ -274,10 +279,7 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 	} // After a startup dialog sighting the first attempt's pool-claim probe and
 	// its reads up to and including the pre-write gate run under the hard stop
 	// (REQ-002). Every other call keeps ctx.
-	readCtx, releaseCap := ctx, context.CancelFunc(func() {})
-	if gate != nil && attempt == 1 {
-		readCtx, releaseCap = gate.capped(ctx)
-	}
+	readCtx, releaseCap := capFirstAttempt(ctx, a.req.Gates, attempt)
 	defer releaseCap()
 	// gc's stalled-claim backstop re-arms the fallback pool-claim nudge for a
 	// pool slot whose routed trigger bead changes while the seat is still on
@@ -326,34 +328,6 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 		return NudgeReport{State: baseline.State, Kind: baseline.Kind}, errRecoveryTurnStarted
 	}
 
-	// The pre-write checks, in the one published order (#239): the secret
-	// guard, then the attached-only composer-draft gate, then the post-settle
-	// secret re-check. The busy/blocked checks above keep their own returns
-	// (a blocked pane reports its kind). A pane reading a secret must not
-	// receive the text: it would be submitted as a password attempt (#48);
-	// the guard runs right before the baseline read and the write, to keep the
-	// check-then-write window short, and a failed read fails open. The draft
-	// gate samples the rendered screen even when a program_status record
-	// exists (REQ-002); an unknown reading never refuses (REQ-012); a
-	// non-attached pane skips it (REQ-003); and after a settle window the
-	// secret guard runs again (REQ-011).
-	// A secret read stops every attempt, including an Enter-only recovery: the
-	// recovery types nothing, so its Enter would submit the seed the first
-	// write already left on screen, and into a password prompt that is a
-	// password attempt (#48). A composer-draft refusal keeps its existing
-	// scope: it stops a typed attempt only, because the draft it reports is
-	// the very text a recovery Enter submits.
-	if err := p.runInputChecks(readCtx, p.preInputChecks(preInputContext{
-		point:      inputPreWrite,
-		name:       name,
-		binding:    binding,
-		readCtx:    readCtx,
-		guardDraft: guardComposerDraft,
-	})); err != nil && (kind == attemptType || errors.Is(err, ErrSecretRead)) {
-		return NudgeReport{State: baseline.State, Kind: baseline.Kind},
-			classifyInput(inputNudge, stageGate, err)
-	}
-
 	// Without a program_status record, the pane's rendered output is the only
 	// available confirmation signal. turnBaseline reads it now, before typing.
 	// An Enter-only recovery reuses the baseline read before the first write:
@@ -369,30 +343,73 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 		}
 	}
 
-	// The startup dialog gate reads the screen tail right before the write: pre-
-	// write on the first attempt, the second pre-resend check on a resend,
-	// where seed text may already be on screen (REQ-001). Ordinary nudges pass
-	// no gate. The read runs under readCtx, so the hard stop bounds it only on
-	// the first attempt; a resend's read keeps ctx.
-	var stop *startupGateStop
-	if gate != nil {
-		point, typed := gatePreWrite, false
-		if attempt > 1 {
-			point, typed = gatePreResend, true
+	// The pre-write checks, in the one published order (#239): the secret
+	// guard, then the gates that apply at this point in the caller's order (the
+	// attached-only composer draft gate with its post-settle secret re-check,
+	// then the startup dialog gate). The busy/blocked checks above keep their
+	// own returns (a blocked pane reports its kind). A pane reading a secret
+	// must not receive the text: it would be submitted as a password attempt
+	// (#48); the guard runs right before the write, to keep the check-then-write
+	// window short, and a failed read fails open. The draft gate samples the
+	// rendered screen even when a program_status record exists (REQ-002); an
+	// unknown reading never refuses (REQ-012); a non-attached pane skips it
+	// (REQ-003); and after a settle window the secret guard runs again
+	// (REQ-011). The dialog gate reads the screen tail right before the write:
+	// at the pre-write point on the first attempt, at the pre-resend point on a
+	// resend, where seed text may already be on screen (REQ-001).
+	// A secret read stops every attempt, including an Enter-only recovery: the
+	// recovery types nothing, so its Enter would submit the seed the first
+	// write already left on screen, and into a password prompt that is a
+	// password attempt (#48). A composer-draft refusal keeps its existing
+	// scope: it stops a typed attempt only, because the draft it reports is
+	// the very text a recovery Enter submits.
+	// A dialog stop on a resend outranks a parent cancel: the first seed was
+	// already typed and submitted, so the wire reports the gate's stop and the
+	// startup caller keeps the readiness outcome it reached (REQ-001 (c)). On
+	// the first write the cancel is checked after the gate read, so a parent
+	// cancel during that read never maps to dialog-unresolved (REQ-002), and a
+	// cancel is not a send failure: it stays a plain error (exit 1), never
+	// classified (#43 REQ-010).
+	// A resend's gate rows run at the pre-resend point, before the resend's own
+	// input call (REQ-001, REQ-005); the base rows keep their order.
+	gatePoint := inputPreWrite
+	if attempt > 1 {
+		gatePoint = inputPreResend
+	}
+	gateErr := p.runInputChecks(readCtx, p.preInputChecks(preInputContext{
+		point:     inputPreWrite,
+		gatePoint: gatePoint,
+		name:      name,
+		binding:   binding,
+		readCtx:   readCtx,
+		gates:     a.req.Gates,
+		typed:     attempt > 1,
+	}))
+	// The hard stop bounds only the reads up to and including the gate read.
+	releaseCap()
+	if gateErr != nil {
+		// A dialog stop ends every attempt, including an Enter-only recovery:
+		// the recovery types nothing, so its Enter would press the dialog's
+		// selected option (REQ-001, REQ-005). The secret read stops it too: its
+		// Enter would submit the seed the first write left on screen into a
+		// password prompt (#48). A composer-draft refusal stops a typed attempt
+		// only, because the draft it reports is the text a recovery Enter
+		// submits.
+		var stop *startupGateStop
+		if errors.As(gateErr, &stop) {
+			if attempt > 1 {
+				return NudgeReport{State: baseline.State, Kind: baseline.Kind}, stop
+			}
+			if err := ctx.Err(); err != nil {
+				return NudgeReport{State: baseline.State, Kind: baseline.Kind}, fmt.Errorf("nudge %s: %w: %w", name, errBeforeTyping, err)
+			}
+			return NudgeReport{State: baseline.State, Kind: baseline.Kind}, stop
 		}
-		stop = gate.check(readCtx, point, typed)
-		releaseCap()
+		if kind == attemptType || errors.Is(gateErr, ErrSecretRead) {
+			return NudgeReport{State: baseline.State, Kind: baseline.Kind},
+				classifyInput(inputNudge, stageGate, gateErr)
+		}
 	}
-	// A stop on a resend outranks a parent cancel: the first seed was already
-	// typed and submitted, so the wire reports the gate's stop and the startup
-	// caller keeps the readiness outcome it reached (REQ-001 (c)).
-	if attempt > 1 && stop != nil {
-		return NudgeReport{State: baseline.State, Kind: baseline.Kind}, stop
-	}
-	// A cancel here is not a send failure: it stays a plain error (exit 1),
-	// never classified (#43 REQ-010). On the first write it is checked after
-	// the gate read, so a parent cancel during that read outranks the gate's
-	// stop and never maps to dialog-unresolved (REQ-002).
 	if err := ctx.Err(); err != nil {
 		if attempt > 1 {
 			// The ladder already wrote and submitted the first seed, so this
@@ -400,9 +417,6 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 			return NudgeReport{State: baseline.State, Kind: baseline.Kind}, fmt.Errorf("nudge %s: %w", name, err)
 		}
 		return NudgeReport{State: baseline.State, Kind: baseline.Kind}, fmt.Errorf("nudge %s: %w: %w", name, errBeforeTyping, err)
-	}
-	if stop != nil {
-		return NudgeReport{State: baseline.State, Kind: baseline.Kind}, stop
 	}
 	// One deadline covers the write and the Enter. It starts once the gate is
 	// clear, so the gate read cannot consume the submit budget, and the parent
@@ -436,15 +450,21 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 	submitDeadline, _ := submitCtx.Deadline()
 	enterCtx, cancelEnter := context.WithDeadline(context.WithoutCancel(ctx), submitDeadline)
 	defer cancelEnter()
-	// The pre-submit gate runs under the submit key's own context: a parent
-	// cancel after the write neither fails the read nor blocks the key, and
-	// the submit deadline bounds both. A read cut off by that deadline is a
-	// failed read (REQ-001). The ladder runs no table check between the write
-	// and the key: #239 keeps that behavior, so there is no pre-submit point.
-	if gate != nil {
-		if stop := gate.check(enterCtx, gatePreSubmit, true); stop != nil {
-			return NudgeReport{State: baseline.State, Kind: baseline.Kind, Write: writeDur}, stop
-		}
+	// The startup dialog gate's pre-submit read runs under the submit key's own
+	// context: a parent cancel after the write neither fails the read nor blocks
+	// the key, and the submit deadline bounds both. A read cut off by that
+	// deadline is a failed read (REQ-001). No other check runs between the
+	// write and the key: #239 keeps that step's order, and asks only the gates
+	// that apply there.
+	if err := p.runInputChecks(enterCtx, p.preInputChecks(preInputContext{
+		point:   inputPreSubmit,
+		name:    name,
+		binding: binding,
+		readCtx: enterCtx,
+		gates:   a.req.Gates,
+		typed:   true,
+	})); err != nil {
+		return NudgeReport{State: baseline.State, Kind: baseline.Kind, Write: writeDur}, err
 	}
 	if err := p.client.SendKeys(enterCtx, binding.SessionID, binding.BlockID, submitKey); err != nil {
 		p.recordNudgeSubmitFailure(binding, err)
@@ -585,46 +605,36 @@ func (draftRefusalError) Error() string {
 
 func (draftRefusalError) Unwrap() error { return ErrNudgeBusy }
 
-// draftGateOutcome is one gate run's result. Refused means the nudge must not
-// be typed; Reason is an unknown/read-error explanation to record (empty when
-// there is nothing to record); Waited reports that the settle window elapsed,
-// so the write must re-run the secret guard (REQ-011).
-type draftGateOutcome struct {
-	Waited  bool
-	Refused bool
-	Reason  string
-}
-
 // guardComposerDraft samples the composer of an attached pane and reports
 // whether the nudge must be refused. It reads attachment twice (before the
 // first sample and after the settle window), so a detach narrows the gate to
 // the screen: a draft that appeared while the gate waited is still in the
 // pane, and the write would append to it and submit it, so the refusal stands
 // (gcrex-kut71ba, ADR-0039).
-func (p *Provider) guardComposerDraft(ctx context.Context, b Binding) draftGateOutcome {
+func (p *Provider) guardComposerDraft(ctx context.Context, b Binding) gateOutcome {
 	attached, err := p.attached(ctx, b)
 	if err != nil {
-		return draftGateOutcome{Reason: "attachment read failed: " + err.Error()}
+		return gateOutcome{Reason: "attachment read failed: " + err.Error()}
 	}
 	if !attached {
-		return draftGateOutcome{}
+		return gateOutcome{}
 	}
 	rest, ok, err := p.sampleComposer(ctx, b)
 	switch {
 	case err != nil:
-		return draftGateOutcome{Reason: "composer capture failed: " + err.Error()}
+		return gateOutcome{Reason: "composer capture failed: " + err.Error()}
 	case !ok:
-		return draftGateOutcome{Reason: "no recognized live prompt on screen"}
+		return gateOutcome{Reason: "no recognized live prompt on screen"}
 	case rest != "":
-		return draftGateOutcome{Refused: true}
+		return gateOutcome{Stop: true}
 	}
 	if !p.sleepDraftSettle(ctx, p.nudge.draftSettleWindow) {
 		// The parent ended during the pause; the write path reports the cancel.
-		return draftGateOutcome{Waited: true}
+		return gateOutcome{Waited: true}
 	}
 	attached, err = p.attached(ctx, b)
 	if err != nil {
-		return draftGateOutcome{Waited: true, Reason: "attachment read failed: " + err.Error()}
+		return gateOutcome{Waited: true, Reason: "attachment read failed: " + err.Error()}
 	}
 	// The sample runs whether or not the human is still attached. A detach ends
 	// the gate for an empty pane, never for text it already saw appear: the
@@ -634,17 +644,17 @@ func (p *Provider) guardComposerDraft(ctx context.Context, b Binding) draftGateO
 	rest, ok, err = p.sampleComposer(ctx, b)
 	switch {
 	case rest != "":
-		return draftGateOutcome{Waited: true, Refused: true}
+		return gateOutcome{Waited: true, Stop: true}
 	case !attached:
 		// The human left and the composer is empty: nothing to protect, and a
 		// failed or unknown reading keeps today's silent path.
-		return draftGateOutcome{Waited: true}
+		return gateOutcome{Waited: true}
 	case err != nil:
-		return draftGateOutcome{Waited: true, Reason: "composer capture failed: " + err.Error()}
+		return gateOutcome{Waited: true, Reason: "composer capture failed: " + err.Error()}
 	case !ok:
-		return draftGateOutcome{Waited: true, Reason: "no recognized live prompt on screen"}
+		return gateOutcome{Waited: true, Reason: "no recognized live prompt on screen"}
 	}
-	return draftGateOutcome{Waited: true}
+	return gateOutcome{Waited: true}
 }
 
 // sampleComposer reads the pane's rendered screen and reports the live
@@ -707,4 +717,22 @@ func (p *Provider) recordDraftGate(b Binding, reason string) {
 		Reason:  reason,
 		At:      time.Now().UTC(),
 	})
+}
+
+// capFirstAttempt returns the context the first attempt's reads run under: the
+// hard stop of a gate whose spec caps, or ctx unchanged. Only the first attempt
+// is bounded, and only by the first capping gate (REQ-002).
+func capFirstAttempt(ctx context.Context, gates []inputGate, attempt int) (context.Context, context.CancelFunc) {
+	if attempt != 1 {
+		return ctx, func() {}
+	}
+	for _, g := range gates {
+		if !g.spec().caps {
+			continue
+		}
+		if capped, release, ok := g.capFirstAttempt(ctx); ok {
+			return capped, release
+		}
+	}
+	return ctx, func() {}
 }
