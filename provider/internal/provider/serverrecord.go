@@ -76,7 +76,11 @@ func ServerAddressIn(dir string) ServerAddress {
 // adopted the city's pinned dir. A source that records an address settles it; a
 // source whose record does not settle the address, or two sources that
 // disagree, leave Known false so the live-label step stays pending instead of
-// probing the shared server.
+// probing the shared server. A source whose binding records cannot be read is
+// not evidence that the city has no record, so when that source also carries an
+// ownership entry the address is unknown too: the entry it hides may be the
+// city's only one. A source with no ownership entry hides nothing that could
+// settle the address, so it is skipped and the shared-server default stands.
 func CityServerAddress(dir, city string) ServerAddress {
 	if addr := ServerAddressIn(dir); addr.Recorded {
 		return addr
@@ -98,9 +102,18 @@ func CityServerAddress(dir, city string) ServerAddress {
 		}
 		// Only a source that names this city and nothing else is this city's
 		// fallback: a mixed or unnamed source stays its own entry, so its
-		// record is not this city's to read.
+		// record is not this city's to read. An unreadable source names no
+		// city we can check, so it may be this one: if it carries an ownership
+		// entry, that entry may be the city's only one and the address stays
+		// unknown. A source with no ownership entry settles nothing either way.
 		names, unnamed, err := stateDirCityNames(src)
-		if err != nil || unnamed > 0 || len(names) != 1 || !names[city] {
+		if err != nil {
+			if ServerAddressIn(src).Recorded {
+				return ServerAddress{Recorded: true}
+			}
+			continue
+		}
+		if unnamed > 0 || len(names) != 1 || !names[city] {
 			continue
 		}
 		addr := ServerAddressIn(src)

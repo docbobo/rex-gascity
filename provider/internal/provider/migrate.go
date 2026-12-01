@@ -326,12 +326,15 @@ func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Clie
 			break
 		}
 		res, err := step.Run(ctx, p)
+		// A step reports its warnings when it returns, whether it then stops or
+		// succeeds. Aggregate them here so a branch that stops early, including
+		// the marker write below, cannot drop them.
+		cm.Warnings = append(cm.Warnings, res.Warnings...)
 		if err != nil {
 			// A step that stops still reports the manual work, any warning and
 			// any store it already transferred. Keep that in the report while
 			// the version stays put; a Rex-unavailable label step that changed
 			// nothing adds no step.
-			cm.Warnings = append(cm.Warnings, res.Warnings...)
 			if len(res.Touched) > 0 || len(res.Manual) > 0 {
 				applied = append(applied, CityStep{
 					Version:  step.Version,
@@ -358,7 +361,6 @@ func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Clie
 			// report what it touched.
 			cm.Blocked = step.Name
 			cm.Manual = append(cm.Manual, res.Manual...)
-			cm.Warnings = append(cm.Warnings, res.Warnings...)
 			applied = append(applied, CityStep{
 				Version:  step.Version,
 				Name:     step.Name,
@@ -378,7 +380,6 @@ func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Clie
 				Warnings: res.Warnings,
 			})
 			cm.Manual = append(cm.Manual, res.Manual...)
-			cm.Warnings = append(cm.Warnings, res.Warnings...)
 			break
 		}
 		if err := writeCityVersion(dir, step.Version); err != nil {
@@ -394,7 +395,6 @@ func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Clie
 			Warnings: res.Warnings,
 		})
 		cm.Manual = append(cm.Manual, res.Manual...)
-		cm.Warnings = append(cm.Warnings, res.Warnings...)
 	}
 	cm.Steps = applied
 	return cm, nil

@@ -274,6 +274,50 @@ func TestCityServerAddressDefersOnConflictingFallbackRecords(t *testing.T) {
 	}
 }
 
+// TestCityServerAddressDefersOnAnUnreadableSiblingRecord proves an unreadable
+// sibling directory is not evidence that the city has no ownership record. When
+// that sibling also carries an ownership entry, the address stays unknown so
+// the live-label step waits instead of probing the shared server. A sibling
+// with no ownership entry hides nothing, so it is skipped and a recordless city
+// keeps the shared-server default.
+func TestCityServerAddressDefersOnAnUnreadableSiblingRecord(t *testing.T) {
+	tests := []struct {
+		name     string
+		record   bool
+		recorded bool
+		known    bool
+	}{
+		{name: "unreadable sibling holds an ownership entry", record: true, recorded: true},
+		{name: "unreadable sibling holds no ownership entry"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			canonical := filepath.Join(base, "acme")
+			if err := os.MkdirAll(canonical, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			legacy := filepath.Join(base, "default")
+			if err := os.MkdirAll(legacy, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// A bindings *file* cannot be read as a record store, so the dir's
+			// ownership cannot be checked: only its ownership entry is readable.
+			if err := os.WriteFile(filepath.Join(legacy, "bindings"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.record {
+				writeServerRecordEndpoint(t, legacy, legacy, "unix:///run/gc/acme/rex.sock", 4321)
+			}
+
+			got := CityServerAddress(canonical, "acme")
+			if got.Endpoint != "" || got.Recorded != tc.recorded || got.Known != tc.known {
+				t.Errorf("CityServerAddress = %+v, want endpoint \"\" recorded=%v known=%v", got, tc.recorded, tc.known)
+			}
+		})
+	}
+}
+
 func newServerStopProvider(t *testing.T, dir string, host *prochost.Fake) *Provider {
 	t.Helper()
 	return New("testcity", nil,
