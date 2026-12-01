@@ -383,12 +383,13 @@ func TestStartupStatusOnlyLateTurnLeavesTheMarker(t *testing.T) {
 	// The pane reports a record, so its screen never decides. Every record is
 	// idle until the late check: the confirmation poll reads once (the window
 	// is flat and zero) and the late check then sees a turn that started
-	// during the backoff.
+	// during the backoff. The late record carries a kind so the marker can
+	// name the state and the interaction the turn stopped on.
 	at := time.Now()
 	var postWriteReads int32
 	fake.ProgramStatusFunc = func(rex.BlockID) rex.ProgramStatus {
 		if wrote.Load() && atomic.AddInt32(&postWriteReads, 1) >= 2 {
-			return rex.ProgramStatus{Records: []rex.ProgramStatusRecord{{State: "working", UpdatedAt: at.Add(time.Second)}}}
+			return rex.ProgramStatus{Records: []rex.ProgramStatusRecord{{State: "blocked", Kind: "permission", UpdatedAt: at.Add(time.Second)}}}
 		}
 		return rex.ProgramStatus{Records: []rex.ProgramStatusRecord{{State: "idle", UpdatedAt: at}}}
 	}
@@ -408,5 +409,14 @@ func TestStartupStatusOnlyLateTurnLeavesTheMarker(t *testing.T) {
 	got := startupMarker(t, p, dogName)
 	if !strings.HasPrefix(got, startupLateTurnDetail) {
 		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want a %q detail: a bare working record does not prove the seed landed", got, startupLateTurnDetail)
+	}
+	// The marker must describe the turn the ladder stopped on, not the idle
+	// record the confirmation poll left in the report. Otherwise it says
+	// (state=idle) and drops the kind.
+	if want := "(state=blocked, kind=permission)"; !strings.Contains(got, want) {
+		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want it to contain %q: the marker carries the late record's state and kind", got, want)
+	}
+	if strings.Contains(got, "state=idle") {
+		t.Errorf("GC_STARTUP_DELIVERY_UNCONFIRMED = %q, want no stale idle state from the confirmation poll", got)
 	}
 }
