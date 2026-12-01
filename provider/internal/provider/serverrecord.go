@@ -162,6 +162,38 @@ func (p *Provider) ServerStop(ctx context.Context) error {
 	return nil
 }
 
+// writeServerRecordFile writes rec as the ownership marker in dir, atomically.
+// It is not the supervisor's start path: it exists so the state migration can
+// carry an existing record into the dir the state moved to, without ever
+// inventing a server or an endpoint.
+func writeServerRecordFile(dir string, rec serverRecord) error {
+	body, err := json.Marshal(rec)
+	if err != nil {
+		return fmt.Errorf("server-stop: marshal ownership record: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, serverRecordFile+".*")
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(append(body, '\n'))
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr == nil {
+		werr = os.Chmod(tmp.Name(), 0o600)
+	}
+	if werr == nil {
+		werr = os.Rename(tmp.Name(), filepath.Join(dir, serverRecordFile))
+	}
+	if werr != nil {
+		_ = os.Remove(tmp.Name())
+	}
+	return werr
+}
+
 // readServerRecord reads and validates the ownership marker in dir.
 func readServerRecord(dir string) (serverRecord, error) {
 	path := filepath.Join(dir, serverRecordFile)
@@ -173,7 +205,7 @@ func readServerRecord(dir string) (serverRecord, error) {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return serverRecord{}, ErrNoServerRecord
 	} else if err != nil {
-		return serverRecord{}, fmt.Errorf("server-stop: stat ownership record entry %s: %w", path, err)
+		return serverRecord{}, fmt.Errorf("stat ownership record entry %s: %w", path, err)
 	}
 	// Stat before reading: opening a FIFO with no writer blocks forever, which
 	// would hang the migration walk before it could report the city. A
@@ -181,24 +213,24 @@ func readServerRecord(dir string) (serverRecord, error) {
 	// but settles nothing.
 	info, err := os.Stat(path)
 	if err != nil {
-		return serverRecord{}, fmt.Errorf("server-stop: read ownership record %s: %w", path, err)
+		return serverRecord{}, fmt.Errorf("read ownership record %s: %w", path, err)
 	}
 	if !info.Mode().IsRegular() {
-		return serverRecord{}, fmt.Errorf("server-stop: ownership record %s is not a regular file", path)
+		return serverRecord{}, fmt.Errorf("ownership record %s is not a regular file", path)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return serverRecord{}, fmt.Errorf("server-stop: read ownership record: %w", err)
+		return serverRecord{}, fmt.Errorf("read ownership record: %w", err)
 	}
 	var rec serverRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
-		return serverRecord{}, fmt.Errorf("server-stop: parse ownership record %s: %w", path, err)
+		return serverRecord{}, fmt.Errorf("parse ownership record %s: %w", path, err)
 	}
 	if rec.InstanceID == "" {
-		return serverRecord{}, fmt.Errorf("server-stop: ownership record %s has no instance id", path)
+		return serverRecord{}, fmt.Errorf("ownership record %s has no instance id", path)
 	}
 	if rec.PID <= 0 {
-		return serverRecord{}, fmt.Errorf("server-stop: ownership record %s has no pid", path)
+		return serverRecord{}, fmt.Errorf("ownership record %s has no pid", path)
 	}
 	return rec, nil
 }

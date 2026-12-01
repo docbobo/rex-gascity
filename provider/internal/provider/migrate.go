@@ -630,6 +630,12 @@ func stateDirCityNames(dir string) (map[string]bool, int, error) {
 // marker is discarded, never copied: the destination keeps its version. The
 // directories the merge empties are removed, so a second run finds nothing.
 //
+// The city's ownership record (rex-server.json) is carried first, before any
+// obstruction can block the merge: it names the Rex server whose state this
+// move relocates, so a blocked merge that left it only in the source would end
+// once the operator followed the step and removed the source, and the city
+// would silently read the shared server (ADR-0037).
+//
 // The binding records are the ownership evidence: they are what names the city
 // a source belongs to. They move last, and only after every other store has
 // transferred, so a partial move never strands a store in a source that can no
@@ -643,13 +649,21 @@ func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 	if err != nil {
 		return []string{fmt.Sprintf("state dir %s: %v", from, err)}, false, false
 	}
+	// Carry the ownership record before the entry check below can stop the
+	// merge. A record the destination cannot settle stays manual work: the
+	// source is left attributable so the operator can repair it.
+	held, carryManual, carryBlocked := carryServerRecord(from, to)
+	manual = append(manual, carryManual...)
+	if carryBlocked {
+		return manual, false, true
+	}
 	// An entry the merge does not know is a manual step. Report it before
 	// moving anything: the binding records stay in the source, so a retry can
 	// still attribute the source to this city and report the entry again until
 	// the operator removes it.
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == stateVersionFile || name == "bindings" {
+		if name == stateVersionFile || name == "bindings" || name == serverRecordFile {
 			continue
 		}
 		if !entry.IsDir() || (name != "activity" && name != "meta") {
@@ -660,7 +674,7 @@ func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 	bindings := false
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == stateVersionFile {
+		if name == stateVersionFile || name == serverRecordFile {
 			continue
 		}
 		if name == "bindings" {
@@ -688,8 +702,54 @@ func mergeStateDir(from, to string) (manual []string, done, blocked bool) {
 	if err := os.Remove(cityVersionPath(from)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		manual = append(manual, fmt.Sprintf("state dir %s: remove version marker: %v", from, err))
 	}
+	// The carried record is now the only one: retire the source copy, so a
+	// leftover record cannot keep the source dir alive as a fallback source.
+	if held {
+		if err := os.Remove(filepath.Join(from, serverRecordFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			manual = append(manual, fmt.Sprintf("state dir %s: remove the carried ownership record: %v", from, err))
+		}
+	}
 	removeEmptyDir(from)
 	return manual, true, false
+}
+
+// carryServerRecord makes the destination dir hold the city's ownership record,
+// so the address of the server whose state this merge moves survives a blocked
+// merge and the removal of the source. The record already names that server:
+// the merge carries its instance id, pid and endpoint and rewrites only the
+// state dir the move invalidates. held reports whether the destination holds a
+// usable record afterwards; a record that cannot be carried is reported as
+// manual work and leaves the source attributable, never dropped.
+func carryServerRecord(from, to string) (held bool, manual []string, blocked bool) {
+	src := filepath.Join(from, serverRecordFile)
+	dst := filepath.Join(to, serverRecordFile)
+	if !fileExists(src) {
+		return fileExists(dst), nil, false
+	}
+	// A destination record is canonical, the same rule every other store
+	// follows. A record that exists but does not decode is the one obstruction
+	// here: the merge must not retire a readable source record for it.
+	if fileExists(dst) {
+		if _, err := readServerRecord(to); err != nil {
+			return true, []string{fmt.Sprintf(
+				"state dir %s: %v; the ownership record is not carried and the source's is kept, so fix or remove the destination record by hand", to, err)}, true
+		}
+		return true, nil, false
+	}
+	rec, err := readServerRecord(from)
+	if err != nil {
+		return false, []string{fmt.Sprintf(
+			"state dir %s: %v; the ownership record is not carried, so repair or remove it by hand before the merge", from, err)}, true
+	}
+	if filepath.Clean(rec.StateDir) != filepath.Clean(from) {
+		return false, []string{fmt.Sprintf(
+			"state dir %s: its ownership record names state dir %q, which is not this source; fix or delete the record by hand before the merge", from, rec.StateDir)}, true
+	}
+	rec.StateDir = to
+	if err := writeServerRecordFile(to, rec); err != nil {
+		return false, []string{fmt.Sprintf("state dir %s: carry the ownership record into %s: %v", from, to, err)}, true
+	}
+	return true, nil, false
 }
 
 // moveStoreDir moves every file of from/name into to/name, creating the

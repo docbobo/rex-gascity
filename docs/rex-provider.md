@@ -442,7 +442,15 @@ spellings are read, so a pre-tag city keeps working until someone looks.
 The provider advances a city one ordered step at a time:
 
 1. **merge fallback state** — a fallback directory that names the city is
-   merged into the city's pinned directory. A record filename present in both
+   merged into the city's pinned directory. The city's ownership record
+   (`rex-server.json`) is carried first, before any obstruction can block the
+   merge, so the address of the server whose state moves is settled at the
+   pinned dir even while the source waits for a person: the record keeps its
+   instance id, pid and endpoint and only `state_dir` is rewritten to the dir
+   the state moved to. A destination record is canonical and is not
+   overwritten; a source record that does not decode, or that names another
+   state dir, is a manual step and is never dropped. The source copy is retired
+   only when the merge finishes. A record filename present in both
    directories is a canonical-copy conflict: the destination copy wins and the
    source entry is retired, so a completed merge leaves no source behind to
    replay. Only a regular file that decodes to a record naming its identity is
