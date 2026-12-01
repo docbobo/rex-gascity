@@ -182,19 +182,19 @@ func EffectiveCity(dir, decoded string, rec Records) string {
 // version marker or at least one binding record. A missing bindings dir is
 // absence, and an empty one holds no state; any other read error is returned
 // so the walk can report it against the city rather than treating the city as
-// absent.
+// absent. A marker does not short-circuit that read: it says the city exists,
+// not that its binding records can be inspected, so a marker-only city is one
+// whose bindings dir is missing, never one whose bindings path is unreadable.
 func HasState(dir string) (bool, error) {
-	if fileExists(filepath.Join(dir, VersionFile)) {
-		return true, nil
-	}
+	marked := fileExists(filepath.Join(dir, VersionFile))
 	entries, err := os.ReadDir(filepath.Join(dir, "bindings"))
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return marked, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	return len(entries) > 0, nil
+	return marked || len(entries) > 0, nil
 }
 
 // HasFallbackSource reports whether a sibling dir holds binding records naming

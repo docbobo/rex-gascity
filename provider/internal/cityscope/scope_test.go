@@ -303,6 +303,15 @@ func TestHasState(t *testing.T) {
 	if ok, err := HasState(dir); err != nil || !ok {
 		t.Fatalf("HasState(marker) = %v, %v", ok, err)
 	}
+	// A marker says the city exists, but it says nothing about whether its
+	// binding records can be read. Only a missing bindings dir is absence for
+	// a marker-only city; a path that cannot be listed is a read error.
+	if err := os.WriteFile(filepath.Join(dir, "bindings"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := HasState(dir); err == nil || ok {
+		t.Fatalf("HasState(marker, bindings file) = %v, %v; want an error", ok, err)
+	}
 }
 
 func TestFromDiskWalk(t *testing.T) {
@@ -448,6 +457,35 @@ func TestFromDiskReportsUnreadable(t *testing.T) {
 	un := s.Unreadable()
 	if len(un) != 1 || un[0].City != "broken" || un[0].Dir != dir || un[0].Err == "" {
 		t.Fatalf("Unreadable = %+v", un)
+	}
+}
+
+// TestFromDiskReportsUnreadableDespiteMarker proves a version marker does not
+// short-circuit the binding inspection: a city at the newest version with a
+// bindings path that cannot be listed is reported instead of passing as
+// already migrated with nothing to do.
+func TestFromDiskReportsUnreadableDespiteMarker(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "broken")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "format-version"), []byte("2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bindings"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := FromDisk(base, fakeRecords{}, testLabels())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Dirs()) != 0 {
+		t.Errorf("Dirs = %v, want none", s.Dirs())
+	}
+	un := s.Unreadable()
+	if len(un) != 1 || un[0].City != "broken" || un[0].Dir != dir || un[0].Err == "" {
+		t.Fatalf("Unreadable = %+v, want one entry for the marker-only city with unlistable bindings", un)
 	}
 }
 
