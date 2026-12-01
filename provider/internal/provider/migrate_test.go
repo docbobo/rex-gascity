@@ -2247,3 +2247,117 @@ func TestMigrateCitiesUnreadableFallbackReportsOwner(t *testing.T) {
 		t.Errorf("report does not report the unreadable city as failed: %+v", rep)
 	}
 }
+
+// TestMigrateMergeCarriesOwnershipRecord proves the city's ownership record
+// follows the state it names: the merge moves it into the destination and
+// rewrites the one field the move invalidates, so the city keeps resolving its
+// own Rex server after the source is gone.
+func TestMigrateMergeCarriesOwnershipRecord(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	const sock = "unix:///run/gc/acme/rex.sock"
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	writeServerRecordEndpoint(t, legacy, legacy, sock, 4321)
+
+	p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
+	res, err := stepMergeFallbackState(context.Background(), p)
+	if err != nil || res.Retry || len(res.Manual) != 0 {
+		t.Fatalf("merge = %+v, %v; want the source merged without manual work", res, err)
+	}
+	if dirExists(legacy) {
+		t.Errorf("fallback dir %s still exists after the merge", legacy)
+	}
+	rec, err := readServerRecord(canonical)
+	if err != nil {
+		t.Fatalf("the ownership record did not reach %s: %v", canonical, err)
+	}
+	if rec.StateDir != canonical || rec.Endpoint != sock || rec.PID != 4321 {
+		t.Errorf("carried record = %+v, want state_dir %q endpoint %q pid 4321", rec, canonical, sock)
+	}
+	if addr := CityServerAddress(canonical, "acme"); !addr.Recorded || !addr.Known || addr.Endpoint != sock {
+		t.Errorf("CityServerAddress = %+v, want the carried endpoint %q", addr, sock)
+	}
+}
+
+// TestMigrateBlockedMergeKeepsOwnershipRecord proves a merge that stops on
+// manual work still leaves the city's endpoint settled at the destination: the
+// record is carried before the obstruction can block the merge, so repairing
+// the source (or deleting its record, as the manual step used to invite) is not
+// the step that loses the server.
+func TestMigrateBlockedMergeKeepsOwnershipRecord(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	const sock = "unix:///run/gc/acme/rex.sock"
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	writeServerRecordEndpoint(t, legacy, legacy, sock, 4321)
+	junk := filepath.Join(legacy, "junk")
+	if err := os.WriteFile(junk, []byte("x"), 0o644); err != nil {
+		t.Fatalf("seed unknown entry: %v", err)
+	}
+	fake := migrateFake("acme")
+	clients := func(string, string) (rex.Client, bool) { return fake, true }
+
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	cm := cityReport(t, rep, "acme")
+	if cm.To != 0 || cm.Blocked != "merge-fallback-state" {
+		t.Fatalf("first run = %+v, want the merge blocked on the unknown entry", cm)
+	}
+	if addr := CityServerAddress(canonical, "acme"); !addr.Recorded || !addr.Known || addr.Endpoint != sock {
+		t.Fatalf("CityServerAddress while blocked = %+v, want the carried endpoint %q", addr, sock)
+	}
+
+	// Repair: remove the entry the step named, and the source record the old
+	// manual step told the operator to move by hand. The destination keeps the
+	// endpoint, so the retry finishes the merge without losing the server.
+	if err := os.Remove(junk); err != nil {
+		t.Fatalf("remove unknown entry: %v", err)
+	}
+	if err := os.Remove(filepath.Join(legacy, serverRecordFile)); err != nil {
+		t.Fatalf("remove source record: %v", err)
+	}
+	second, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("retry migrate: %v", err)
+	}
+	again := cityReport(t, second, "acme")
+	if again.To != StateVersion || again.Err != "" || len(again.Manual) != 0 {
+		t.Fatalf("retry run = %+v, want the newest version", again)
+	}
+	if addr := CityServerAddress(canonical, "acme"); !addr.Recorded || !addr.Known || addr.Endpoint != sock {
+		t.Errorf("CityServerAddress after the retry = %+v, want the carried endpoint %q", addr, sock)
+	}
+}
+
+// TestMigrateMergeReportsUnreadableOwnershipRecord proves a record the merge
+// cannot carry is a reported manual step: the source stays attributable and its
+// record is left where the operator can repair it, never silently dropped.
+func TestMigrateMergeReportsUnreadableOwnershipRecord(t *testing.T) {
+	base := migrateBase(t)
+	canonical := filepath.Join(base, "acme")
+	legacy := seedMigrateCity(t, base, "legacy", migrateRecord("acme"))
+	bad := filepath.Join(legacy, serverRecordFile)
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("write bad record: %v", err)
+	}
+
+	p := New("acme", migrateFake("acme"), WithNamespace(NewNamespaceForDirs(canonical)))
+	res, err := stepMergeFallbackState(context.Background(), p)
+	if err != nil || !res.Retry {
+		t.Fatalf("merge = %+v, %v; want the record left as manual, retryable work", res, err)
+	}
+	if !strings.Contains(strings.Join(res.Manual, "; "), "ownership record") {
+		t.Errorf("manual = %v, want the unreadable ownership record", res.Manual)
+	}
+	if _, err := os.Stat(bad); err != nil {
+		t.Errorf("the unreadable source record was removed: %v", err)
+	}
+	if _, ok := NewFileStore(filepath.Join(legacy, "bindings")).Load(migrateRecord("acme").Name); !ok {
+		t.Errorf("bindings left the source before the record was carried")
+	}
+	if fileExists(filepath.Join(canonical, serverRecordFile)) {
+		t.Errorf("an unreadable record was carried into %s", canonical)
+	}
+}
