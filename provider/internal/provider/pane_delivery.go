@@ -206,6 +206,14 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 			res.Withheld = true
 			return res
 		}
+		// A recovery retype stopped because its own baseline read found a turn
+		// that started after the pre-recovery sample. The earlier submit landed,
+		// so this is the same stop as a turn that started after the
+		// confirmation window: no further input, and no unconfirmed marker.
+		if errors.Is(err, errRecoveryTurnStarted) {
+			res.LateTurn = true
+			return res
+		}
 		if err != nil {
 			return res
 		}
@@ -220,6 +228,12 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 // before any input. Startup delivery calls that canceled readiness; a cancel
 // after the write is not (REQ-002).
 var errBeforeTyping = errors.New("before typing")
+
+// errRecoveryTurnStarted marks a recovery retype refused because the attempt's
+// own baseline read found a turn that had started since the pre-recovery
+// sample. The text is already in the pane and submitted, so the ladder reports
+// a late turn instead of typing the seed a second time (docbobo/rex-gascity#335).
+var errRecoveryTurnStarted = errors.New("recovery turn started")
 
 // deliverPaneTextOnce is one try of the ladder against an already-resolved
 // pane: the UTF-8 check, the pool-claim gate, the busy/blocked gate, the
@@ -275,6 +289,17 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, binding Binding, tex
 			err = fmt.Errorf("%w: %s", ErrNudgeBlocked, name)
 		}
 		return report, classifyInput(inputNudge, stageGate, err)
+	}
+	// A recovery retype is the one path that can put the seed in the pane a
+	// second time. The pre-recovery check saw no status record and an empty,
+	// recognized composer, but a turn can start between that sample and this
+	// fresh baseline read. The busy refusal above covers only NudgeModeWait, and
+	// startup delivery runs NudgeModeImmediate, so it cannot stop this: a
+	// baseline that reports a running turn ends the recovery without typing,
+	// whatever the nudge mode (docbobo/rex-gascity#335). Initial typing and an
+	// Enter-only recovery keep their behavior.
+	if kind == attemptType && attempt > 1 && baseline.State == "working" {
+		return NudgeReport{State: baseline.State, Kind: baseline.Kind}, errRecoveryTurnStarted
 	}
 
 	// The pre-write checks, in the one published order (#239): the secret
