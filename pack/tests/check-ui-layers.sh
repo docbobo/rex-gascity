@@ -218,7 +218,7 @@ check_rules() {
     [ -f "$_f" ] ||
       fail "$_root: ${_f#"$_root"/} is missing; the module tree is wire, kernel and read"
   done
-  if grep -q -E "require[[:space:]]*[(\"']" "$_wire"; then
+  if grep -q -E "require[[:space:]]*[][(\"']" "$_wire"; then
     fail "$_root: gascity/wire.lua requires a module; the wire helpers are pure"
   fi
   if grep -q -E '(^|[^[:alnum:]_.])rex\.' "$_wire"; then
@@ -226,14 +226,20 @@ check_rules() {
   fi
   # _required_modules <file>: the literal module name of every require in the
   # file, one per line. A require may be split across lines (`require(` then
-  # the name on the next), so flatten it first; then read the first quoted
-  # argument of each require, with or without parentheses. A static text scan:
-  # the modules are never run.
+  # the name on the next), so flatten it first. Lua also accepts a long string
+  # as the argument (`require([[gascity.x]])`, `require[=[gascity.x]=]`), which
+  # names the module just as a short string does, so rewrite a long-string
+  # argument as a short one before the scan. Anchor that rewrite on `require`:
+  # a bare `[[` elsewhere may be two short strings, and the span between them
+  # must not swallow a real require. Then read the first quoted argument of
+  # each require, with or without parentheses. A static text scan: the modules
+  # are never run.
   _required_modules() { # _required_modules <file>
     _rm_flat=$(
       sed -e ':a' -e 'N' -e '$!ba' \
         -e 's/require[[:space:]]*($/require(/' \
-        -e 's/require[[:space:]]*([[:space:]]*\n/require(/g' "$1" | tr '\n' ' '
+        -e 's/require[[:space:]]*([[:space:]]*\n/require(/g' "$1" | tr '\n' ' ' |
+        sed -e 's/require\([[:space:]]*(\{0,1\}[[:space:]]*\)\[\(=*\)\[\([^]]*\)\]\2\]/require\1"\3"/g'
     )
     {
       printf '%s' "$_rm_flat" |
@@ -545,6 +551,37 @@ case_dir=$work/op-registry-cycle
 seed "$case_dir"
 printf '%s\n' 'local registry = require("gascity.ops.registry")' >>"$case_dir/ui/rex/lua/gascity/ops/resume_rig.lua"
 expect_red "ops/resume_rig.lua requiring the op registry" "$case_dir" "rule 7"
+
+case_dir=$work/op-registry-cycle-long-string
+seed "$case_dir"
+printf '%s\n' 'local registry = require([[gascity.ops.registry]])' >>"$case_dir/ui/rex/lua/gascity/ops/resume_rig.lua"
+expect_red "ops/resume_rig.lua requiring the op registry through a long string" "$case_dir" "rule 7"
+
+case_dir=$work/op-registry-cycle-levelled-long-string
+seed "$case_dir"
+printf '%s\n' 'local registry = require([=[gascity.ops.registry]=])' >>"$case_dir/ui/rex/lua/gascity/ops/resume_rig.lua"
+expect_red "ops/resume_rig.lua requiring the op registry through a levelled long string" "$case_dir" "rule 7"
+
+case_dir=$work/op-registry-cycle-bracketed-string
+seed "$case_dir"
+printf '%s\n' 'local s = "[["' 'local registry = require("gascity.ops.registry")' 'local t = "]]"' >>"$case_dir/ui/rex/lua/gascity/ops/resume_rig.lua"
+expect_red "ops/resume_rig.lua requiring the op registry between bracket-shaped short strings" "$case_dir" "rule 7"
+
+case_dir=$work/op-upward-long-string
+seed "$case_dir"
+printf '%s\n' 'local gc = require[[gascity.kernel.gc]]' >>"$case_dir/ui/rex/lua/gascity/ops/resume_rig.lua"
+expect_red "ops/resume_rig.lua requiring the kernel through a long string without parentheses" "$case_dir" "rule 7"
+
+case_dir=$work/op-sibling-long-string
+seed "$case_dir"
+printf '%s\n' 'local rig = require([[gascity.model.rig]])' >>"$case_dir/ui/rex/lua/gascity/ops/resume_rig.lua"
+( check_rules "$case_dir" ) >/dev/null 2>&1 ||
+  fail "ops/resume_rig.lua requiring an allowed module through a long string was not accepted"
+
+case_dir=$work/wire-long-string
+seed "$case_dir"
+printf '%s\n' 'local exec = require[[gascity.kernel.exec]]' >>"$case_dir/ui/rex/lua/gascity/wire.lua"
+expect_red "wire.lua requiring another module through a long string" "$case_dir" "rule 6"
 
 case_dir=$work/registry-control-center
 seed "$case_dir"
