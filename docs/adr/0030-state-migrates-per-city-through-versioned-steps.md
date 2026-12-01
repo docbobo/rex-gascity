@@ -67,6 +67,16 @@ entry, and that entry alone is held back. The skip strands nothing: when the
 sibling's records become readable and name the city, `HasFallbackSource` replans
 the merge even though the city's marker already passed that step.
 
+The same rule governs the labels step's server address. A sibling whose binding
+records cannot be read is not evidence that the city has no ownership record, so
+when that sibling also carries an ownership entry the address stays unknown and
+the labels step defers: the entry it hides may be the city's only one, and the
+shared or pinned-process server would then be the wrong one to read or rewrite.
+A sibling with no ownership entry hides nothing that could settle the address,
+so it is skipped and a recordless city still takes the shared-server default.
+This does not hold the merge: the unreadable sibling is still skipped as above,
+and only the Rex-backed step waits for a readable entry.
+
 The provider answers `gc-runtime-rex migrate --doctor [--dry-run]`, replacing
 `doctor --check|--fix pretag-labels`. The doctor row keeps its role and verdict
 (it is a warning while a city is behind) under the stable id
@@ -117,6 +127,14 @@ is not kept as a compatibility shim.
   rest of its life, which is the whole-base failure this design replaced. The
   cost of not blocking is a warning and a second pass, not lost state: the
   repaired sibling is re-found as a fallback source and the merge replans.
+
+- **Take the shared-server default whenever a sibling's records cannot be
+  read.** That is what the walk did before this decision, and it let a city
+  whose only ownership record sat behind an unreadable sibling read and rewrite
+  labels on the shared server instead of its own. Ignoring the hidden entry is
+  not a smaller failure than deferring: the labels step is idempotent and
+  resumable, so a deferred step costs a red doctor row until the entry is
+  readable, while a wrong-server write can corrupt state that no retry repairs.
 - **Drop legacy support and read only the tagged spellings (gcrex-02jau1s,
   commit 966c583).** A city that still has pre-tag state has no way to convert,
   so its labels go unread. Convert first; delete the readers after a restart.
