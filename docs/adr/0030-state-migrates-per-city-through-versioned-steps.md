@@ -67,7 +67,10 @@ entry, and that entry alone is held back. The skip strands nothing: when the
 sibling's records become readable and name the city, `HasFallbackSource` replans
 the merge even though the city's marker already passed that step. A sibling that
 carries a version marker is the exception: a marker is written only after that
-dir's own steps ran, so it is a real state dir rather than a stray one. Skipping
+dir's own steps ran, so it is a real state dir rather than a stray one. A marker
+whose presence cannot even be settled — the stat failed for a reason other than
+absence — counts as marked: the failure is not proof that the dir is a stray
+one, and reading it as absence is the skip this paragraph rejects. Skipping
 it would leave the city marked while the sibling stayed a second marker, and the
 two-marker rule would then refuse the merge the run could still have done. The
 city therefore stays before the merge step, and the sibling is reported as

@@ -516,11 +516,14 @@ func writeCityVersion(dir string, generation int) error {
 //
 // A sibling that carries a version marker is the exception. A marker is written
 // only after a dir's own steps ran, so a marked dir is a real state dir rather
-// than a stray one. Advancing past it would leave this city's marker claiming
-// the merge step while the sibling stays a second marker: once its records
-// become readable and name this city as their sole owner, the two-marker rule
-// refuses the merge this run could still have done. That city stays before this
-// step and the sibling is reported as manual work until it is readable.
+// than a stray one. A marker whose presence cannot even be settled — its stat
+// failed for a reason other than absence — counts as marked for the same
+// reason: the failure is not proof that the dir is a stray one. Advancing past
+// it would leave this city's marker claiming the merge step while the sibling
+// stays a second marker: once its records become readable and name this city as
+// their sole owner, the two-marker rule refuses the merge this run could still
+// have done. That city stays before this step and the sibling is reported as
+// manual work until it is readable.
 func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) {
 	var res StepResult
 	// refuse records a manual item and returns it as the step's error: a
@@ -542,7 +545,7 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 	if err != nil {
 		return res, fmt.Errorf("migrate: read state base %s: %w", base, err)
 	}
-	canonicalMarked := fileExists(cityVersionPath(canonical))
+	canonicalMarked := markerPresent(cityVersionPath(canonical))
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
@@ -564,8 +567,10 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			// mark this city's merge step done while the sibling stays a second
 			// marker, and the two-marker rule then refuses the merge this run
 			// could still have done. Hold this city before the merge step and
-			// leave the repair to the operator instead.
-			if fileExists(cityVersionPath(src)) {
+			// leave the repair to the operator instead. A marker whose presence
+			// cannot be settled is a marker here: the failure that hides it is
+			// not proof that it is absent.
+			if markerPresent(cityVersionPath(src)) {
 				res.Manual = append(res.Manual, fmt.Sprintf(
 					"state dir %s carries a version marker but its records cannot be read: %v; this city stays before the merge step until the records are readable, or the dir is removed by hand",
 					src, err))
@@ -602,7 +607,7 @@ func stepMergeFallbackState(_ context.Context, p *Provider) (StepResult, error) 
 			res.Retry = true
 			continue
 		}
-		if canonicalMarked && fileExists(cityVersionPath(src)) {
+		if canonicalMarked && markerPresent(cityVersionPath(src)) {
 			err := refuse(fmt.Sprintf(
 				"state dirs %s and %s both carry a version and both name city %q; merge them by hand", src, canonical, p.city))
 			return res, err
@@ -1285,6 +1290,19 @@ func dirExists(dir string) bool {
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+// markerPresent reports whether a version marker is present at path. Only
+// fs.ErrNotExist proves the marker is absent: a stat that fails for any other
+// reason leaves its presence unknown, and an unknown marker counts as a marker.
+// Reading it as absence would let a city advance past a dir that may be a real
+// state dir, leaving two markers that the two-marker rule then refuses to
+// merge; holding the city for manual work is the recoverable answer. Lstat, like
+// readCityVersion, so a link at the marker path is an occupant rather than
+// absence.
+func markerPresent(path string) bool {
+	_, err := os.Lstat(path)
+	return !errors.Is(err, os.ErrNotExist)
 }
 
 func findWindow(view rex.SessionView, id rex.WindowID) (rex.Window, bool) {
