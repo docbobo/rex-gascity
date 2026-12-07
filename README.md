@@ -4,9 +4,9 @@ A Gas City runtime pack. Runtime `rex` runs agent sessions as native Rex panes i
 
 To run a city on Rex, start with the [quickstart](docs/rex-runtime-pack.md). The [provider reference](docs/rex-provider.md) covers configuration and limits. The [UI guide](docs/rex-gascity-ui.md) covers the Gas City UI extension. All docs are indexed in [`docs/README.md`](docs/README.md).
 
-## Status: released, v2026.11.06
+## Status: released, v2026.12.02
 
-Version `2026.11.06` (tag `v2026.11.06`) is the current release. The provider is self-installing. The pack's `bin/gc-runtime-rex` entry point fetches the matching release binary into a version-keyed cache on first use. An import needs no `PATH` edit, no Go toolchain and no repository checkout (PR #39).
+Version `2026.12.02` (tag `v2026.12.02`) is the current release. The provider is self-installing. The pack's `bin/gc-runtime-rex` entry point fetches the matching release binary into a version-keyed cache on first use. An import needs no `PATH` edit, no Go toolchain and no repository checkout (PR #39).
 
 The install pin in this README names the latest published release. Only `pack/mark-released.sh` changes the release status and the pin, and a person runs it after a release is public (ADR 0006).
 
@@ -56,11 +56,11 @@ sessions as native Rex panes instead of tmux panes. It ships one executable,
 matching release binary.
 
 ```sh
-gc import add https://github.com/docbobo/rex-gascity//pack --name rex --version 2026.11.06
+gc import add https://github.com/docbobo/rex-gascity//pack --name rex --version 2026.12.02
 ```
 
-`pack/pack.toml` declares `version = "2026.11.06"`, and the release tag is
-`v2026.11.06`. `--version` takes the bare version, so the tag must be pushed
+`pack/pack.toml` declares `version = "2026.12.02"`, and the release tag is
+`v2026.12.02`. `--version` takes the bare version, so the tag must be pushed
 first. The provider binary installed for that version is the one a session
 runs. A provider that reports another version fails the doctor check, which
 names the mismatch.
@@ -112,7 +112,7 @@ the provider. See [`docs/rex-gascity-ui.md`](docs/rex-gascity-ui.md).
 ### Upgrade and roll back
 
 `gc import upgrade rex` moves the import to the newest tag that matches its
-constraint. The constraint must allow more than one tag: `--version '^2026.11.06'`
+constraint. The constraint must allow more than one tag: `--version '^2026.12.02'`
 matches later 2026 releases and not a 2027 release.
 
 The install example pins a bare version, so convert it once. Remove the import
@@ -120,7 +120,7 @@ and add it again with a caret constraint.
 
 ```sh
 gc import remove rex
-gc import add https://github.com/docbobo/rex-gascity//pack --name rex --version '^2026.11.06'
+gc import add https://github.com/docbobo/rex-gascity//pack --name rex --version '^2026.12.02'
 ```
 
 Then run the upgrade, install and verify.
@@ -141,7 +141,7 @@ form.
 
 ```sh
 gc import remove rex
-gc import add https://github.com/docbobo/rex-gascity//pack --name rex --version 2026.11.06
+gc import add https://github.com/docbobo/rex-gascity//pack --name rex --version 2026.12.02
 gc import install
 gc import check
 gc doctor --check rex-gascity-runtime:rex-binary --fix
