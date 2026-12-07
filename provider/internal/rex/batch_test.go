@@ -21,6 +21,29 @@ func TestReadConstructorsCarryKindAndSession(t *testing.T) {
 	if c.Kind() != rex.ReadKindClients || c.SessionID() != "session:b" {
 		t.Errorf("ReadClients = %v %q, want clients session:b", c.Kind(), c.SessionID())
 	}
+	if c.BlockID() != "" {
+		t.Errorf("ReadClients block = %q, want none", c.BlockID())
+	}
+}
+
+// TestReadBlockConstructorsCarryKindSessionAndBlock pins slices 2 and 3: the
+// pane reads are built only by their constructors and carry the block they
+// address, so a caller cannot batch a pane read against the wrong pane.
+func TestReadBlockConstructorsCarryKindSessionAndBlock(t *testing.T) {
+	p := rex.ReadBlockProcess("session:a", "block:1")
+	if p.Kind() != rex.ReadKindBlockProcess || p.SessionID() != "session:a" || p.BlockID() != "block:1" {
+		t.Errorf("ReadBlockProcess = %v %q %q, want process session:a block:1", p.Kind(), p.SessionID(), p.BlockID())
+	}
+	s := rex.ReadProgramStatus("session:b", "block:2")
+	if s.Kind() != rex.ReadKindProgramStatus || s.SessionID() != "session:b" || s.BlockID() != "block:2" {
+		t.Errorf("ReadProgramStatus = %v %q %q, want program-status session:b block:2", s.Kind(), s.SessionID(), s.BlockID())
+	}
+	if got := p.Kind().String(); got != "process" {
+		t.Errorf("process kind string = %q, want process", got)
+	}
+	if got := s.Kind().String(); got != "program-status" {
+		t.Errorf("program status kind string = %q, want program-status", got)
+	}
 }
 
 // TestZeroReadNamesNoRead pins that the zero Read is not a read, so a caller
@@ -30,7 +53,12 @@ func TestZeroReadNamesNoRead(t *testing.T) {
 	if r.Kind().Valid() {
 		t.Errorf("zero Read kind %v is valid, want invalid", r.Kind())
 	}
-	for _, k := range []rex.ReadKind{rex.ReadKindSessionView, rex.ReadKindClients} {
+	for _, k := range []rex.ReadKind{
+		rex.ReadKindSessionView,
+		rex.ReadKindClients,
+		rex.ReadKindBlockProcess,
+		rex.ReadKindProgramStatus,
+	} {
 		if !k.Valid() {
 			t.Errorf("kind %v is not valid", k)
 		}

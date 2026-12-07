@@ -172,16 +172,45 @@ func TestReadBatchEntryShapes(t *testing.T) {
 	kinds := []struct {
 		read  rex.Read
 		valid string
+		bare  bool // {"ok":{}} is a usable reply for this read
+		check func(*testing.T, rex.ReadResult)
 		rows  []row
 	}{
-		{rex.ReadSessionView(batchSID), `{"session_id":"session:a"}`, []row{
+		{rex.ReadSessionView(batchSID), `{"session_id":"session:a"}`, false, nil, []row{
 			{"view with session_id and no windows", `{"ok":{"session_id":"session:a"}}`, true},
 			{"empty session_id", `{"ok":{"session_id":""}}`, false},
 			{"non-string session_id", `{"ok":{"session_id":7}}`, false},
 		}},
-		{rex.ReadClients(batchSID), `{"clients":[]}`, []row{
+		{rex.ReadClients(batchSID), `{"clients":[]}`, false, func(t *testing.T, r rex.ReadResult) {
+			if r.Clients == nil || len(r.Clients) != 0 {
+				t.Errorf("clients = %#v, want an empty, non-nil list", r.Clients)
+			}
+		}, []row{
 			{"clients {}", `{"ok":{"clients":{}}}`, true},
 			{"clients null", `{"ok":{"clients":null}}`, false},
+		}},
+		// A pane with no process information is "running, nothing known": the
+		// single call reads it, so the batch must too (slices 2 and 3).
+		{rex.ReadBlockProcess(batchSID, "block:1"), `{"ancestors":[]}`, true, func(t *testing.T, r rex.ReadResult) {
+			if r.Process.LastExit != nil || r.Process.Foreground != nil {
+				t.Errorf("process = %+v, want no last_exit and no foreground", r.Process)
+			}
+		}, []row{
+			{"only ancestors", `{"ok":{"ancestors":[]}}`, true},
+			{"empty ancestors table", `{"ok":{"ancestors":{}}}`, true},
+			{"ancestors not a table", `{"ok":{"ancestors":"x"}}`, false},
+		}},
+		{rex.ReadProgramStatus(batchSID, "block:1"), `{"records":[]}`, true, func(t *testing.T, r rex.ReadResult) {
+			if r.Status.Records == nil {
+				t.Errorf("records = %#v, want an empty, non-nil list", r.Status.Records)
+			}
+		}, []row{
+			{"only records", `{"ok":{"records":[]}}`, true},
+			{"empty records table", `{"ok":{"records":{}}}`, true},
+			// The single call rejects these records, so the batch entry is a
+			// per-read failure rather than a status built from them.
+			{"bad updated_at", `{"ok":{"records":[{"updated_at":"nope"}]}}`, false},
+			{"non-string state", `{"ok":{"records":[{"state":7}]}}`, false},
 		}},
 	}
 	for _, k := range kinds {
@@ -189,7 +218,7 @@ func TestReadBatchEntryShapes(t *testing.T) {
 			{"no arm", `{}`, false},
 			{"ok null", `{"ok":null}`, false},
 			{"both arms", `{"ok":` + k.valid + `,"err":"x"}`, false},
-			{"ok without payload", `{"ok":{}}`, false},
+			{"ok without payload", `{"ok":{}}`, k.bare},
 			{"ok not an object", `{"ok":[1]}`, false},
 			{"err not a string", `{"err":42}`, false},
 			{"err null", `{"err":null}`, false},
@@ -209,15 +238,16 @@ func TestReadBatchEntryShapes(t *testing.T) {
 					if r.Err != nil {
 						t.Errorf("Err = %v, want success", r.Err)
 					}
-					if k.read.Kind() == rex.ReadKindClients && (r.Clients == nil || len(r.Clients) != 0) {
-						t.Errorf("clients = %#v, want an empty, non-nil list", r.Clients)
+					if k.check != nil {
+						k.check(t, r)
 					}
 					return
 				}
 				if !errors.Is(r.Err, rex.ErrBatchRead) || errors.Is(r.Err, rex.ErrNotFound) || errors.Is(r.Err, rex.ErrUnavailable) {
 					t.Errorf("Err = %v, want only ErrBatchRead", r.Err)
 				}
-				if r.Clients != nil || !reflect.DeepEqual(r.View, rex.SessionView{}) {
+				if r.Clients != nil || r.Process.Foreground != nil || r.Process.LastExit != nil ||
+					len(r.Process.Ancestors) != 0 || len(r.Status.Records) != 0 || !reflect.DeepEqual(r.View, rex.SessionView{}) {
 					t.Errorf("result = %+v, want no value with an Err", r)
 				}
 			})

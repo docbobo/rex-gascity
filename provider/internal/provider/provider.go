@@ -595,10 +595,10 @@ func (p *Provider) Stop(ctx context.Context, name string) error {
 // alias-aware: a rig-qualified name is running while any instance bound to it
 // is alive. An agent with no pane is not running.
 func (p *Provider) IsRunning(ctx context.Context, name string) (bool, error) {
-	// The memo spans the resolve only: the liveness read (BlockProcess) cannot
-	// be answered by a view, and a stale-record rescan reads the same session
-	// id twice.
-	views := newOpViews(p.client)
+	// The memo spans the resolve and the liveness read: the candidate's block
+	// process is its second read, batched with the view it is checked against,
+	// and a stale-record rescan reads the same session id twice.
+	views := newPrefetchingOpViews(p.client, bundleProcess)
 	_, ok, err := p.binder.ResolveObserved(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveLive}, views)
 	return ok, err
 }

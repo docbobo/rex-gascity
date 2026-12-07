@@ -22,8 +22,10 @@ type batchCall struct {
 // do` returns an empty array there as {} (docs/REX-CONTRACT.md §8.1). "*" steps
 // into every element of an array.
 var (
-	viewSlices   = [][]string{{"windows"}, {"windows", "*", "layers"}, {"windows", "*", "layers", "*", "blocks"}}
-	clientSlices = [][]string{{"clients"}}
+	viewSlices    = [][]string{{"windows"}, {"windows", "*", "layers"}, {"windows", "*", "layers", "*", "blocks"}}
+	clientSlices  = [][]string{{"clients"}}
+	processSlices = [][]string{{"ancestors"}}
+	statusSlices  = [][]string{{"records"}}
 )
 
 // ReadBatch runs reads in one `rex do -e <rex.BatchScript> --args <json>
@@ -72,6 +74,12 @@ func readCall(r rex.Read) (string, map[string]any, error) {
 	case rex.ReadKindClients:
 		method, args := listClientsCall(r.SessionID())
 		return method, args, nil
+	case rex.ReadKindBlockProcess:
+		method, args := blockMethodCall(r.SessionID(), r.BlockID(), "process")
+		return method, args, nil
+	case rex.ReadKindProgramStatus:
+		method, args := blockMethodCall(r.SessionID(), r.BlockID(), "program_status")
+		return method, args, nil
 	default:
 		return "", nil, fmt.Errorf("invalid read kind %v", r.Kind())
 	}
@@ -99,24 +107,40 @@ func batchEntries(raw []byte, n int) ([]json.RawMessage, error) {
 }
 
 // batchResult turns one entry into a ReadResult. ReadBatch rejected every
-// invalid kind before the process started, so r is a view or a client list.
+// invalid kind before the process started, so r is one of the four reads.
 func batchResult(r rex.Read, entry json.RawMessage) rex.ReadResult {
 	ok, members, err := batchArm(entry)
 	if err != nil {
 		return failedRead(r, err)
 	}
-	if r.Kind() == rex.ReadKindSessionView {
+	switch r.Kind() {
+	case rex.ReadKindSessionView:
 		view, err := decodeBatchedView(ok, members)
 		if err != nil {
 			return failedRead(r, err)
 		}
 		return rex.ReadResult{View: view}
+	case rex.ReadKindClients:
+		clients, err := decodeBatchedClients(ok, members)
+		if err != nil {
+			return failedRead(r, err)
+		}
+		return rex.ReadResult{Clients: clients}
+	case rex.ReadKindBlockProcess:
+		info, err := decodeBatchedProcess(ok)
+		if err != nil {
+			return failedRead(r, err)
+		}
+		return rex.ReadResult{Process: info}
+	case rex.ReadKindProgramStatus:
+		status, err := decodeBatchedProgramStatus(ok)
+		if err != nil {
+			return failedRead(r, err)
+		}
+		return rex.ReadResult{Status: status}
+	default:
+		return failedRead(r, errors.New("unsupported read kind"))
 	}
-	clients, err := decodeBatchedClients(ok, members)
-	if err != nil {
-		return failedRead(r, err)
-	}
-	return rex.ReadResult{Clients: clients}
 }
 
 // failedRead is an opaque per-read failure. %v, not %w: nothing below
@@ -192,6 +216,37 @@ func decodeBatchedClients(ok json.RawMessage, members map[string]json.RawMessage
 		return nil, err
 	}
 	return decodeClients(fixed)
+}
+
+// decodeBatchedProcess rewrites an empty ancestors table to an empty slice and
+// decodes with the single call's converter. Every object is a usable reply, as
+// it is for the single call: a pane reported with no process information is
+// "running, nothing known", never a decode error.
+func decodeBatchedProcess(ok json.RawMessage) (rex.ProcessInfo, error) {
+	fixed, err := emptyObjectsAsArrays(ok, processSlices)
+	if err != nil {
+		return rex.ProcessInfo{}, err
+	}
+	var reply blockProcessReply
+	if err := json.Unmarshal(fixed, &reply); err != nil {
+		return rex.ProcessInfo{}, err
+	}
+	return reply.info(), nil
+}
+
+// decodeBatchedProgramStatus rewrites an empty records table to an empty slice
+// and decodes with the single call's converter, including its updated_at
+// parse: a record the single call rejects is a per-read failure, not a status.
+func decodeBatchedProgramStatus(ok json.RawMessage) (rex.ProgramStatus, error) {
+	fixed, err := emptyObjectsAsArrays(ok, statusSlices)
+	if err != nil {
+		return rex.ProgramStatus{}, err
+	}
+	var reply programStatusReply
+	if err := json.Unmarshal(fixed, &reply); err != nil {
+		return rex.ProgramStatus{}, err
+	}
+	return reply.status()
 }
 
 // emptyObjectsAsArrays rewrites {} to [] at each listed slice position of a

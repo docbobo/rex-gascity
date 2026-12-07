@@ -421,24 +421,42 @@ func (c *Client) SetBlockLabel(ctx context.Context, sessionID rex.SessionID, blo
 	}, nil)
 }
 
+// blockMethodCall is block.method's method and arguments, shared by the single
+// block reads and the batch. Only the method word differs between reads.
+func blockMethodCall(sessionID rex.SessionID, block rex.BlockID, method string) (string, map[string]any) {
+	return "block.method", map[string]any{
+		"session_id": string(sessionID),
+		"block_id":   string(block),
+		"method":     method,
+	}
+}
+
+// blockProcessReply is the block.method process reply the client reads.
+type blockProcessReply struct {
+	LastExit *struct {
+		ExitCode int    `json:"exit_code"`
+		Error    string `json:"error"`
+	} `json:"last_exit"`
+	Foreground *rex.Process  `json:"foreground"`
+	Ancestors  []rex.Process `json:"ancestors"`
+}
+
+// info converts the reply. The single call and the batch share it.
+func (r blockProcessReply) info() rex.ProcessInfo {
+	info := rex.ProcessInfo{Foreground: r.Foreground, Ancestors: r.Ancestors}
+	if r.LastExit != nil {
+		info.LastExit = &rex.ExitStatus{ExitCode: r.LastExit.ExitCode, Error: r.LastExit.Error}
+	}
+	return info
+}
+
 // BlockProcess returns the process tree of a pane.
 func (c *Client) BlockProcess(ctx context.Context, sessionID rex.SessionID, block rex.BlockID) (rex.ProcessInfo, error) {
-	var reply struct {
-		LastExit *struct {
-			ExitCode int    `json:"exit_code"`
-			Error    string `json:"error"`
-		} `json:"last_exit"`
-		Foreground *rex.Process  `json:"foreground"`
-		Ancestors  []rex.Process `json:"ancestors"`
-	}
+	var reply blockProcessReply
 	if err := c.blockMethod(ctx, sessionID, block, "process", nil, &reply); err != nil {
 		return rex.ProcessInfo{}, err
 	}
-	info := rex.ProcessInfo{Foreground: reply.Foreground, Ancestors: reply.Ancestors}
-	if reply.LastExit != nil {
-		info.LastExit = &rex.ExitStatus{ExitCode: reply.LastExit.ExitCode, Error: reply.LastExit.Error}
-	}
-	return info, nil
+	return reply.info(), nil
 }
 
 // formatMaxBytes is the most content a single format reply returns. Rex caps
@@ -524,34 +542,42 @@ func (c *Client) BlockClear(ctx context.Context, sessionID rex.SessionID, block 
 	return c.blockMethod(ctx, sessionID, block, "clear", nil, nil)
 }
 
+// programStatusReply is the block.method program_status reply the client reads.
+type programStatusReply struct {
+	Records []struct {
+		ID        string `json:"id"`
+		State     string `json:"state"`
+		App       string `json:"app"`
+		Kind      string `json:"kind"`
+		UpdatedAt string `json:"updated_at"`
+	} `json:"records"`
+}
+
+// status converts the reply. The single call and the batch share it.
+func (r programStatusReply) status() (rex.ProgramStatus, error) {
+	status := rex.ProgramStatus{Records: make([]rex.ProgramStatusRecord, 0, len(r.Records))}
+	for _, rec := range r.Records {
+		out := rex.ProgramStatusRecord{ID: rec.ID, State: rec.State, App: rec.App, Kind: rec.Kind}
+		if rec.UpdatedAt != "" {
+			t, err := time.Parse(time.RFC3339, rec.UpdatedAt)
+			if err != nil {
+				return rex.ProgramStatus{}, fmt.Errorf("decode program_status updated_at %q: %w", rec.UpdatedAt, err)
+			}
+			out.UpdatedAt = t
+		}
+		status.Records = append(status.Records, out)
+	}
+	return status, nil
+}
+
 // BlockProgramStatus returns the program-reported status records of a pane.
 // Records with an absent updated_at keep the zero time.
 func (c *Client) BlockProgramStatus(ctx context.Context, sessionID rex.SessionID, block rex.BlockID) (rex.ProgramStatus, error) {
-	var reply struct {
-		Records []struct {
-			ID        string `json:"id"`
-			State     string `json:"state"`
-			App       string `json:"app"`
-			Kind      string `json:"kind"`
-			UpdatedAt string `json:"updated_at"`
-		} `json:"records"`
-	}
+	var reply programStatusReply
 	if err := c.blockMethod(ctx, sessionID, block, "program_status", nil, &reply); err != nil {
 		return rex.ProgramStatus{}, err
 	}
-	status := rex.ProgramStatus{Records: make([]rex.ProgramStatusRecord, 0, len(reply.Records))}
-	for _, r := range reply.Records {
-		rec := rex.ProgramStatusRecord{ID: r.ID, State: r.State, App: r.App, Kind: r.Kind}
-		if r.UpdatedAt != "" {
-			t, err := time.Parse(time.RFC3339, r.UpdatedAt)
-			if err != nil {
-				return rex.ProgramStatus{}, fmt.Errorf("decode program_status updated_at %q: %w", r.UpdatedAt, err)
-			}
-			rec.UpdatedAt = t
-		}
-		status.Records = append(status.Records, rec)
-	}
-	return status, nil
+	return reply.status()
 }
 
 // BlockInputMode returns a pane's terminal input mode (docs/REX-CONTRACT.md
@@ -586,13 +612,9 @@ func (c *Client) Events(context.Context, rex.SessionID) (<-chan rex.Event, error
 // blockMethod calls a terminal block method via the block.method API. Rex
 // requires session_id next to block_id, even though the block id is unique.
 func (c *Client) blockMethod(ctx context.Context, sessionID rex.SessionID, block rex.BlockID, method string, args, out any) error {
-	call := map[string]any{
-		"session_id": string(sessionID),
-		"block_id":   string(block),
-		"method":     method,
-	}
+	name, call := blockMethodCall(sessionID, block, method)
 	if args != nil {
 		call["args"] = args
 	}
-	return c.call(ctx, "block.method", call, out)
+	return c.call(ctx, name, call, out)
 }

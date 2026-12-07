@@ -60,10 +60,10 @@ func (p *Provider) activityWrite(name SessionName, rec ActivityRecord) {
 // before its output changes. A session with no pane reports ActivityNone and a
 // zero time.
 func (p *Provider) GetLastActivity(ctx context.Context, name string) (LastActivity, error) {
-	// The memo spans the resolve only: the program status (BlockProgramStatus)
-	// is a separate record, and a stale-record rescan reads the same session id
-	// twice.
-	views := newOpViews(p.client)
+	// The memo spans the resolve and the program status: the status is the
+	// resolve candidate's second read, batched with the view it is checked
+	// against, and a stale-record rescan reads the same session id twice.
+	views := newPrefetchingOpViews(p.client, bundleStatus)
 	binding, ok, err := p.binder.ResolveObserved(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh}, views)
 	if err != nil {
 		return LastActivity{}, err
@@ -72,7 +72,7 @@ func (p *Provider) GetLastActivity(ctx context.Context, name string) (LastActivi
 		return LastActivity{Source: ActivityNone}, nil
 	}
 
-	at, ok, err := p.statusActivity(ctx, binding)
+	at, ok, err := p.statusActivity(ctx, views, binding)
 	if err != nil {
 		return LastActivity{}, err
 	}
@@ -109,8 +109,8 @@ func (p *Provider) GetLastActivity(ctx context.Context, name string) (LastActivi
 // false when the box has no record, which leaves the caller to its store or
 // its screen. It is the read half of GetLastActivity, shared with inventory so
 // both report the same time for a box that has reported one.
-func (p *Provider) statusActivity(ctx context.Context, binding Binding) (time.Time, bool, error) {
-	snap, err := p.programStatusSnapshot(ctx, binding)
+func (p *Provider) statusActivity(ctx context.Context, sr statusReader, binding Binding) (time.Time, bool, error) {
+	snap, err := p.programStatusSnapshot(ctx, sr, binding)
 	if err != nil {
 		return time.Time{}, false, err
 	}

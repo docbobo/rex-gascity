@@ -150,9 +150,13 @@ func (c *observationClient) calls() []string {
 	return slices.Clone(c.log)
 }
 
-// batchLabel is the log entry of the is-attached batch for sid.
-func batchLabel(sid rex.SessionID) string {
-	return fmt.Sprintf("batch(view %s, clients %s)", sid, sid)
+// batchLabel is the log entry of one observation's batch for sid: the view,
+// then the bundle's second read.
+func batchLabel(sid rex.SessionID, second ...string) string {
+	if len(second) == 0 {
+		return fmt.Sprintf("batch(view %s, clients %s)", sid, sid)
+	}
+	return fmt.Sprintf("batch(view %s, %s)", sid, second[0])
 }
 
 // wantCalls asserts the exact, ordered Rex invocation log of one op.
@@ -236,9 +240,10 @@ func TestObservationRexCallCounts(t *testing.T) {
 		if !running {
 			t.Fatal("IsRunning = false, want true for a live pane")
 		}
-		// BlockProcess is the only liveness source: the view has no last-exit
-		// field, so 1 SessionView + 1 BlockProcess is the floor.
-		wantOpReads(t, "is-running", client.counts(bd.SessionID), opReadCounts{views: 1, blockProcess: 1})
+		// One Rex invocation: the batch reads the view the live resolve
+		// revalidates and the process read that is the only liveness source.
+		wantOpReads(t, "is-running", client.counts(bd.SessionID), opReadCounts{batches: 1})
+		wantCalls(t, "is-running", client.calls(), batchLabel(bd.SessionID, "process "+string(bd.SessionID)))
 	})
 
 	t.Run("is-attached", func(t *testing.T) {
@@ -273,9 +278,10 @@ func TestObservationRexCallCounts(t *testing.T) {
 		if act.Source != ActivityProgramStatus {
 			t.Fatalf("source = %q, want the program_status record", act.Source)
 		}
-		// BlockProgramStatus is the only program-status source: 1 SessionView
-		// + 1 BlockProgramStatus is the floor.
-		wantOpReads(t, "get-last-activity", client.counts(bd.SessionID), opReadCounts{views: 1, programStatus: 1})
+		// One Rex invocation: the batch reads the view the fresh resolve
+		// revalidates and the program-status record that decides the source.
+		wantOpReads(t, "get-last-activity", client.counts(bd.SessionID), opReadCounts{batches: 1})
+		wantCalls(t, "get-last-activity", client.calls(), batchLabel(bd.SessionID, "program-status "+string(bd.SessionID)))
 	})
 }
 
@@ -302,7 +308,10 @@ func TestObservationRescanReusesView(t *testing.T) {
 	if !running {
 		t.Fatal("IsRunning = false, want true: the scan must rediscover the live pane")
 	}
-	wantOpReads(t, "is-running rescan", client.counts(live.SessionID), opReadCounts{views: 1, blockProcess: 1})
+	// The batch answers the stored (stale) record's pane; the view it held
+	// sends the resolve into the scan, whose view is that same memoized view,
+	// and the rediscovered pane's liveness is one live read.
+	wantOpReads(t, "is-running rescan", client.counts(live.SessionID), opReadCounts{blockProcess: 1, batches: 1})
 }
 
 // TestOpViewsMemoizesAndReplaysErrors proves the memo's contract directly: a

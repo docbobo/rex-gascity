@@ -793,7 +793,7 @@ func (p *Provider) waitForStartupReady(ctx context.Context, sid rex.SessionID, b
 		if alive, err := p.paneAlive(ctx, Binding{SessionID: sid, BlockID: block}); err == nil && !alive {
 			return readinessEnded, time.Since(start), true
 		}
-		snap, err := p.programStatusSnapshot(ctx, Binding{SessionID: sid, BlockID: block})
+		snap, err := p.programStatusSnapshot(ctx, p.client, Binding{SessionID: sid, BlockID: block})
 		if err == nil && snap.Present {
 			sawRecord = true
 		}
@@ -863,7 +863,7 @@ func (p *Provider) dialogClearPoll(ctx context.Context, b Binding, cfg Config, w
 	if alive, err := p.paneAlive(pctx, b); err == nil && !alive {
 		return readinessEnded, true, true
 	}
-	snap, err := p.programStatusSnapshot(pctx, b)
+	snap, err := p.programStatusSnapshot(pctx, p.client, b)
 	if err != nil {
 		snap = programStatusSnapshot{}
 	}

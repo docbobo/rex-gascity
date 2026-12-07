@@ -189,3 +189,59 @@ func TestReadBatchFuncDoesNotBlockOtherCallers(t *testing.T) {
 	close(release)
 	<-done
 }
+
+// TestReadBatchPaneReadsShareSingleReadState: the batched process and status
+// reads are the fake's own single reads (slices 2 and 3), so a test that sets
+// Processes/ProgramStatuses and faults sees the same answers batched, and the
+// block-method recording names the session that held the pane.
+func TestReadBatchPaneReadsShareSingleReadState(t *testing.T) {
+	f := faketest.New()
+	info := rex.ProcessInfo{
+		LastExit:   &rex.ExitStatus{ExitCode: 3},
+		Foreground: &rex.Process{PID: 42, Name: "pi"},
+		Ancestors:  []rex.Process{{PID: 1, Name: "init"}},
+	}
+	f.Processes = map[rex.BlockID]rex.ProcessInfo{"block:a": info}
+	f.ProgramStatuses = map[rex.BlockID]rex.ProgramStatus{"block:a": {Records: []rex.ProgramStatusRecord{{ID: "r1", State: "working"}}}}
+
+	reads := []rex.Read{rex.ReadBlockProcess("session:a", "block:a"), rex.ReadProgramStatus("session:a", "block:a")}
+	res, err := f.ReadBatch(context.Background(), reads)
+	if err != nil {
+		t.Fatalf("ReadBatch: %v", err)
+	}
+	if len(res) != 2 {
+		t.Fatalf("results = %d, want 2", len(res))
+	}
+	if res[0].Err != nil || !reflect.DeepEqual(res[0].Process, info) {
+		t.Errorf("process result = %+v, want %+v", res[0], info)
+	}
+	if res[1].Err != nil || !reflect.DeepEqual(res[1].Status, f.ProgramStatuses["block:a"]) {
+		t.Errorf("status result = %+v, want %+v", res[1], f.ProgramStatuses["block:a"])
+	}
+	if got := f.BlockCalls; len(got) != 2 || got[0].Op != "process" || got[1].Op != "program_status" ||
+		got[0].SessionID != "session:a" || got[1].BlockID != "block:a" {
+		t.Errorf("BlockCalls = %+v, want process then program_status on session:a/block:a", got)
+	}
+}
+
+// TestReadBatchPaneReadFaultsAreOpaque: the pane reads' faults (including a
+// vanished pane) reach the batch as an opaque per-read failure.
+func TestReadBatchPaneReadFaultsAreOpaque(t *testing.T) {
+	f := faketest.New()
+	f.VanishedBlocks = map[rex.BlockID]bool{"block:gone": true}
+	f.ProgramStatusErr = rex.ErrUnavailable
+
+	reads := []rex.Read{rex.ReadBlockProcess("session:a", "block:gone"), rex.ReadProgramStatus("session:a", "block:a")}
+	res, err := f.ReadBatch(context.Background(), reads)
+	if err != nil {
+		t.Fatalf("ReadBatch: %v; a per-read fault is not an invocation error", err)
+	}
+	for i, r := range res {
+		if !errors.Is(r.Err, rex.ErrBatchRead) || errors.Is(r.Err, rex.ErrNotFound) || errors.Is(r.Err, rex.ErrUnavailable) {
+			t.Errorf("result %d Err = %v, want only ErrBatchRead", i, r.Err)
+		}
+	}
+	if res[0].Process.Foreground != nil || res[1].Status.Records != nil {
+		t.Errorf("results = %+v, want no value with an Err", res)
+	}
+}

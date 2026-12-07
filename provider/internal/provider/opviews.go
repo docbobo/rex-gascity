@@ -22,6 +22,39 @@ type attachReader interface {
 	ListClients(context.Context, rex.SessionID) ([]rex.ClientInfo, error)
 }
 
+// paneReader is a pane's process read, is-running's only liveness source.
+type paneReader interface {
+	BlockProcess(context.Context, rex.SessionID, rex.BlockID) (rex.ProcessInfo, error)
+}
+
+// statusReader is a pane's program-status read, get-last-activity's preferred
+// source.
+type statusReader interface {
+	BlockProgramStatus(context.Context, rex.SessionID, rex.BlockID) (rex.ProgramStatus, error)
+}
+
+// bundleKind is the second read a prefetch pairs with the candidate's session
+// view. The view is always first, so a batch never admits a second answer for a
+// pane the view in that same batch did not show.
+type bundleKind int
+
+const (
+	// bundleViewOnly is no prefetch: every read goes through on its own.
+	bundleViewOnly bundleKind = iota
+	// bundleClients is is-attached's view plus client list.
+	bundleClients
+	// bundleProcess is is-running's view plus block process.
+	bundleProcess
+	// bundleStatus is get-last-activity's view plus program status.
+	bundleStatus
+)
+
+// paneKey addresses one pane's non-view answer.
+type paneKey struct {
+	sid   rex.SessionID
+	block rex.BlockID
+}
+
 // opViews is the observation reader for one read-only op. It replays the
 // first answer per key for the life of the op: views and client lists keyed by
 // session id. A first answer is a read-through result (view or error) or a
@@ -31,11 +64,16 @@ type attachReader interface {
 // cache could serve no other observation anyway (ADR-0042, ADR-0043).
 type opViews struct {
 	c       attachReader
+	pr      paneReader
+	sr      statusReader
 	m       map[rex.SessionID]viewAnswer
 	clients map[rex.SessionID]clientsAnswer
-	// batch is set only for an op that enabled the prefetch (is-attached)
-	// and whose client has the capability.
-	batch rex.BatchReader
+	process map[paneKey]processAnswer
+	status  map[paneKey]statusAnswer
+	// bundle is set only for an op that enabled the prefetch (is-attached,
+	// is-running, get-last-activity) and whose client has the capability.
+	bundle bundleKind
+	batch  rex.BatchReader
 }
 
 // viewAnswer is one session's first answer, kept so a second read of the same
@@ -51,13 +89,31 @@ type clientsAnswer struct {
 	err     error
 }
 
+// processAnswer is one pane's first process answer.
+type processAnswer struct {
+	info rex.ProcessInfo
+	err  error
+}
+
+// statusAnswer is one pane's first program-status answer.
+type statusAnswer struct {
+	status rex.ProgramStatus
+	err    error
+}
+
 // newOpViews returns the reader for one observation.
 func newOpViews(c attachReader) *opViews {
-	return &opViews{
+	v := &opViews{
 		c:       c,
+		bundle:  bundleViewOnly,
 		m:       make(map[rex.SessionID]viewAnswer),
 		clients: make(map[rex.SessionID]clientsAnswer),
+		process: make(map[paneKey]processAnswer),
+		status:  make(map[paneKey]statusAnswer),
 	}
+	v.pr, _ = c.(paneReader)
+	v.sr, _ = c.(statusReader)
+	return v
 }
 
 // SessionView answers sid from the first read, if this op has already made one.
@@ -76,6 +132,31 @@ func (v *opViews) SessionView(ctx context.Context, sid rex.SessionID) (rex.Sessi
 // It is only for the exact-count assertions in observation_calls_internal_test.go.
 func (v *opViews) reads() int { return len(v.m) }
 
+// BlockProcess answers a pane from the first process answer this op has for it,
+// otherwise from one read. A replayed error keeps the read count honest and
+// stops a failing read from being retried inside one observation.
+func (v *opViews) BlockProcess(ctx context.Context, sid rex.SessionID, block rex.BlockID) (rex.ProcessInfo, error) {
+	k := paneKey{sid, block}
+	if a, ok := v.process[k]; ok {
+		return a.info, a.err
+	}
+	info, err := v.pr.BlockProcess(ctx, sid, block)
+	v.process[k] = processAnswer{info: info, err: err}
+	return info, err
+}
+
+// BlockProgramStatus answers a pane from the first program-status answer this
+// op has for it, otherwise from one read, error included.
+func (v *opViews) BlockProgramStatus(ctx context.Context, sid rex.SessionID, block rex.BlockID) (rex.ProgramStatus, error) {
+	k := paneKey{sid, block}
+	if a, ok := v.status[k]; ok {
+		return a.status, a.err
+	}
+	status, err := v.sr.BlockProgramStatus(ctx, sid, block)
+	v.status[k] = statusAnswer{status: status, err: err}
+	return status, err
+}
+
 // ListClients answers sid from the first answer, if this op has one;
 // otherwise it reads through once and keeps the answer, error included. A
 // second call for the same sid makes no Rex call.
@@ -88,53 +169,82 @@ func (v *opViews) ListClients(ctx context.Context, sid rex.SessionID) ([]rex.Cli
 	return clients, err
 }
 
-// newPrefetchingOpViews is newOpViews with the attachment prefetch enabled:
-// when c is a rex.BatchReader, the resolve's candidate view and client list
-// are read in one Rex invocation (ADR-0043). Only IsAttached uses it.
-func newPrefetchingOpViews(c rex.Client) *opViews {
+// newPrefetchingOpViews is newOpViews with a prefetch bundle enabled: when c
+// is a rex.BatchReader, the resolve's candidate view and the bundle's second
+// read are read in one Rex invocation (ADR-0043). IsAttached asks for
+// bundleClients, IsRunning for bundleProcess, GetLastActivity for bundleStatus.
+func newPrefetchingOpViews(c rex.Client, kind bundleKind) *opViews {
 	v := newOpViews(c)
+	v.bundle = kind
 	v.batch, _ = c.(rex.BatchReader)
 	return v
 }
 
-// prefetch reads cand's session view and client list in one batch, view first,
-// and seeds what seed admits. Without the capability, or when the invocation
-// fails, it seeds nothing: the op then makes today's single reads, and their
-// errors are classified as today (design D2). The invocation error is not
-// returned because the single read that follows reports the same failure in
-// today's terms.
+// prefetch reads cand's session view and the bundle's second read in one
+// batch, view first, and seeds what seed admits. Without the capability, or
+// when the invocation fails, it seeds nothing: the op then makes today's single
+// reads, and their errors are classified as today (design D2). The invocation
+// error is not returned because the single read that follows reports the same
+// failure in today's terms.
 func (v *opViews) prefetch(ctx context.Context, cand Binding) {
 	if v.batch == nil {
 		return
 	}
 	sid := cand.SessionID
-	results, err := v.batch.ReadBatch(ctx, []rex.Read{rex.ReadSessionView(sid), rex.ReadClients(sid)})
-	if err != nil || len(results) != 2 {
+	reads := []rex.Read{rex.ReadSessionView(sid)}
+	switch v.bundle {
+	case bundleClients:
+		reads = append(reads, rex.ReadClients(sid))
+	case bundleProcess:
+		reads = append(reads, rex.ReadBlockProcess(sid, cand.BlockID))
+	case bundleStatus:
+		reads = append(reads, rex.ReadProgramStatus(sid, cand.BlockID))
+	default:
 		return
 	}
-	v.seed(sid, results[0], results[1])
+	results, err := v.batch.ReadBatch(ctx, reads)
+	if err != nil || len(results) != len(reads) {
+		return
+	}
+	v.seed(sid, cand.BlockID, results)
 }
 
-// seed records one batch's view and client list for sid as first answers. It
-// admits successes only, and a client list only when this call admitted its
-// view from the same batch: when the batched view failed, or an earlier answer
-// already holds this view, both keys stay as they were and the op reads the
-// client list live (REQ-005 pairing). A key that already has an answer keeps
-// it.
-func (v *opViews) seed(sid rex.SessionID, view, clients rex.ReadResult) {
+// seed records one batch's answers for sid as first answers: the view, then
+// whatever the bundle's second read was. It admits successes only, and a second
+// answer only when this call admitted its view from the same batch: when the
+// batched view failed, or an earlier answer already holds this view, the second
+// key stays as it was and the op reads it live (REQ-005 pairing). A key that
+// already has an answer keeps it. The pane reads are keyed by pane, so a batch
+// answering one pane never answers another.
+func (v *opViews) seed(sid rex.SessionID, block rex.BlockID, results []rex.ReadResult) {
+	view := results[0]
 	if view.Err != nil {
 		return
 	}
 	if _, ok := v.m[sid]; ok {
-		// This call admitted no view, so it admits no client list: the list
-		// would answer for a view read from a different first answer.
+		// This call admitted no view, so it admits no second answer either.
 		return
 	}
 	v.m[sid] = viewAnswer{view: view.View}
-	if clients.Err != nil {
-		return
-	}
-	if _, ok := v.clients[sid]; !ok {
-		v.clients[sid] = clientsAnswer{clients: clients.Clients}
+	for _, r := range results[1:] {
+		if r.Err != nil {
+			continue
+		}
+		switch v.bundle {
+		case bundleClients:
+			if _, ok := v.clients[sid]; !ok {
+				v.clients[sid] = clientsAnswer{clients: r.Clients}
+			}
+		case bundleProcess:
+			k := paneKey{sid, block}
+			if _, ok := v.process[k]; !ok {
+				v.process[k] = processAnswer{info: r.Process}
+			}
+		case bundleStatus:
+			k := paneKey{sid, block}
+			if _, ok := v.status[k]; !ok {
+				v.status[k] = statusAnswer{status: r.Status}
+			}
+		}
 	}
 }

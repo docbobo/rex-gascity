@@ -56,6 +56,12 @@ func (f *Fake) ReadBatch(ctx context.Context, reads []rex.Read) ([]rex.ReadResul
 		case rex.ReadKindClients:
 			clients, err := f.ListClients(ctx, r.SessionID())
 			out[i] = batchResult(rex.ReadResult{Clients: clients}, r, err)
+		case rex.ReadKindBlockProcess:
+			info, err := f.BlockProcess(ctx, r.SessionID(), r.BlockID())
+			out[i] = batchResult(rex.ReadResult{Process: info}, r, err)
+		case rex.ReadKindProgramStatus:
+			status, err := f.BlockProgramStatus(ctx, r.SessionID(), r.BlockID())
+			out[i] = batchResult(rex.ReadResult{Status: status}, r, err)
 		}
 	}
 	return out, nil

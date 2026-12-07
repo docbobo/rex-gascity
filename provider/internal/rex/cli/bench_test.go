@@ -271,3 +271,62 @@ func BenchmarkReadBatchViewClients(b *testing.B) {
 		})
 	}
 }
+
+// processReply is a block.process reply for block:0-0 whose program is the
+// agent's, as the liveness read needs it.
+func processReply() map[string]any {
+	return map[string]any{
+		"block_id": "block:0-0",
+		"pid":      4242,
+		"ancestors": []map[string]any{
+			{"pid": 4242, "exe": "claude", "argv": []string{"claude"}},
+		},
+	}
+}
+
+// BenchmarkSessionViewThenBlockProcess is the baseline for
+// BenchmarkReadBatchViewProcess: is-running's two single reads, one stub
+// process each.
+func BenchmarkSessionViewThenBlockProcess(b *testing.B) {
+	for _, shape := range []struct{ windows, panes int }{{1, 5}, {4, 25}, {10, 50}} {
+		b.Run(fmt.Sprintf("%dw-%dp", shape.windows, shape.panes), func(b *testing.B) {
+			views := stubRex(b, viewReply(shape.windows, shape.panes))
+			process := stubRex(b, processReply())
+			ctx := context.Background()
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if _, err := views.SessionView(ctx, "session:abc"); err != nil {
+					b.Fatal(err)
+				}
+				if _, err := process.BlockProcess(ctx, "session:abc", "block:0-0"); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkReadBatchViewProcess is the same two reads in one stub process:
+// is-running's bundle, decoded through the batch path.
+func BenchmarkReadBatchViewProcess(b *testing.B) {
+	for _, shape := range []struct{ windows, panes int }{{1, 5}, {4, 25}, {10, 50}} {
+		b.Run(fmt.Sprintf("%dw-%dp", shape.windows, shape.panes), func(b *testing.B) {
+			c := stubRex(b, map[string]any{"results": []map[string]any{
+				{"ok": viewReply(shape.windows, shape.panes)},
+				{"ok": processReply()},
+			}})
+			reads := []rex.Read{rex.ReadSessionView("session:abc"), rex.ReadBlockProcess("session:abc", "block:0-0")}
+			ctx := context.Background()
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				res, err := c.ReadBatch(ctx, reads)
+				if err != nil || res[0].Err != nil || res[1].Err != nil {
+					b.Fatalf("ReadBatch = %+v, %v", res, err)
+				}
+				if len(res[0].View.Windows) != shape.windows {
+					b.Fatalf("windows = %d, want %d", len(res[0].View.Windows), shape.windows)
+				}
+			}
+		})
+	}
+}
