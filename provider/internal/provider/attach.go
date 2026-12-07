@@ -21,7 +21,7 @@ import (
 // last-requested claim, not a heartbeat, so it errs toward true. A Rex transport
 // error is returned as is, so the op exits non-zero rather than answering false.
 func (p *Provider) IsAttached(ctx context.Context, name string) (bool, error) {
-	views := newOpViews(p.client)
+	views := newPrefetchingOpViews(p.client)
 	binding, ok, err := p.binder.ResolveObserved(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh}, views)
 	if err != nil {
 		return false, err
@@ -35,10 +35,12 @@ func (p *Provider) IsAttached(ctx context.Context, name string) (bool, error) {
 // attached reports whether a human is watching one exact binding's pane. It is
 // IsAttached without the resolve, so kill-object can check the object it has
 // already identified instead of whichever box a fresh resolve would return.
-// vr is the view source: the observation's memo for IsAttached, the raw client
-// for KillObject and the draft gate, whose reads must stay fresh (ADR-0039).
-func (p *Provider) attached(ctx context.Context, binding Binding, vr viewReader) (bool, error) {
-	clients, err := p.client.ListClients(ctx, binding.SessionID)
+// vr is the read source for the client list and the view: the observation
+// reader for IsAttached (which may hold a batched pair, ADR-0043), the raw
+// client for KillObject and the draft gate, whose reads must stay fresh
+// (ADR-0039).
+func (p *Provider) attached(ctx context.Context, binding Binding, vr attachReader) (bool, error) {
+	clients, err := vr.ListClients(ctx, binding.SessionID)
 	if err != nil {
 		return false, err
 	}

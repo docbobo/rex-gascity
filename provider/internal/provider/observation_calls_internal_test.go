@@ -3,6 +3,9 @@ package provider
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,6 +26,12 @@ type observationClient struct {
 	listClients   int
 	blockProcess  int
 	programStatus int
+	// batches counts ReadBatch invocations: a batch is one Rex process.
+	batches int
+	// log is every Rex invocation in order: "view <sid>", "clients <sid>",
+	// "list-sessions", "process", "program-status", or
+	// "batch(<kind> <sid>, …)" for a batch and the reads inside it.
+	log []string
 	// viewErr, when set for a session id, is returned instead of the view and
 	// is counted like any other read.
 	viewErr map[rex.SessionID]error
@@ -40,7 +49,8 @@ func (c *observationClient) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.views = map[rex.SessionID]int{}
-	c.listClients, c.blockProcess, c.programStatus = 0, 0, 0
+	c.listClients, c.blockProcess, c.programStatus, c.batches = 0, 0, 0, 0
+	c.log = nil
 }
 
 func (c *observationClient) counts(sid rex.SessionID) opReadCounts {
@@ -51,12 +61,14 @@ func (c *observationClient) counts(sid rex.SessionID) opReadCounts {
 		listClients:   c.listClients,
 		blockProcess:  c.blockProcess,
 		programStatus: c.programStatus,
+		batches:       c.batches,
 	}
 }
 
 func (c *observationClient) SessionView(ctx context.Context, sid rex.SessionID) (rex.SessionView, error) {
 	c.mu.Lock()
 	c.views[sid]++
+	c.log = append(c.log, "view "+string(sid))
 	err := c.viewErr[sid]
 	c.mu.Unlock()
 	if err != nil {
@@ -68,6 +80,7 @@ func (c *observationClient) SessionView(ctx context.Context, sid rex.SessionID) 
 func (c *observationClient) ListClients(ctx context.Context, sid rex.SessionID) ([]rex.ClientInfo, error) {
 	c.mu.Lock()
 	c.listClients++
+	c.log = append(c.log, "clients "+string(sid))
 	c.mu.Unlock()
 	return c.Fake.ListClients(ctx, sid)
 }
@@ -75,6 +88,7 @@ func (c *observationClient) ListClients(ctx context.Context, sid rex.SessionID) 
 func (c *observationClient) BlockProcess(ctx context.Context, sid rex.SessionID, block rex.BlockID) (rex.ProcessInfo, error) {
 	c.mu.Lock()
 	c.blockProcess++
+	c.log = append(c.log, "process")
 	c.mu.Unlock()
 	return c.Fake.BlockProcess(ctx, sid, block)
 }
@@ -82,8 +96,71 @@ func (c *observationClient) BlockProcess(ctx context.Context, sid rex.SessionID,
 func (c *observationClient) BlockProgramStatus(ctx context.Context, sid rex.SessionID, block rex.BlockID) (rex.ProgramStatus, error) {
 	c.mu.Lock()
 	c.programStatus++
+	c.log = append(c.log, "program-status")
 	c.mu.Unlock()
 	return c.Fake.BlockProgramStatus(ctx, sid, block)
+}
+
+// ListSessions logs the session listing a rescan makes. It is kept out of
+// opReadCounts so the existing per-session expectations stay as they are.
+func (c *observationClient) ListSessions(ctx context.Context) ([]rex.Session, error) {
+	c.mu.Lock()
+	c.log = append(c.log, "list-sessions")
+	c.mu.Unlock()
+	return c.Fake.ListSessions(ctx)
+}
+
+// ReadBatch counts a batch as one Rex invocation and logs the reads inside it.
+// It is defined here, not inherited from the embedded Fake: Fake.ReadBatch
+// calls Fake's own SessionView and would bypass this type's viewErr (the
+// embedding hazard, ADR-0043). viewErr applies to a batched view as a per-read
+// Err wrapping ErrBatchRead; everything else, including ReadBatchErr and
+// ReadBatchFunc, comes from the embedded Fake.
+func (c *observationClient) ReadBatch(ctx context.Context, reads []rex.Read) ([]rex.ReadResult, error) {
+	labels := make([]string, len(reads))
+	failed := map[int]error{}
+	c.mu.Lock()
+	c.batches++
+	for i, r := range reads {
+		labels[i] = fmt.Sprintf("%v %s", r.Kind(), r.SessionID())
+		if r.Kind() == rex.ReadKindSessionView {
+			if err := c.viewErr[r.SessionID()]; err != nil {
+				failed[i] = err
+			}
+		}
+	}
+	c.log = append(c.log, "batch("+strings.Join(labels, ", ")+")")
+	c.mu.Unlock()
+	results, err := c.Fake.ReadBatch(ctx, reads)
+	if err != nil {
+		return nil, err
+	}
+	for i, ferr := range failed {
+		if i < len(results) {
+			results[i] = rex.ReadResult{Err: fmt.Errorf("%w: view %s: %v", rex.ErrBatchRead, reads[i].SessionID(), ferr)}
+		}
+	}
+	return results, nil
+}
+
+// calls returns the Rex invocation log since the last reset.
+func (c *observationClient) calls() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.log)
+}
+
+// batchLabel is the log entry of the is-attached batch for sid.
+func batchLabel(sid rex.SessionID) string {
+	return fmt.Sprintf("batch(view %s, clients %s)", sid, sid)
+}
+
+// wantCalls asserts the exact, ordered Rex invocation log of one op.
+func wantCalls(t *testing.T, op string, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Errorf("%s Rex calls = %q, want %q", op, got, want)
+	}
 }
 
 // opReadCounts is one observation's Rex read tally, per addressed session.
@@ -92,6 +169,7 @@ type opReadCounts struct {
 	listClients   int
 	blockProcess  int
 	programStatus int
+	batches       int
 }
 
 func wantOpReads(t *testing.T, op string, got, want opReadCounts) {
@@ -175,9 +253,10 @@ func TestObservationRexCallCounts(t *testing.T) {
 		if !attached {
 			t.Fatal("IsAttached = false, want true for an app-owned block in the active window")
 		}
-		// The view the fresh resolve read answers the attachment decision too:
-		// ListClients is the only other read (it is the attachment source).
-		wantOpReads(t, "is-attached", client.counts(bd.SessionID), opReadCounts{views: 1, listClients: 1})
+		// One Rex invocation: the batch reads the view the fresh resolve
+		// revalidates and the client list attached classifies (ADR-0043).
+		wantOpReads(t, "is-attached", client.counts(bd.SessionID), opReadCounts{batches: 1})
+		wantCalls(t, "is-attached", client.calls(), batchLabel(bd.SessionID))
 	})
 
 	t.Run("get-last-activity", func(t *testing.T) {

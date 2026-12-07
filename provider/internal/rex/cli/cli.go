@@ -76,18 +76,23 @@ func rexErr(argv []string, cause error, msg string) error {
 	return fmt.Errorf("rex %s: %w", strings.Join(argv, " "), cause)
 }
 
-// call runs `rex api call <method> [<json>]` and decodes the reply into out
-// when out is non-nil.
-func (c *Client) call(ctx context.Context, method string, args, out any) error {
+// callRaw runs `rex api call <method> [<json>]` and returns its stdout.
+func (c *Client) callRaw(ctx context.Context, method string, args any) ([]byte, error) {
 	argv := []string{"api", "call", method}
 	if args != nil {
 		b, err := json.Marshal(args)
 		if err != nil {
-			return fmt.Errorf("marshal %s args: %w", method, err)
+			return nil, fmt.Errorf("marshal %s args: %w", method, err)
 		}
 		argv = append(argv, string(b))
 	}
-	raw, err := c.run(ctx, argv...)
+	return c.run(ctx, argv...)
+}
+
+// call runs `rex api call <method> [<json>]` and decodes the reply into out
+// when out is non-nil.
+func (c *Client) call(ctx context.Context, method string, args, out any) error {
+	raw, err := c.callRaw(ctx, method, args)
 	if err != nil {
 		return err
 	}
@@ -135,23 +140,47 @@ func (c *Client) ListSessions(ctx context.Context) ([]rex.Session, error) {
 	return sessions, nil
 }
 
-// ListClients returns the clients attached to a session.
-func (c *Client) ListClients(ctx context.Context, sessionID rex.SessionID) ([]rex.ClientInfo, error) {
-	var reply struct {
-		Clients []struct {
-			ID   string `json:"client_id"`
-			Info struct {
-				Kind string `json:"kind"`
-				Name string `json:"name"`
-			} `json:"info"`
-		} `json:"clients"`
-	}
-	if err := c.call(ctx, "session.list_clients", map[string]any{"session_id": string(sessionID)}, &reply); err != nil {
+// listClientsCall is session.list_clients' method and arguments, shared by
+// the single call and the batch.
+func listClientsCall(sid rex.SessionID) (string, map[string]any) {
+	return "session.list_clients", map[string]any{"session_id": string(sid)}
+}
+
+// listClientsReply is the session.list_clients reply the client reads.
+type listClientsReply struct {
+	Clients []struct {
+		ID   string `json:"client_id"`
+		Info struct {
+			Kind string `json:"kind"`
+			Name string `json:"name"`
+		} `json:"info"`
+	} `json:"clients"`
+}
+
+// decodeClients decodes a session.list_clients reply. The single call and the
+// batch share it.
+func decodeClients(raw []byte) ([]rex.ClientInfo, error) {
+	var reply listClientsReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
 		return nil, err
 	}
 	clients := make([]rex.ClientInfo, 0, len(reply.Clients))
 	for _, cl := range reply.Clients {
 		clients = append(clients, rex.ClientInfo{ID: cl.ID, Kind: cl.Info.Kind, Name: cl.Info.Name})
+	}
+	return clients, nil
+}
+
+// ListClients returns the clients attached to a session.
+func (c *Client) ListClients(ctx context.Context, sessionID rex.SessionID) ([]rex.ClientInfo, error) {
+	method, args := listClientsCall(sessionID)
+	raw, err := c.callRaw(ctx, method, args)
+	if err != nil {
+		return nil, err
+	}
+	clients, err := decodeClients(raw)
+	if err != nil {
+		return nil, fmt.Errorf("decode %s reply: %w", method, err)
 	}
 	return clients, nil
 }
@@ -248,13 +277,34 @@ type sessionViewReply struct {
 	} `json:"windows"`
 }
 
-// SessionView returns the session's windows and their blocks.
-func (c *Client) SessionView(ctx context.Context, sessionID rex.SessionID) (rex.SessionView, error) {
+// sessionViewCall is session.view's method and arguments, shared by the single
+// call and the batch.
+func sessionViewCall(sid rex.SessionID) (string, map[string]any) {
+	return "session.view", map[string]any{"session_id": string(sid)}
+}
+
+// decodeSessionView decodes a session.view reply. The single call and the
+// batch share it.
+func decodeSessionView(raw []byte) (rex.SessionView, error) {
 	var reply sessionViewReply
-	if err := c.call(ctx, "session.view", map[string]any{"session_id": string(sessionID)}, &reply); err != nil {
+	if err := json.Unmarshal(raw, &reply); err != nil {
 		return rex.SessionView{}, err
 	}
 	return reply.view(), nil
+}
+
+// SessionView returns the session's windows and their blocks.
+func (c *Client) SessionView(ctx context.Context, sessionID rex.SessionID) (rex.SessionView, error) {
+	method, args := sessionViewCall(sessionID)
+	raw, err := c.callRaw(ctx, method, args)
+	if err != nil {
+		return rex.SessionView{}, err
+	}
+	view, err := decodeSessionView(raw)
+	if err != nil {
+		return rex.SessionView{}, fmt.Errorf("decode %s reply: %w", method, err)
+	}
+	return view, nil
 }
 
 // view converts the wire reply to a rex.SessionView.

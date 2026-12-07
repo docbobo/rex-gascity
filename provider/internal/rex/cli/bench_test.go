@@ -207,3 +207,67 @@ func BenchmarkSessionViewDecode(b *testing.B) {
 		})
 	}
 }
+
+// clientsReply is a session.list_clients reply with n clients. The first is
+// the reading CLI itself, as real Rex reports it.
+func clientsReply(n int) map[string]any {
+	clients := make([]map[string]any, n)
+	for i := range n {
+		kind := "app"
+		if i == 0 {
+			kind = "cli"
+		}
+		clients[i] = map[string]any{
+			"client_id": fmt.Sprintf("client:%d", i),
+			"info":      map[string]any{"kind": kind, "name": "rex"},
+		}
+	}
+	return map[string]any{"clients": clients}
+}
+
+// BenchmarkSessionViewThenListClients is the baseline for
+// BenchmarkReadBatchViewClients: is-attached's two single reads without the
+// batch, one stub process each.
+func BenchmarkSessionViewThenListClients(b *testing.B) {
+	for _, shape := range []struct{ windows, panes int }{{1, 5}, {4, 25}, {10, 50}} {
+		b.Run(fmt.Sprintf("%dw-%dp", shape.windows, shape.panes), func(b *testing.B) {
+			views := stubRex(b, viewReply(shape.windows, shape.panes))
+			clients := stubRex(b, clientsReply(2))
+			ctx := context.Background()
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if _, err := views.SessionView(ctx, "session:abc"); err != nil {
+					b.Fatal(err)
+				}
+				if _, err := clients.ListClients(ctx, "session:abc"); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkReadBatchViewClients is the same two reads in one stub process,
+// decoded through the batch path (envelope, arm checks, empty-array rewrite).
+func BenchmarkReadBatchViewClients(b *testing.B) {
+	for _, shape := range []struct{ windows, panes int }{{1, 5}, {4, 25}, {10, 50}} {
+		b.Run(fmt.Sprintf("%dw-%dp", shape.windows, shape.panes), func(b *testing.B) {
+			c := stubRex(b, map[string]any{"results": []map[string]any{
+				{"ok": viewReply(shape.windows, shape.panes)},
+				{"ok": clientsReply(2)},
+			}})
+			reads := []rex.Read{rex.ReadSessionView("session:abc"), rex.ReadClients("session:abc")}
+			ctx := context.Background()
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				res, err := c.ReadBatch(ctx, reads)
+				if err != nil || res[0].Err != nil || res[1].Err != nil {
+					b.Fatalf("ReadBatch = %+v, %v", res, err)
+				}
+				if len(res[0].View.Windows) != shape.windows {
+					b.Fatalf("windows = %d, want %d", len(res[0].View.Windows), shape.windows)
+				}
+			}
+		})
+	}
+}

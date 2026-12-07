@@ -29,6 +29,16 @@ REX_E2E=1 go -C provider test ./cmd/gc-runtime-rex -run TestE2E -v
 - The CLI surface the provider uses: `version` (text and `--json`),
   `api describe`, `api call`, `send-key`, `session kill`, `block call`, and
   `block inspect`.
+- `rex do -e <script> --args <json> --json` for exactly one script,
+  `rex.BatchScript` (`provider/internal/rex/batch.go`), compared byte for byte.
+  Any other script exits 2 with `fake rex: unsupported script`. Each call in
+  `--args` runs through the same method and fault code as `api call`. The reply
+  is `{"results":[{"ok":…}|{"err":"…"}]}` matching the observed script
+  behavior in docs/REX-CONTRACT.md §8.1: empty arrays as `{}`, `null` members
+  dropped in a synthetic round trip (whether live replies carry `null` is
+  unverified), and errors as
+  `stream response "control-<n>" failed: <message> (status=<http> code=<code>)`
+  strings (docs/REX-CONTRACT.md §8.1).
 - The API methods those calls reach:
   - `server.version`.
   - `session.create`, `session.destroy`, `session.list`,
@@ -107,6 +117,12 @@ a method. `FaultN` queues `count` of them. The kinds are:
 
 Method keys are the API method names (`session.create`) or CLI names
 (`send-key`, `block.method.<method>`).
+
+Faults apply to calls inside a `rex do` batch too, keyed by the inner method:
+`FaultError` and `FaultLostReply` become that call's `err` entry,
+`FaultGarbled` becomes a non-object `ok`, and `FaultUnreachable` on any inner
+call fails the whole invocation with exit 4. Real Rex behavior for a server
+lost mid-script is unverified; exit 4 is the conservative stand-in.
 
 ## Conformance still runs the real rex
 

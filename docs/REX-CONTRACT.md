@@ -195,6 +195,70 @@ observed set: the rex CLI uses it for a server it cannot reach, which the
 provider maps to `rex.ErrUnavailable` so `list-running` can answer the
 parked-city empty exit `0` instead of failing the inventory.
 
+### 8.1 `rex do` batch script
+
+`rex do` runs several `rex.call`s in one process, so the provider reads an
+`is-attached` observation's session view and client list in one invocation
+(ADR-0043). The pinned `rex do --help` text settles the argv, the
+`rex.args` binding, JSON stdout and the exit contract; it says nothing about the
+per-call error shape, the empty-array rewrite, int64 fidelity or client-list
+self-inclusion. Those rows are one recorded observation each, and the Source
+column says when that is the only source. Probed read-only against Rex
+`0.1.0-snapshot.2699`, commit `d98091a`, local server, 2026-12-07. Each row is
+the result of one probe on that pinned build, not a general wire guarantee; any
+broader reading of a row — another build, server configuration or reply shape —
+is `unverified` unless the Source column names independent evidence.
+
+Argv: `rex [-S <server>] do -e <script> --args <json> --json`. The script is
+the constant `rex.BatchScript` (`provider/internal/rex/batch.go`): it loops over
+`rex.args.calls`, runs `rex.call(c.method, c.args)`, and returns
+`{results = out}` with `{ok = r}` or `{err = tostring(e)}` per call. It holds no
+policy and no identifier. `--args` is
+`{"calls":[{"method":"session.view","args":{"session_id":"…"}},{"method":"session.list_clients","args":{"session_id":"…"}}]}`.
+stdout is `{"results":[…]}`, one entry per call, in call order.
+
+| Fact | Observed | Source |
+|---|---|---|
+| `rex.args` is the decoded `--args` object; the return value prints as JSON on stdout. | `return {a=rex.args}` echoed the object. Exit 0. | `--help` + observed |
+| A failed `rex.call` returns `nil, <string>`; the error is an untyped string. | `stream response "control-3" failed: session session:<uuid> not found (status=404 code=session_not_found)`, the same shape from `session.view`, `session.list_clients` and `block.method`/`process`. | observed only (`--help` does not state the error shape) |
+| A script that does not raise exits 0 even when every call inside it failed; a raised Lua error exits 1. | `error("boom")` printed `Error: -e:1: boom`, exit 1. Three collected 404s: exit 0. | observed only |
+| With an explicitly named socket no server is listening on, `rex do` exits 4 with the same message as `rex api call`, and no `rex-server` process appears. | `REX_SERVER=unix://<scratch>/none.sock`: both exit 4; the `rex-server` process count was unchanged. | observed only; `--help` does not state the autostart policy. Whether rex autostarts a server for a socket it was not told about is `unverified`. |
+| A `session.view` reply round-trips through Lua with the same value, int64 `revision` included. | `view equal: True`, revision `15000006272` on both paths. | observed only |
+| An empty JSON array comes back as `{}` (Lua has one table type); `rex.json.encode` has the same problem. | `{"records":[]}` returned `{"records":{}}`; `rex.json.encode(rex.json.decode('{"a":[]}'))` returned `{"a":{}}`. | observed only |
+| `session.list_clients` includes the reading `rex` process as a `cli` client on both paths. | The two replies differed only in that self-entry. | observed only |
+
+Rules the provider's batch reader and its prefetch caller follow:
+
+- Exit codes go through the same `run` as a single call (§8): 3 is
+  `rex.ErrNotFound`, 4 is `rex.ErrUnavailable`, any other non-zero exit is a
+  generic error. A non-zero exit, or stdout that is not `{"results":[…]}` with
+  one entry per read, fails the whole invocation.
+- The provider does not parse the per-call error strings. A failed read, a
+  malformed entry and an `ok` that does not decode are all an opaque
+  `rex.ErrBatchRead`, so that read seeds nothing. Seeding is per key
+  (`provider/internal/provider/opviews.go:124-139`): a successful view is seeded
+  even when the same batch's client-list read failed, a client list is seeded
+  only with its same-batch view, and a batch that finds the op already holding
+  this view seeds neither. Each still-unseeded key then takes the existing
+  single `rex api call`, if the observation still needs that read, and §8
+  classifies the error.
+- An entry is usable only with exactly one arm, `ok` holding an object or
+  `err` holding a string, and an `ok` object must carry its kind's payload (a
+  non-empty `session_id` for a view, a `clients` array or `{}` for a client
+  list).
+- `{}` decodes as an empty slice only at the slice positions of a batched
+  reply (`windows`, `layers`, `blocks`, `clients`). `rex api call` output is
+  decoded strictly, as before.
+- Nulls: Lua has no null, so a `null` member disappears in a synthetic
+  `rex.json` round trip (observed). Whether live slice-1 reply fields ever
+  carry `null` is `unverified`; a missing member decodes like `null`.
+- Nil UUID: `session:00000000-…` is a 400 `session_id is required` inside a
+  script but a 404 through `rex api call`. Real ids are never nil; a fake must
+  not copy either answer into the other path.
+- Server lost mid-script: what `rex.call` returns and the exit code are
+  `unverified`. The fake binary exits 4; the provider does not depend on the
+  answer, because a failed invocation seeds nothing.
+
 ## 9. RPP v0 (gc → provider)
 
 Pinned baseline: gc **`1.5.1`** (verify with `gc version`). Source of truth:
