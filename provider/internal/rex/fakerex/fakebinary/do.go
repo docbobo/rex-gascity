@@ -63,6 +63,12 @@ func scriptCall(dir, method string, args map[string]any) (any, error) {
 	if !knownMethod(method) {
 		return nil, fmt.Errorf("%w: no such method %q", fakestate.ErrNotFound, method)
 	}
+	// Rex rejects the nil UUID with a 400 inside a script but with a 404
+	// through `api call`; only this path sees the script form
+	// (docs/REX-CONTRACT.md §8.1).
+	if str(args, "session_id") == nilSessionID {
+		return nil, fmt.Errorf("%w: session_id is required", fakestate.ErrBadRequest)
+	}
 	key := method
 	if key == "block.method" {
 		key += "." + str(args, "method")
@@ -132,3 +138,7 @@ func luaValue(v any) any {
 		return v
 	}
 }
+
+// nilSessionID is the all-zero UUID. Real ids are never nil; Rex answers it
+// with a 400 inside a script and a 404 through `api call`.
+const nilSessionID = "session:00000000-0000-0000-0000-000000000000"

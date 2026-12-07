@@ -148,3 +148,35 @@ func TestDoThroughTheClientMatchesSingleReads(t *testing.T) {
 		t.Errorf("clients = %#v (err %v), want an empty, non-nil list", res[1].Clients, res[1].Err)
 	}
 }
+
+// TestDoNilSessionIsBadRequest: Rex answers the nil UUID with a 400
+// session_id is required inside a script, while `api call` answers 404. The
+// fake must keep the two paths apart (docs/REX-CONTRACT.md §8.1).
+func TestDoNilSessionIsBadRequest(t *testing.T) {
+	const nilSession = rex.SessionID("session:00000000-0000-0000-0000-000000000000")
+	f := fakerex.New(t)
+
+	stdout, stderr, code := f.Exec(t, "do", "-e", rex.BatchScript, "--args", batchArgs(t, nilSession), "--json")
+	if code != 0 {
+		t.Fatalf("do = %d %q, want 0: a failed read is an err entry", code, stderr)
+	}
+	r := decodeDo(t, stdout)
+	if len(r.Results) != 2 {
+		t.Fatalf("results = %d, want 2", len(r.Results))
+	}
+	for i, name := range []string{"view", "clients"} {
+		if _, ok := r.Results[i]["ok"]; ok {
+			t.Errorf("%s entry is ok: %s; want an err entry", name, r.Results[i]["ok"])
+		}
+		errText := string(r.Results[i]["err"])
+		if !strings.Contains(errText, "session_id is required") || !strings.Contains(errText, "status=400") {
+			t.Errorf("%s err = %q, want a 400 session_id is required", name, errText)
+		}
+	}
+
+	// The single-call path keeps its own answer.
+	_, stderr, code = f.Exec(t, "api", "call", "session.view", `{"session_id":"session:00000000-0000-0000-0000-000000000000"}`, "--json")
+	if code != 4 && !strings.Contains(stderr, "not_found") {
+		t.Errorf("api call nil session = %d %q, want the not_found answer", code, stderr)
+	}
+}

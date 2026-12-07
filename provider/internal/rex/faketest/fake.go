@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"sync/atomic"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
 	"github.com/docbobo/rex-gascity/internal/rex/fakerex/fakestate"
@@ -60,11 +59,6 @@ type LabelCall struct {
 // is in flight (before starting goroutines, or after they finish).
 type Fake struct {
 	mu sync.Mutex
-	// callbackHeld is set while ReadBatch runs ReadBatchFunc under mu, so a
-	// callback that calls a Fake method fails loudly instead of deadlocking on
-	// the lock it already holds. It is atomic because the guard runs before
-	// the lock is taken.
-	callbackHeld atomic.Bool
 
 	Sessions []rex.Session
 	View     rex.SessionView
@@ -166,9 +160,8 @@ type Fake struct {
 	ReadBatchErr error
 	// ReadBatchFunc, when non-nil, replaces the default ReadBatch and returns
 	// canned results, so a batched answer can differ from the live single
-	// read that follows it. It is called with the fake's lock held, so like
-	// ProgramStatusFunc it must not call Fake methods; such a call panics
-	// instead of deadlocking.
+	// read that follows it. Unlike the other Func hooks it runs without the
+	// fake's lock held, so it may call Fake methods.
 	ReadBatchFunc func([]rex.Read) ([]rex.ReadResult, error)
 	// ReadBatchCalls records the reads of each ReadBatch invocation with a
 	// valid, non-empty read list, before any error check.
@@ -615,19 +608,8 @@ func (f *Fake) BlockClear(_ context.Context, sid rex.SessionID, block rex.BlockI
 
 // lock acquires f.mu, first failing loudly when a ReadBatchFunc callback
 // reaches a Fake method (see guardCallbackLock).
-// lock acquires f.mu, first failing loudly when a ReadBatchFunc callback
-// reaches a Fake method. The guard runs before the lock: taking a lock the
-// callback already holds is what would deadlock.
-//
-// The other lock-held hooks (ProcessFunc, ProgramStatusFunc, WriteFunc, and
-// the Func fields above) carry the same restriction; only ReadBatchFunc guards
-// it, because a batched read is the natural place to reach for a single read.
-func (f *Fake) lock() {
-	if f.callbackHeld.Load() {
-		panic("faketest: a ReadBatchFunc called a Fake method: the callback runs with the fake's lock held and must not take it (return canned results instead)")
-	}
-	f.mu.Lock()
-}
+// lock acquires f.mu.
+func (f *Fake) lock() { f.mu.Lock() }
 
 // record appends a block-method call to the recording. f.mu must be held.
 func (f *Fake) record(sid rex.SessionID, block rex.BlockID, op string) {

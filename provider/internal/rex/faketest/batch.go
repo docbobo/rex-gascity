@@ -16,8 +16,8 @@ var _ rex.BatchReader = (*Fake)(nil)
 // returned as its result's Err wrapping rex.ErrBatchRead, as cli.Client does,
 // so a scripted ErrUnavailable or ErrNotFound never leaks its class through a
 // batch. ReadBatchErr and ReadBatchFunc override this default. A ReadBatchFunc
-// runs with the fake's lock held, so a Fake method called from it panics rather
-// than deadlocking on that lock.
+// runs without the fake's lock held, so a callback may read state or even call
+// the fake's own methods.
 //
 // Embedding hazard: Go has no virtual dispatch. A test type that embeds *Fake
 // and overrides SessionView or ListClients still inherits this ReadBatch,
@@ -32,19 +32,20 @@ func (f *Fake) ReadBatch(ctx context.Context, reads []rex.Read) ([]rex.ReadResul
 			return nil, fmt.Errorf("faketest: read %d: invalid kind %v", i, r.Kind())
 		}
 	}
-	f.mu.Lock()
+	// Snapshot what the call needs, then release the lock before calling any
+	// user hook: ReadBatchFunc is a plain function a test can point at the
+	// fake's own methods, and calling it under the lock would deadlock rather
+	// than report the mistake.
+	f.lock()
 	f.ReadBatchCalls = append(f.ReadBatchCalls, slices.Clone(reads))
-	if err := f.ReadBatchErr; err != nil {
-		f.mu.Unlock()
-		return nil, err
-	}
-	if fn := f.ReadBatchFunc; fn != nil {
-		f.callbackHeld.Store(true)
-		defer f.callbackHeld.Store(false)
-		defer f.mu.Unlock()
-		return fn(slices.Clone(reads))
-	}
+	batchErr, fn := f.ReadBatchErr, f.ReadBatchFunc
 	f.mu.Unlock()
+	if batchErr != nil {
+		return nil, batchErr
+	}
+	if fn != nil {
+		return fn(reads)
+	}
 
 	out := make([]rex.ReadResult, len(reads))
 	for i, r := range reads {

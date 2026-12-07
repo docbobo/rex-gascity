@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"strings"
 	"testing"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
@@ -138,25 +137,55 @@ func TestWithoutBatchHidesTheCapability(t *testing.T) {
 	}
 }
 
-// TestReadBatchFuncLockTakingCallFailsLoudly: a ReadBatchFunc that calls a
-// single-read method would deadlock on the fake's own lock. The restriction is
-// documented, but a hung test reports a timeout, not its cause, so the fake
-// names it: the call fails with a panic that says the callback took the lock.
-func TestReadBatchFuncLockTakingCallFailsLoudly(t *testing.T) {
+// TestReadBatchFuncMayCallFakeMethods: ReadBatchFunc runs without the fake's
+// lock held, so a callback that builds its answer from the fake's own reads
+// returns instead of deadlocking on a lock the callback would take twice.
+func TestReadBatchFuncMayCallFakeMethods(t *testing.T) {
 	f := faketest.New()
+	f.Clients = []rex.ClientInfo{{ID: "c1", Kind: "app"}}
 	f.ReadBatchFunc = func(reads []rex.Read) ([]rex.ReadResult, error) {
-		// A lock-taking single read: the hazard the callback contract names.
-		_, _ = f.ListClients(context.Background(), "session:a")
-		return make([]rex.ReadResult, len(reads)), nil
-	}
-	defer func() {
-		r := recover()
-		if r == nil {
-			t.Fatal("a lock-taking ReadBatchFunc did not fail; it would hang the test")
+		clients, err := f.ListClients(context.Background(), "session:a")
+		if err != nil {
+			return nil, err
 		}
-		if msg := fmt.Sprint(r); !strings.Contains(msg, "ReadBatchFunc") || !strings.Contains(msg, "lock") {
-			t.Fatalf("panic = %v, want it to name ReadBatchFunc and the lock", r)
+		return []rex.ReadResult{{Clients: clients}}, nil
+	}
+	got, err := f.ReadBatch(context.Background(), viewAndClients("session:a"))
+	if err != nil {
+		t.Fatalf("ReadBatch: %v", err)
+	}
+	if len(got) != 1 || !reflect.DeepEqual(got[0].Clients, f.Clients) {
+		t.Fatalf("ReadBatch = %+v, want the callback's client list", got)
+	}
+}
+
+// TestReadBatchFuncDoesNotBlockOtherCallers: a ReadBatchFunc in flight holds
+// no lock, so an independent goroutine's read still completes. Fake promises
+// its methods are safe for concurrent use.
+func TestReadBatchFuncDoesNotBlockOtherCallers(t *testing.T) {
+	f := faketest.New()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	f.ReadBatchFunc = func([]rex.Read) ([]rex.ReadResult, error) {
+		close(entered)
+		<-release
+		return nil, nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := f.ReadBatch(context.Background(), viewAndClients("session:a")); err != nil {
+			t.Errorf("ReadBatch: %v", err)
 		}
 	}()
-	_, _ = f.ReadBatch(context.Background(), viewAndClients("session:a"))
+	<-entered
+	// While the callback is parked, another goroutine reads the fake.
+	if _, err := f.ListSessions(context.Background()); err != nil {
+		t.Errorf("ListSessions during ReadBatchFunc: %v", err)
+	}
+	if f.ListSessionsCalls != 1 {
+		t.Errorf("ListSessionsCalls = %d, want 1", f.ListSessionsCalls)
+	}
+	close(release)
+	<-done
 }
