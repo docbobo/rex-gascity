@@ -237,13 +237,21 @@ type ResolveRequest struct {
 
 // Resolve is the one resolution entry point. It replaces the previous
 // Cached/Live/ResolveHint surfaces: ResolveCached, ResolveLive and
-// ResolveFresh reproduce their behavior.
+// ResolveFresh reproduce their behavior. It answers with the raw client, so a
+// mutating path reads a fresh view; a read-only observation passes its memo to
+// ResolveObserved instead.
 func (b *Binder) Resolve(ctx context.Context, req ResolveRequest) (Binding, bool, error) {
+	return b.ResolveObserved(ctx, req, b.client)
+}
+
+// ResolveObserved is one observation's resolution. Only a read-only
+// observation passes a memoizing *opViews; the returned binding is identical.
+func (b *Binder) ResolveObserved(ctx context.Context, req ResolveRequest, vr viewReader) (Binding, bool, error) {
 	switch req.Mode {
 	case ResolveLive:
-		return b.resolveLive(ctx, req.Name)
+		return b.resolveLive(ctx, vr, req.Name)
 	case ResolveFresh:
-		return b.resolveFresh(ctx, req.Name, req.StartEnv)
+		return b.resolveFresh(ctx, vr, req.Name, req.StartEnv)
 	default:
 		cands, err := b.lookup(req.Name)
 		if err != nil {
@@ -260,14 +268,14 @@ func (b *Binder) Resolve(ctx context.Context, req ResolveRequest) (Binding, bool
 // is alive. Each candidate is checked against the session view; a stale
 // address is re-scanned under the labels the record had (or the requested name
 // when nothing is cached), and a record whose pane cannot be found is deleted.
-func (b *Binder) resolveLive(ctx context.Context, name SessionName) (Binding, bool, error) {
+func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionName) (Binding, bool, error) {
 	cands, err := b.lookup(name)
 	if err != nil {
 		return Binding{}, false, err
 	}
 	if len(cands) == 0 {
 		// Nothing cached: fall back to the label scan a fresh resolve performs.
-		bd, ok, err := b.resolveFresh(ctx, name, nil)
+		bd, ok, err := b.resolveFresh(ctx, vr, name, nil)
 		if err != nil || !ok {
 			return Binding{}, false, err
 		}
@@ -277,14 +285,14 @@ func (b *Binder) resolveLive(ctx context.Context, name SessionName) (Binding, bo
 		if !matchesName(bd, name) {
 			continue
 		}
-		got, ok, err := b.revalidate(ctx, bd)
+		got, ok, err := b.revalidate(ctx, vr, bd)
 		if err != nil {
 			return Binding{}, false, err
 		}
 		if !ok {
 			// The stored address is stale; rediscover the pane under the
 			// labels it had, so a recreated instance still counts as alive.
-			if got, ok, err = b.findLive(ctx, bd.Name, scanPolicy{record: bd, save: true}); err != nil {
+			if got, ok, err = b.findLive(ctx, vr, bd.Name, scanPolicy{record: bd, save: true}); err != nil {
 				return Binding{}, false, err
 			}
 		}
@@ -320,12 +328,12 @@ func matchesName(bd Binding, name SessionName) bool {
 // binding whose session, tab or block is gone reports ok=false so the caller
 // can drop it; any other view error is returned as is and leaves the binding
 // alone.
-func (b *Binder) revalidate(ctx context.Context, bd Binding) (Binding, bool, error) {
+func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Binding, bool, error) {
 	if bd.Name == "" || !b.acceptsLabel(bd.SessionLabel) {
 		// Written for no name or another city: do not trust it.
 		return Binding{}, false, nil
 	}
-	view, err := b.client.SessionView(ctx, bd.SessionID)
+	view, err := vr.SessionView(ctx, bd.SessionID)
 	switch {
 	case errors.Is(err, rex.ErrNotFound):
 		// The session is gone, for example after a restore under a new
@@ -347,7 +355,7 @@ func (b *Binder) revalidate(ctx context.Context, bd Binding) (Binding, bool, err
 // its stored (or name-derived) labels. Any other view error is returned as is
 // and leaves the stored binding alone. A name with no pane is reported as false
 // with a nil error.
-func (b *Binder) resolveFresh(ctx context.Context, name SessionName, startEnv map[string]string) (Binding, bool, error) {
+func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string) (Binding, bool, error) {
 	var stale []Binding
 	var hint Binding
 	cands, err := b.lookup(name)
@@ -361,7 +369,7 @@ func (b *Binder) resolveFresh(ctx context.Context, name SessionName, startEnv ma
 			_ = b.store.Drop(name)
 			continue
 		}
-		got, ok, err := b.revalidate(ctx, bd)
+		got, ok, err := b.revalidate(ctx, vr, bd)
 		if err != nil {
 			return Binding{}, false, err
 		}
@@ -380,7 +388,7 @@ func (b *Binder) resolveFresh(ctx context.Context, name SessionName, startEnv ma
 	if startEnv == nil && hint.Name != "" {
 		scanName, record = hint.Name, hint
 	}
-	got, ok, err := b.findLive(ctx, scanName, scanPolicy{record: record, startEnv: startEnv, save: true})
+	got, ok, err := b.findLive(ctx, vr, scanName, scanPolicy{record: record, startEnv: startEnv, save: true})
 	if err != nil {
 		// Rex could not answer the scan: keep the stale records so a retry
 		// still sees that a binding existed.
@@ -398,7 +406,7 @@ func (b *Binder) resolveFresh(ctx context.Context, name SessionName, startEnv ma
 // supplies the labels and launch details of a pane this provider may have
 // started; an adopted pane is returned with no CreatedAt.
 func (b *Binder) ResolveRead(ctx context.Context, name SessionName, record Binding) (Binding, bool, error) {
-	return b.findLive(ctx, name, scanPolicy{record: record})
+	return b.findLive(ctx, b.client, name, scanPolicy{record: record})
 }
 
 // dropStaleIfUnchanged removes the record under bd.Name only when it is still
@@ -603,7 +611,7 @@ func appendLabel(labels []string, label string) []string {
 // findLive is the one traversal of accepted sessions, windows and blocks. It
 // returns the binding a scan adopts. With pol.save it saves that binding; a
 // read-only policy leaves the store untouched and returns no CreatedAt.
-func (b *Binder) findLive(ctx context.Context, name SessionName, pol scanPolicy) (Binding, bool, error) {
+func (b *Binder) findLive(ctx context.Context, vr viewReader, name SessionName, pol scanPolicy) (Binding, bool, error) {
 	// Search every accepted namespace, canonical first: a pane that exists only
 	// in a legacy session must still be found, and the canonical session not
 	// holding it is not evidence the city does not (CodeRabbit fix).
@@ -613,7 +621,7 @@ func (b *Binder) findLive(ctx context.Context, name SessionName, pol scanPolicy)
 	}
 	lbl := b.resolveLabels(name, pol)
 	for _, sess := range sessions {
-		view, err := b.client.SessionView(ctx, sess.ID)
+		view, err := vr.SessionView(ctx, sess.ID)
 		if errors.Is(err, rex.ErrNotFound) {
 			continue
 		}

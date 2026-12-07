@@ -21,20 +21,23 @@ import (
 // last-requested claim, not a heartbeat, so it errs toward true. A Rex transport
 // error is returned as is, so the op exits non-zero rather than answering false.
 func (p *Provider) IsAttached(ctx context.Context, name string) (bool, error) {
-	binding, ok, err := p.binder.Resolve(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh})
+	views := newOpViews(p.client)
+	binding, ok, err := p.binder.ResolveObserved(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh}, views)
 	if err != nil {
 		return false, err
 	}
 	if !ok {
 		return false, nil
 	}
-	return p.attached(ctx, binding)
+	return p.attached(ctx, binding, views)
 }
 
 // attached reports whether a human is watching one exact binding's pane. It is
 // IsAttached without the resolve, so kill-object can check the object it has
 // already identified instead of whichever box a fresh resolve would return.
-func (p *Provider) attached(ctx context.Context, binding Binding) (bool, error) {
+// vr is the view source: the observation's memo for IsAttached, the raw client
+// for KillObject and the draft gate, whose reads must stay fresh (ADR-0039).
+func (p *Provider) attached(ctx context.Context, binding Binding, vr viewReader) (bool, error) {
 	clients, err := p.client.ListClients(ctx, binding.SessionID)
 	if err != nil {
 		return false, err
@@ -57,7 +60,7 @@ func (p *Provider) attached(ctx context.Context, binding Binding) (bool, error) 
 	if !hasApp {
 		return false, nil
 	}
-	view, err := p.client.SessionView(ctx, binding.SessionID)
+	view, err := vr.SessionView(ctx, binding.SessionID)
 	if err != nil {
 		return false, err
 	}

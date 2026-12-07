@@ -612,7 +612,7 @@ func (draftRefusalError) Unwrap() error { return ErrNudgeBusy }
 // pane, and the write would append to it and submit it, so the refusal stands
 // (gcrex-kut71ba, ADR-0039).
 func (p *Provider) guardComposerDraft(ctx context.Context, b Binding) gateOutcome {
-	attached, err := p.attached(ctx, b)
+	attached, err := p.attached(ctx, b, p.client)
 	if err != nil {
 		return gateOutcome{Reason: "attachment read failed: " + err.Error()}
 	}
@@ -632,7 +632,7 @@ func (p *Provider) guardComposerDraft(ctx context.Context, b Binding) gateOutcom
 		// The parent ended during the pause; the write path reports the cancel.
 		return gateOutcome{Waited: true}
 	}
-	attached, err = p.attached(ctx, b)
+	attached, err = p.attached(ctx, b, p.client)
 	if err != nil {
 		return gateOutcome{Waited: true, Reason: "attachment read failed: " + err.Error()}
 	}

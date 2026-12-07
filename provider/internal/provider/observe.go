@@ -483,7 +483,7 @@ func (p *Provider) killObjectLocked(ctx context.Context, name string, req KillOb
 		// killed agent to come back to, and gc reaps it with corpse.
 		return "changed", nil
 	}
-	attached, err := p.attached(ctx, bd)
+	attached, err := p.attached(ctx, bd, p.client)
 	if err != nil {
 		// An unreadable attachment is not proof nobody is watching.
 		return "", err
