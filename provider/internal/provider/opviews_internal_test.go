@@ -55,7 +55,8 @@ func TestOpViewsReplaysAClientListError(t *testing.T) {
 
 // TestOpViewsSeedsNoClientListWithoutItsView pins REQ-005 pairing (AC 17,
 // reader half): a client list is never seeded when its paired view failed, so
-// the op reads the view and then the client list live, in today's order.
+// neither answer comes from the batch and each read reaches the client once.
+// The order of those live reads is Task 5's is-attached assertion.
 func TestOpViewsSeedsNoClientListWithoutItsView(t *testing.T) {
 	ctx := context.Background()
 	client := newObservationClient()
