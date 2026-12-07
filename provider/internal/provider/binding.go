@@ -369,6 +369,16 @@ func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Bin
 	}
 }
 
+// prefetcher is an optional capability of an observation's reader. The fresh
+// resolve hands it the record it will revalidate first, after its one lookup
+// and before any view read, so the reader can fetch that record's reads in one
+// Rex invocation. Only *opViews acts on it, and only when IsAttached enabled
+// the prefetch; the raw client has no such method, so Resolve and every
+// mutating path never prefetch.
+type prefetcher interface {
+	prefetch(ctx context.Context, cand Binding)
+}
+
 // resolveFresh returns the binding for name, resolving aliases to their
 // primary binding. A stored binding is checked against the requested name, the
 // configured session label and the session view; if any check fails, or Rex
@@ -382,6 +392,11 @@ func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionNa
 	cands, err := b.lookup(name)
 	if err != nil {
 		return Binding{}, false, err
+	}
+	if pf, ok := vr.(prefetcher); ok {
+		if cand, ok := b.observationCandidate(cands, name); ok {
+			pf.prefetch(ctx, cand)
+		}
 	}
 	for _, bd := range cands {
 		if !matchesName(bd, name) {

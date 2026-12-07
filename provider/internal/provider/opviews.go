@@ -33,6 +33,9 @@ type opViews struct {
 	c       attachReader
 	m       map[rex.SessionID]viewAnswer
 	clients map[rex.SessionID]clientsAnswer
+	// batch is set only for an op that enabled the prefetch (is-attached)
+	// and whose client has the capability.
+	batch rex.BatchReader
 }
 
 // viewAnswer is one session's first answer, kept so a second read of the same
@@ -83,6 +86,33 @@ func (v *opViews) ListClients(ctx context.Context, sid rex.SessionID) ([]rex.Cli
 	clients, err := v.c.ListClients(ctx, sid)
 	v.clients[sid] = clientsAnswer{clients: clients, err: err}
 	return clients, err
+}
+
+// newPrefetchingOpViews is newOpViews with the attachment prefetch enabled:
+// when c is a rex.BatchReader, the resolve's candidate view and client list
+// are read in one Rex invocation (ADR-0043). Only IsAttached uses it.
+func newPrefetchingOpViews(c rex.Client) *opViews {
+	v := newOpViews(c)
+	v.batch, _ = c.(rex.BatchReader)
+	return v
+}
+
+// prefetch reads cand's session view and client list in one batch, view first,
+// and seeds what seed admits. Without the capability, or when the invocation
+// fails, it seeds nothing: the op then makes today's single reads, and their
+// errors are classified as today (design D2). The invocation error is not
+// returned because the single read that follows reports the same failure in
+// today's terms.
+func (v *opViews) prefetch(ctx context.Context, cand Binding) {
+	if v.batch == nil {
+		return
+	}
+	sid := cand.SessionID
+	results, err := v.batch.ReadBatch(ctx, []rex.Read{rex.ReadSessionView(sid), rex.ReadClients(sid)})
+	if err != nil || len(results) != 2 {
+		return
+	}
+	v.seed(sid, results[0], results[1])
 }
 
 // seed records one batch's view and client list for sid as first answers. It
