@@ -155,6 +155,9 @@ func TestDoThroughTheClientMatchesSingleReads(t *testing.T) {
 func TestDoNilSessionIsBadRequest(t *testing.T) {
 	const nilSession = rex.SessionID("session:00000000-0000-0000-0000-000000000000")
 	f := fakerex.New(t)
+	// Initialise the state so the `api call` below reaches the session lookup
+	// instead of answering "no Rex server".
+	start(t, f, "nil-1", "/bin/sh", "-c", "sleep 60")
 
 	stdout, stderr, code := f.Exec(t, "do", "-e", rex.BatchScript, "--args", batchArgs(t, nilSession), "--json")
 	if code != 0 {
@@ -174,9 +177,11 @@ func TestDoNilSessionIsBadRequest(t *testing.T) {
 		}
 	}
 
-	// The single-call path keeps its own answer.
+	// The single-call path keeps its own answer: exit 3 is the contract's
+	// not-found, where 2 would be the script's bad_request and 4 an
+	// unreachable server.
 	_, stderr, code = f.Exec(t, "api", "call", "session.view", `{"session_id":"session:00000000-0000-0000-0000-000000000000"}`, "--json")
-	if code != 4 && !strings.Contains(stderr, "not_found") {
-		t.Errorf("api call nil session = %d %q, want the not_found answer", code, stderr)
+	if code != 3 {
+		t.Errorf("api call nil session = %d %q, want exit 3 (not_found)", code, stderr)
 	}
 }
