@@ -50,14 +50,24 @@ Decision (2026-12-07):
 ## Consequences
 
 - `is-attached` costs one `rex` process on its common path instead of two. A
-  stale candidate costs no more than before; a failed batch or per-read failure
-  costs at most one extra process, on an error path.
+  stale candidate whose batched view still succeeds costs no more than before.
+  A candidate whose session is gone seeds nothing (its batched view fails), so
+  `revalidate` reads the view again as a single call: that one case costs one
+  more process than the non-batched path. So does any other failed batch or
+  per-read view failure. Both are error paths.
 - Error classes and answers are unchanged by construction: the batch can only
   add answers that a single read would have produced.
 - A later slice adds a kind (`ReadProcess`, `ReadProgramStatus`) and a memo key;
   the interface and the prefetch shape stay.
-- The fakes must move with the wire: the fake binary accepts only
-  `rex.BatchScript`, so a script change fails the fake-backed suites loudly.
+- The fakes must move with the wire textually, not behaviorally: the fake
+  binary accepts only `rex.BatchScript`, and
+  `TestBatchScriptHasNoPolicyOrIdentifiers` pins that script's required calls
+  and its ban on identifiers. A caller that sends any other script fails the
+  fake-backed suites loudly. Neither guard executes the Lua, and client and
+  fake read the same constant, so editing `rex.BatchScript` in a way that keeps
+  those pins satisfied (for example stopping after a failed call) is not
+  detected: such an edit needs the fake's `doCmd` dispatch reviewed against the
+  new script.
 
 ## Alternatives rejected
 
