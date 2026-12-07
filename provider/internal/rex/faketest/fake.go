@@ -155,6 +155,18 @@ type Fake struct {
 	ListClientsErr   error
 	ProgramStatusErr error
 
+	// ReadBatchErr, when set, is ReadBatch's invocation error: no read runs.
+	// It models a `rex do` that exits non-zero.
+	ReadBatchErr error
+	// ReadBatchFunc, when non-nil, replaces the default ReadBatch and returns
+	// canned results, so a batched answer can differ from the live single
+	// read that follows it. It is called with the fake's lock held, so like
+	// ProgramStatusFunc it must not call Fake methods.
+	ReadBatchFunc func([]rex.Read) ([]rex.ReadResult, error)
+	// ReadBatchCalls records the reads of each ReadBatch invocation with a
+	// valid, non-empty read list, before any error check.
+	ReadBatchCalls [][]rex.Read
+
 	// InputModes is the terminal input mode BlockInputMode reports, keyed by
 	// block. A block with no entry answers DefaultInputMode.
 	InputModes map[rex.BlockID]rex.InputMode
