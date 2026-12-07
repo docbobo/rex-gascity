@@ -279,7 +279,7 @@ func TestReadBatchMalformedEnvelopeFailsTheInvocation(t *testing.T) {
 // 3 is ErrNotFound and 4 is ErrUnavailable (AC 10).
 func TestReadBatchExitCodesKeepTheirClass(t *testing.T) {
 	for _, tc := range []struct {
-		code               int
+		code              int
 		notFound, unavail bool
 	}{{3, true, false}, {4, false, true}, {1, false, false}} {
 		fake := newFakeRex(t)
@@ -308,6 +308,29 @@ func TestReadBatchRejectsZeroReadWithoutAProcess(t *testing.T) {
 	}
 	if calls := fake.calls(t); len(calls) != 0 {
 		t.Errorf("rex invocations = %d, want 0", len(calls))
+	}
+}
+
+// TestReadBatchPreCanceledContextStartsNoProcess pins cancellation at the
+// batch boundary: an already-canceled context fails the invocation and no
+// subprocess starts (a context.WithoutCancel mutant passed every other batch
+// test).
+func TestReadBatchPreCanceledContextStartsNoProcess(t *testing.T) {
+	fake := newFakeRex(t)
+	fake.respond(t, "do", `{"results":[{"ok":`+okView+`},{"ok":`+okClients+`}]}`)
+	c := &cli.Client{Bin: fake.bin}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	res, err := c.ReadBatch(ctx, viewAndClients())
+	if res != nil {
+		t.Errorf("ReadBatch results = %+v, want nil", res)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("ReadBatch error = %v, want context.Canceled", err)
+	}
+	if calls := fake.calls(t); len(calls) != 0 {
+		t.Fatalf("rex invocations = %d, want 0", len(calls))
 	}
 }
 
