@@ -92,3 +92,32 @@ func TestOpViewsSeedKeepsAnExistingAnswer(t *testing.T) {
 		t.Errorf("SessionView = %+v, %v; want the first (live) answer", got, err)
 	}
 }
+
+// TestOpViewsSeedDoesNotPairAClientListWithAnEarlierView pins REQ-005's
+// same-batch pairing when the view key already holds an answer: the earlier
+// view keeps it, so this call admits no view and therefore no client list. The
+// op then reads the client list live, as it does today.
+func TestOpViewsSeedDoesNotPairAClientListWithAnEarlierView(t *testing.T) {
+	ctx := context.Background()
+	client := newObservationClient()
+	client.View = rex.SessionView{SessionID: "session:acme", Label: "live"}
+	views := newOpViews(client)
+	if _, err := views.SessionView(ctx, "session:acme"); err != nil {
+		t.Fatalf("SessionView: %v", err)
+	}
+
+	views.seed("session:acme",
+		rex.ReadResult{View: rex.SessionView{Label: "batched"}},
+		rex.ReadResult{Clients: []rex.ClientInfo{{ID: "c1", Kind: "app"}}})
+
+	if got, err := views.SessionView(ctx, "session:acme"); err != nil || got.Label != "live" {
+		t.Errorf("SessionView = %+v, %v; want the earlier live view", got, err)
+	}
+	got, err := views.ListClients(ctx, "session:acme")
+	if err != nil || len(got) != 0 {
+		t.Errorf("ListClients = %+v, %v; want the live (empty) list, not the unpaired batched one", got, err)
+	}
+	if c := client.counts("session:acme"); c.listClients != 1 {
+		t.Errorf("client reads = %d, want 1 live read", c.listClients)
+	}
+}

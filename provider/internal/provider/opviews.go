@@ -86,17 +86,21 @@ func (v *opViews) ListClients(ctx context.Context, sid rex.SessionID) ([]rex.Cli
 }
 
 // seed records one batch's view and client list for sid as first answers. It
-// admits successes only, and a client list only together with its view: when
-// the batched view failed, both keys stay empty and the op reads the view and
-// then the client list live, in today's order (REQ-005 pairing). A key that
-// already has an answer keeps it.
+// admits successes only, and a client list only when this call admitted its
+// view from the same batch: when the batched view failed, or an earlier answer
+// already holds this view, both keys stay as they were and the op reads the
+// client list live (REQ-005 pairing). A key that already has an answer keeps
+// it.
 func (v *opViews) seed(sid rex.SessionID, view, clients rex.ReadResult) {
 	if view.Err != nil {
 		return
 	}
-	if _, ok := v.m[sid]; !ok {
-		v.m[sid] = viewAnswer{view: view.View}
+	if _, ok := v.m[sid]; ok {
+		// This call admitted no view, so it admits no client list: the list
+		// would answer for a view read from a different first answer.
+		return
 	}
+	v.m[sid] = viewAnswer{view: view.View}
 	if clients.Err != nil {
 		return
 	}
