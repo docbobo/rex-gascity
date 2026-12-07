@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
@@ -135,4 +136,27 @@ func TestWithoutBatchHidesTheCapability(t *testing.T) {
 	if f.SessionViewCalls != 1 {
 		t.Errorf("SessionViewCalls = %d, want 1: the wrapper delegates", f.SessionViewCalls)
 	}
+}
+
+// TestReadBatchFuncLockTakingCallFailsLoudly: a ReadBatchFunc that calls a
+// single-read method would deadlock on the fake's own lock. The restriction is
+// documented, but a hung test reports a timeout, not its cause, so the fake
+// names it: the call fails with a panic that says the callback took the lock.
+func TestReadBatchFuncLockTakingCallFailsLoudly(t *testing.T) {
+	f := faketest.New()
+	f.ReadBatchFunc = func(reads []rex.Read) ([]rex.ReadResult, error) {
+		// A lock-taking single read: the hazard the callback contract names.
+		_, _ = f.ListClients(context.Background(), "session:a")
+		return make([]rex.ReadResult, len(reads)), nil
+	}
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("a lock-taking ReadBatchFunc did not fail; it would hang the test")
+		}
+		if msg := fmt.Sprint(r); !strings.Contains(msg, "ReadBatchFunc") || !strings.Contains(msg, "lock") {
+			t.Fatalf("panic = %v, want it to name ReadBatchFunc and the lock", r)
+		}
+	}()
+	_, _ = f.ReadBatch(context.Background(), viewAndClients("session:a"))
 }

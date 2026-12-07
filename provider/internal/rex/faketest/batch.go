@@ -15,7 +15,9 @@ var _ rex.BatchReader = (*Fake)(nil)
 // counts (SessionViewCalls) are shared with the single calls. A failed read is
 // returned as its result's Err wrapping rex.ErrBatchRead, as cli.Client does,
 // so a scripted ErrUnavailable or ErrNotFound never leaks its class through a
-// batch. ReadBatchErr and ReadBatchFunc override this default.
+// batch. ReadBatchErr and ReadBatchFunc override this default. A ReadBatchFunc
+// runs with the fake's lock held, so a Fake method called from it panics rather
+// than deadlocking on that lock.
 //
 // Embedding hazard: Go has no virtual dispatch. A test type that embeds *Fake
 // and overrides SessionView or ListClients still inherits this ReadBatch,
@@ -37,6 +39,8 @@ func (f *Fake) ReadBatch(ctx context.Context, reads []rex.Read) ([]rex.ReadResul
 		return nil, err
 	}
 	if fn := f.ReadBatchFunc; fn != nil {
+		f.callbackHeld.Store(true)
+		defer f.callbackHeld.Store(false)
 		defer f.mu.Unlock()
 		return fn(slices.Clone(reads))
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/docbobo/rex-gascity/internal/rex"
 	"github.com/docbobo/rex-gascity/internal/rex/fakerex/fakestate"
@@ -59,6 +60,11 @@ type LabelCall struct {
 // is in flight (before starting goroutines, or after they finish).
 type Fake struct {
 	mu sync.Mutex
+	// callbackHeld is set while ReadBatch runs ReadBatchFunc under mu, so a
+	// callback that calls a Fake method fails loudly instead of deadlocking on
+	// the lock it already holds. It is atomic because the guard runs before
+	// the lock is taken.
+	callbackHeld atomic.Bool
 
 	Sessions []rex.Session
 	View     rex.SessionView
@@ -161,7 +167,8 @@ type Fake struct {
 	// ReadBatchFunc, when non-nil, replaces the default ReadBatch and returns
 	// canned results, so a batched answer can differ from the live single
 	// read that follows it. It is called with the fake's lock held, so like
-	// ProgramStatusFunc it must not call Fake methods.
+	// ProgramStatusFunc it must not call Fake methods; such a call panics
+	// instead of deadlocking.
 	ReadBatchFunc func([]rex.Read) ([]rex.ReadResult, error)
 	// ReadBatchCalls records the reads of each ReadBatch invocation with a
 	// valid, non-empty read list, before any error check.
@@ -215,7 +222,7 @@ type BlockCall struct {
 func New() *Fake { return &Fake{} }
 
 func (f *Fake) CreateSession(_ context.Context, label string) (rex.SessionID, error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.CreatedSessions = append(f.CreatedSessions, label)
 	id := rex.SessionID("session:" + label)
@@ -229,7 +236,7 @@ func (f *Fake) CreateSession(_ context.Context, label string) (rex.SessionID, er
 }
 
 func (f *Fake) NewWindow(_ context.Context, sid rex.SessionID, label string, spec rex.LaunchSpec) (rex.WindowID, rex.BlockID, error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.CreatedWindows = append(f.CreatedWindows, CreatedWindow{SessionID: sid, Label: label, Spec: spec})
 	st, err := f.hydrationLocked(sid)
@@ -254,7 +261,7 @@ func (f *Fake) NewWindow(_ context.Context, sid rex.SessionID, label string, spe
 }
 
 func (f *Fake) NewSplit(_ context.Context, sid rex.SessionID, anchor rex.BlockID, direction, side string, spec rex.LaunchSpec) (rex.BlockID, error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.CreatedSplits = append(f.CreatedSplits, CreatedSplit{SessionID: sid, Anchor: anchor, Direction: direction, Side: side, Spec: spec})
 	st, err := f.hydrationLocked(sid)
@@ -277,7 +284,7 @@ func (f *Fake) NewSplit(_ context.Context, sid rex.SessionID, anchor rex.BlockID
 }
 
 func (f *Fake) CloseBlock(_ context.Context, sid rex.SessionID, block rex.BlockID) error {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.ClosedBlocks = append(f.ClosedBlocks, block)
 	if f.CloseBlockErr != nil {
@@ -306,7 +313,7 @@ func (f *Fake) CloseBlock(_ context.Context, sid rex.SessionID, block rex.BlockI
 // is recorded first; then MoveWindowErr, before == wid, or an unknown id fail
 // it without changing the order.
 func (f *Fake) MoveWindow(_ context.Context, sid rex.SessionID, wid, before rex.WindowID) error {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.MoveWindowCalls = append(f.MoveWindowCalls, MoveWindowCall{SessionID: sid, WindowID: wid, Before: before})
 	if f.MoveWindowErr != nil {
@@ -336,7 +343,7 @@ func (f *Fake) MoveWindow(_ context.Context, sid rex.SessionID, wid, before rex.
 // DestroySession removes the session and its view, as Rex does. An unknown
 // session answers rex.ErrNotFound.
 func (f *Fake) DestroySession(_ context.Context, sid rex.SessionID) error {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	if f.DestroySessionErr != nil {
 		return f.DestroySessionErr
@@ -362,7 +369,7 @@ func (f *Fake) DestroySession(_ context.Context, sid rex.SessionID) error {
 }
 
 func (f *Fake) SessionView(_ context.Context, sid rex.SessionID) (rex.SessionView, error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.SessionViewCalls++
 	if f.NotFoundSessions[sid] {
@@ -388,7 +395,7 @@ func (f *Fake) SessionView(_ context.Context, sid rex.SessionID) (rex.SessionVie
 }
 
 func (f *Fake) ListSessions(_ context.Context) ([]rex.Session, error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.ListSessionsCalls++
 	if f.ListSessionsErr != nil {
@@ -399,7 +406,7 @@ func (f *Fake) ListSessions(_ context.Context) ([]rex.Session, error) {
 
 // SetSessionLabel renames a session and the view SessionView reports for it.
 func (f *Fake) SetSessionLabel(_ context.Context, sid rex.SessionID, label string) error {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.LabelCalls = append(f.LabelCalls, LabelCall{Kind: "session", SessionID: sid, Label: label})
 	if f.LabelErr != nil {
@@ -425,7 +432,7 @@ func (f *Fake) SetSessionLabel(_ context.Context, sid rex.SessionID, label strin
 
 // SetWindowLabel renames a window in the view SessionView reports for sid.
 func (f *Fake) SetWindowLabel(_ context.Context, sid rex.SessionID, wid rex.WindowID, label string) error {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.LabelCalls = append(f.LabelCalls, LabelCall{Kind: "window", SessionID: sid, WindowID: wid, Label: label})
 	if f.LabelErr != nil {
@@ -451,7 +458,7 @@ func (f *Fake) SetWindowLabel(_ context.Context, sid rex.SessionID, wid rex.Wind
 
 // SetBlockLabel renames a pane in the view SessionView reports for sid.
 func (f *Fake) SetBlockLabel(_ context.Context, sid rex.SessionID, bid rex.BlockID, label string) error {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.LabelCalls = append(f.LabelCalls, LabelCall{Kind: "block", SessionID: sid, BlockID: bid, Label: label})
 	if f.LabelErr != nil {
@@ -478,7 +485,7 @@ func (f *Fake) SetBlockLabel(_ context.Context, sid rex.SessionID, bid rex.Block
 }
 
 func (f *Fake) BlockProcess(_ context.Context, sid rex.SessionID, block rex.BlockID) (rex.ProcessInfo, error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.record(sid, block, "process")
 	if f.ProcessErr != nil {
@@ -511,7 +518,7 @@ func (f *Fake) BlockFormat(ctx context.Context, sid rex.SessionID, block rex.Blo
 // deferred unlock covers a recording-bound panic, so a test that recovers the
 // panic can keep using the fake (see MaxBlockCalls).
 func (f *Fake) blockFormatState(sid rex.SessionID, block rex.BlockID) (hook func(context.Context, rex.BlockID) (string, error), formatFunc func(rex.BlockID) string, format string, formatErr error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.record(sid, block, "format")
 	return f.FormatCtxFunc, f.FormatFunc, f.Formats[block], f.FormatErr
@@ -521,7 +528,7 @@ func (f *Fake) BlockWrite(ctx context.Context, sid rex.SessionID, block rex.Bloc
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	boundedAppend(&f.BlockCalls, BlockCall{SessionID: sid, BlockID: block, Op: "write", Text: text})
 	if f.WriteFunc != nil {
@@ -531,7 +538,7 @@ func (f *Fake) BlockWrite(ctx context.Context, sid rex.SessionID, block rex.Bloc
 }
 
 func (f *Fake) SendKeys(_ context.Context, sid rex.SessionID, block rex.BlockID, keys ...string) error {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.record(sid, block, "send-key")
 	f.SentKeys = append(f.SentKeys, SentKeys{SessionID: sid, BlockID: block, Keys: keys})
@@ -544,7 +551,7 @@ func (f *Fake) SendKeys(_ context.Context, sid rex.SessionID, block rex.BlockID,
 }
 
 func (f *Fake) ListClients(_ context.Context, _ rex.SessionID) ([]rex.ClientInfo, error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	if f.ListClientsErr != nil {
 		return nil, f.ListClientsErr
@@ -553,7 +560,7 @@ func (f *Fake) ListClients(_ context.Context, _ rex.SessionID) ([]rex.ClientInfo
 }
 
 func (f *Fake) BlockProgramStatus(_ context.Context, sid rex.SessionID, block rex.BlockID) (rex.ProgramStatus, error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.record(sid, block, "program_status")
 	if f.ProgramStatusErr != nil {
@@ -585,7 +592,7 @@ func (f *Fake) BlockInputMode(ctx context.Context, sid rex.SessionID, block rex.
 // released here; the deferred unlock also covers a recording-bound panic (see
 // MaxBlockCalls).
 func (f *Fake) inputModeState(sid rex.SessionID, block rex.BlockID) (stall bool, mode rex.InputMode, ok bool, err error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	boundedAppend(&f.InputModeReads, BlockCall{SessionID: sid, BlockID: block, Op: "input_mode"})
 	mode, ok = f.InputModes[block]
@@ -593,17 +600,33 @@ func (f *Fake) inputModeState(sid rex.SessionID, block rex.BlockID) (stall bool,
 }
 
 func (f *Fake) BlockEvent(_ context.Context, sid rex.SessionID, block rex.BlockID, _ rex.Event) error {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.record(sid, block, "event")
 	return nil
 }
 
 func (f *Fake) BlockClear(_ context.Context, sid rex.SessionID, block rex.BlockID) error {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	f.record(sid, block, "clear")
 	return f.ClearErr
+}
+
+// lock acquires f.mu, first failing loudly when a ReadBatchFunc callback
+// reaches a Fake method (see guardCallbackLock).
+// lock acquires f.mu, first failing loudly when a ReadBatchFunc callback
+// reaches a Fake method. The guard runs before the lock: taking a lock the
+// callback already holds is what would deadlock.
+//
+// The other lock-held hooks (ProcessFunc, ProgramStatusFunc, WriteFunc, and
+// the Func fields above) carry the same restriction; only ReadBatchFunc guards
+// it, because a batched read is the natural place to reach for a single read.
+func (f *Fake) lock() {
+	if f.callbackHeld.Load() {
+		panic("faketest: a ReadBatchFunc called a Fake method: the callback runs with the fake's lock held and must not take it (return canned results instead)")
+	}
+	f.mu.Lock()
 }
 
 // record appends a block-method call to the recording. f.mu must be held.
@@ -636,7 +659,7 @@ func boundedAppend(dst *[]BlockCall, c BlockCall) {
 }
 
 func (f *Fake) Events(_ context.Context, _ rex.SessionID) (<-chan rex.Event, error) {
-	f.mu.Lock()
+	f.lock()
 	defer f.mu.Unlock()
 	return nil, errors.New("events: not implemented")
 }
