@@ -71,3 +71,4 @@ live in the `AGENTS.md` files.
 | [0039](0039-a-detach-does-not-end-the-composer-draft-gate.md) | A detach does not end the composer-draft gate | Proposed |
 | [0040](0040-one-gate-seam-for-the-pre-input-checks.md) | One gate seam for the pre-input checks | Proposed |
 | [0041](0041-the-rex-label-module-owns-every-grammar.md) | The Rex label module owns every grammar | Accepted |
+| [0042](0042-dedupe-session-views-per-observation.md) | One `SessionView` per addressed session id per observation | Accepted |

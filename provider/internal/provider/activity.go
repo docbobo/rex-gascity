@@ -60,7 +60,11 @@ func (p *Provider) activityWrite(name SessionName, rec ActivityRecord) {
 // before its output changes. A session with no pane reports ActivityNone and a
 // zero time.
 func (p *Provider) GetLastActivity(ctx context.Context, name string) (LastActivity, error) {
-	binding, ok, err := p.binder.Resolve(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh})
+	// The memo spans the resolve only: the program status (BlockProgramStatus)
+	// is a separate record, and a stale-record rescan reads the same session id
+	// twice.
+	views := newOpViews(p.client)
+	binding, ok, err := p.binder.ResolveObserved(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh}, views)
 	if err != nil {
 		return LastActivity{}, err
 	}
