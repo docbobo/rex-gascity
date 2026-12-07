@@ -277,7 +277,6 @@ type sessionViewReply struct {
 	} `json:"windows"`
 }
 
-// SessionView returns the session's windows and their blocks.
 // sessionViewCall is session.view's method and arguments, shared by the single
 // call and the batch.
 func sessionViewCall(sid rex.SessionID) (string, map[string]any) {
