@@ -324,12 +324,33 @@ func matchesName(bd Binding, name SessionName) bool {
 	return bd.Name == name || slices.Contains(bd.Aliases, name)
 }
 
+// trusted reports whether a stored record may be checked against Rex at all:
+// it has a name and was written for one of this city's session labels.
+// revalidate and observationCandidate share it, so the record a prefetch
+// speculates on is the record revalidate reads first.
+func (b *Binder) trusted(bd Binding) bool {
+	return bd.Name != "" && b.acceptsLabel(bd.SessionLabel)
+}
+
+// observationCandidate picks, from one lookup's candidates, the record
+// resolveFresh revalidates first with a view read: the first in lookup order
+// (primary, then aliases) that answers to name and is trusted. It is pure: no
+// store and no Rex access.
+func (b *Binder) observationCandidate(cands []Binding, name SessionName) (Binding, bool) {
+	for _, bd := range cands {
+		if matchesName(bd, name) && b.trusted(bd) {
+			return bd, true
+		}
+	}
+	return Binding{}, false
+}
+
 // revalidate checks a stored binding against the live Rex session view. A
 // binding whose session, tab or block is gone reports ok=false so the caller
 // can drop it; any other view error is returned as is and leaves the binding
 // alone.
 func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Binding, bool, error) {
-	if bd.Name == "" || !b.acceptsLabel(bd.SessionLabel) {
+	if !b.trusted(bd) {
 		// Written for no name or another city: do not trust it.
 		return Binding{}, false, nil
 	}
