@@ -384,4 +384,16 @@ for _, text in ipairs(rejected) do
 end
 pass("numbers: rejects leading zeros and incomplete fractions/exponents")
 
+local null_value, null_err = state.decode("null")
+if null_value ~= nil or null_err == nil then
+	fail("a bare null document must return nil and an error")
+end
+pass("rejects a null document root")
+
+local empty_object_value, empty_object_err = state.decode("{}")
+if empty_object_value == nil or empty_object_err ~= nil then
+	fail("an empty object document must decode to a table")
+end
+pass("accepts an empty object document")
+
 os.exit(0)
