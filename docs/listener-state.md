@@ -217,6 +217,18 @@ sees the previous document or the new one, never a partial one (R8); a document
 caught just before the rename is handled by the freshness bound, not by the
 rename.
 
+## What a read op answers from it
+
+`is-running`, `is-attached` and `get-last-activity` are the three read ops that
+consult the document (ADR-0044, `Provider.readObservationViews` in
+`provider/internal/provider/listenerviews.go`). They answer their `session.view`
+structure from it and a pane's liveness only when the document last saw that
+program running. A missing block, a `last_exit`, or an empty process snapshot
+answers nothing, so the op reads live. The document may therefore say "alive"
+for the freshness bound, but it may never say "dead"; `R7` is what makes that
+safe, and `R6` is what keeps a launch or a kill on a live read (`Start`'s
+already-running pre-check included).
+
 ## Fallback
 
 Every rejection — absent, unreadable, torn, wrong version, wrong build, stale —
