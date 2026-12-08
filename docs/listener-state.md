@@ -180,7 +180,10 @@ permits.
 **R3 — Freshness.** A `published_at` older than the bound is "no listener".
 The default bound is 3 s, because the listener republishes every 1–2 s.
 `GC_REX_LISTENER_MAX_AGE` overrides it; it accepts a Go duration (`3s`,
-`500ms`), a bare number of seconds (`2`), and `0`, which disables the cache.
+`500ms`), a bare number of seconds (`2`, `0.5`), and `0`, which disables the
+cache. Anything else is an error: a bare number that is non-finite (`NaN`,
+`+Inf`) or too large for a `time.Duration` is rejected rather than converted,
+because such a conversion silently disables or saturates the bound.
 A clock skew greater than the bound also reads as stale, which is the safe
 direction.
 

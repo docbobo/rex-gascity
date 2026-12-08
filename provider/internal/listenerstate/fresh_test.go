@@ -46,6 +46,17 @@ func TestResolveMaxAge(t *testing.T) {
 		{raw: "garbage", wantErr: true},
 		{raw: "-1", wantErr: true},
 		{raw: "not-a-duration", wantErr: true},
+		{raw: "0.5", want: 500 * time.Millisecond},
+		// Non-finite and out-of-range bare seconds must be rejected rather
+		// than converted into an invalid duration (which reads as a disabled
+		// or effectively-infinite cache).
+		{raw: "NaN", wantErr: true},
+		{raw: "+Inf", wantErr: true},
+		{raw: "-Inf", wantErr: true},
+		{raw: "Infinity", wantErr: true},
+		{raw: "1e20", wantErr: true},
+		{raw: "1e10", wantErr: true}, // 1e19 ns exceeds the duration range
+		{raw: "-1e20", wantErr: true},
 	}
 	for _, tc := range cases {
 		got, err := ResolveMaxAge(tc.raw)
