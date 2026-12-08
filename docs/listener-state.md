@@ -146,9 +146,15 @@ key when the pane's process has no ancestor (GCREX-31,
 [REX-CONTRACT.md](REX-CONTRACT.md) at `:90`); this contract requires it, and
 `checkProcess` (`provider/internal/listenerstate/required.go:111`) rejects its
 absence. The writer emits `[]` for that case: never an absent key, never
-`null`. `child`, `foreground` and `last_exit` are projected the same way when
-present and stay `null` when the snapshot has no such process; `home` is copied
-as the string it is.
+`null`. `child` and `foreground` are projected the same way when present and stay
+`null` when the snapshot has no such process, and each `ancestors` entry is
+projected the same way. `last_exit` is not a process and keeps its own exit
+shape: `{exit_code, error?}` or `null`, copied as an exit record. A four-field
+projection of `last_exit` would drop `exit_code`, which `checkProcess`
+(`provider/internal/listenerstate/required.go:136`) requires, and the schema's
+`exit_info` (`testdata/listener-state/schema.v1.json:258`) permits only
+`exit_code` and `error`, so the document would reject under R2. `home` is
+copied as the string it is.
 
 `testdata/listener-state/state.v1.json` is the projected form: every process
 carries only the four fields and every `ancestors` is an array. The Go reader's
@@ -221,8 +227,10 @@ record changes.
 **R11 — Projected process.** A `process` object is the writer's projection of
 `block.method process`, never that response copied whole: each process carries
 exactly `pid`, `name`, `argv0` and `path`, and `ancestors` is present as an
-array, empty when Rex omitted it. Any other process field rejects the whole
-file under R2.
+array, empty when Rex omitted it. `last_exit` is not a process: it is the exit
+record `{exit_code, error?}` or `null`, and projecting it to four process
+fields would drop `exit_code`. Any other process field rejects the whole file
+under R2.
 
 **R12 — Reader settle rule.** A running block entry may answer a read op only
 when `published_at - read_at >= 1500 ms`. A smaller or negative delta answers
