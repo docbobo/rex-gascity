@@ -111,11 +111,48 @@ The process state the listener read, one entry per block, keyed by `block_id`:
 }
 ```
 
-`process` is `block.method process` verbatim: `child`, `foreground`,
-`ancestors`, `last_exit`, `home`. It carries no `generation`, because the
-snapshot does not have one and an event cannot be ordered against it. `child`,
-`foreground` and `last_exit` may be `null`; `ancestors` is an array, possibly
-empty; whole `process` objects are required.
+`process` keeps `child`, `foreground`, `ancestors`, `last_exit` and `home`, and
+none of `generation`, because the snapshot does not have one and an event
+cannot be ordered against it. `child`, `foreground` and `last_exit` may be
+`null`; `ancestors` is always an array, possibly empty; whole `process` objects
+are required.
+
+### Process projection
+
+`block.method process` is not published as it returns. The writer projects each
+process object, and `process` is that projection (R11). Rex's process is
+`{pid, user_id, user, name, path, invoked_path, argv0, script?, cwd}`, where
+`script` is set for interpreters such as node
+([REX-CONTRACT.md](REX-CONTRACT.md) at `:90`). The state file stores four of
+those fields per process and no others:
+
+| Rex field | Stored as |
+| --- | --- |
+| `pid` | `pid` |
+| `name` | `name` |
+| `argv0` | `argv0` |
+| `path` | `path` |
+
+`user_id`, `user`, `invoked_path`, `cwd` and `script` are dropped. Two
+independent checks enforce the drop, so a verbatim copy is not a compatible
+alternative: `Parse` decodes with `DisallowUnknownFields`
+(`provider/internal/listenerstate/state.go:105`), and `process_info` in
+`testdata/listener-state/schema.v1.json` sets `additionalProperties: false`.
+A document that carried any of the dropped fields rejects whole under R2.
+
+`ancestors` needs an empty-array normalization on the same pass. Rex omits the
+key when the pane's process has no ancestor (GCREX-31,
+[REX-CONTRACT.md](REX-CONTRACT.md) at `:90`); this contract requires it, and
+`checkProcess` (`provider/internal/listenerstate/required.go:111`) rejects its
+absence. The writer emits `[]` for that case: never an absent key, never
+`null`. `child`, `foreground` and `last_exit` are projected the same way when
+present and stay `null` when the snapshot has no such process; `home` is copied
+as the string it is.
+
+`testdata/listener-state/state.v1.json` is the projected form: every process
+carries only the four fields and every `ancestors` is an array. The Go reader's
+`TestRejectVerbatimRexProcess` asserts both halves of the rule, so the fixture
+and the parser cannot drift from this procedure.
 
 ## Rules (normative)
 
@@ -163,14 +200,22 @@ read time, never a counter the listener invents.
 listener". Nothing migrates, nothing is repaired, and no persisted gc or Rex
 record changes.
 
+**R11 — Projected process.** A `process` object is the writer's projection of
+`block.method process`, never that response copied whole: each process carries
+exactly `pid`, `name`, `argv0` and `path`, and `ancestors` is present as an
+array, empty when Rex omitted it. Any other process field rejects the whole
+file under R2.
+
 ## Publishing
 
 The listener writes `D/listener/state.json` by creating a temporary file in the
 same directory and renaming it over the destination (the precedent is
 `writeServerRecordFile` in `provider/internal/provider/serverrecord.go:186-210`).
-A reader therefore sees the previous document or the new one, never a partial
-one (R8); a document caught just before the rename is handled by the freshness
-bound, not by the rename.
+It projects every process object as R11 describes before writing, so the
+document holds the projection rather than Rex's response. A reader therefore
+sees the previous document or the new one, never a partial one (R8); a document
+caught just before the rename is handled by the freshness bound, not by the
+rename.
 
 ## Fallback
 

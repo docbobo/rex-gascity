@@ -136,6 +136,47 @@ if not state.is_array(c.process.ancestors) or #c.process.ancestors ~= 0 then
 end
 pass("block C: populated foreground and empty ancestors")
 
+-- R11 (docs/listener-state.md): the fixture is the projected form of a
+-- block.method process snapshot, not that response copied whole. A dropped
+-- field (user_id, user, invoked_path, cwd, script) or an already-absent
+-- ancestors would make the committed fixture a document no correct writer
+-- could publish, and the Lua writer inherits this shape from the fixture.
+local function keys_of(value, label)
+	if type(value) ~= "table" then
+		fail(label .. " is not an object")
+	end
+	local keys = {}
+	for key in pairs(value) do
+		keys[#keys + 1] = key
+	end
+	table.sort(keys)
+	return keys
+end
+
+local function same_keys(value, expected, label)
+	local keys = keys_of(value, label)
+	local got = table.concat(keys, ",")
+	local want = table.concat(expected, ",")
+	if got ~= want then
+		fail(label .. " has keys {" .. got .. "}, want {" .. want .. "}")
+	end
+end
+
+local process_keys = { "ancestors", "child", "foreground", "home", "last_exit" }
+local process_info_keys = { "argv0", "name", "path", "pid" }
+for id, block in pairs(state_value.blocks) do
+	same_keys(block.process, process_keys, "block " .. id .. " process")
+	for _, slot in ipairs({ "child", "foreground" }) do
+		if not state.is_null(block.process[slot]) then
+			same_keys(block.process[slot], process_info_keys, "block " .. id .. " " .. slot)
+		end
+	end
+	for index, info in ipairs(block.process.ancestors) do
+		same_keys(info, process_info_keys, "block " .. id .. " ancestors[" .. index .. "]")
+	end
+end
+pass("process projection: four fields per process, ancestors always an array")
+
 local encoded = state.encode(state_value)
 local prefix = '{"schema":"rex.listener.state.v1","build_id":"2026.12.02+669e4ae"'
 if encoded:sub(1, #prefix) ~= prefix then
