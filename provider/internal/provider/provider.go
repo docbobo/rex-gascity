@@ -213,6 +213,11 @@ type Provider struct {
 	// a refused copy_files destination). It is stderr in production; tests can
 	// capture it with WithWarnings.
 	warn io.Writer
+
+	// listenerBuildID is the identity the published listener document must
+	// carry to be trusted (WithListenerBuildID). Empty means "no identity":
+	// every observation reads live.
+	listenerBuildID string
 }
 
 // Option configures a Provider.
@@ -244,6 +249,15 @@ func WithNamespace(ns Namespace) Option {
 	return func(p *Provider) {
 		applyNamespace(ns)(p)
 	}
+}
+
+// WithListenerBuildID sets the build identity the published listener document
+// must carry to be trusted: <version>+<7-char revision> (see listenerBuildID).
+// An empty id means "no identity": every observation reads live. package main
+// resolves it from its own version report, so the provider never recomputes a
+// build identity it does not own (plan decision D2).
+func WithListenerBuildID(id string) Option {
+	return func(p *Provider) { p.listenerBuildID = id }
 }
 
 // applyNamespace installs ns's state dirs and labels on p. It is the single
