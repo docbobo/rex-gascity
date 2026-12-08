@@ -14,6 +14,7 @@ People who run a city on the `rex` provider.
 - [rex-gascity-ui.md](rex-gascity-ui.md): the Gas City UI Rex extension. Install it, use the `rex-ui` doctor check, and configure it.
 - [rex-provider.md](rex-provider.md): provider reference. Configuration, identity mapping, state, environment, known limits and operational risks.
 - [provider-trace.md](provider-trace.md): the op trace schema and the stats reader, for debugging a city.
+- [listener-state.md](listener-state.md): the per-city listener's state file: where it lives, its envelope and entries, and the rules a reader rejects it by.
 
 ## For us
 
