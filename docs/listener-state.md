@@ -165,7 +165,11 @@ rejected by a v1 reader; it is not partially understood.
 an unknown key, or a missing required key rejects the whole file. No partial
 state is returned: the parser yields either an empty state and an error, or a
 fully populated state. A missing key is not the same as a present zero value, so
-presence is checked, not inferred from a decoded default.
+presence is checked, not inferred from a decoded default. Strings are UTF-8, not
+ASCII: a `\uXXXX` escape decodes to the UTF-8 bytes of its Unicode scalar
+value, surrogate pairs included, and an escape that names no scalar value — a
+lone surrogate, a truncated unit, a non-hex digit — is malformed JSON and
+rejects the file.
 
 **R3 — Freshness.** A `published_at` older than the bound is "no listener".
 The default bound is 3 s, because the listener republishes every 1–2 s.
