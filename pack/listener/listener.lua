@@ -155,7 +155,124 @@ function M.run(config)
 		end
 	end
 
-	publish()
+	local function as_array(list)
+		local out = {}
+		for index = 1, #list do
+			out[index] = list[index]
+		end
+		return setmetatable(out, state.array_mt)
+	end
+
+	-- session_entry copies only the fields the contract names, so a provider
+	-- that grows a field does not change the document's schema.
+	local function session_entry(view)
+		local windows = {}
+		for window_index, window in ipairs(view.windows or {}) do
+			local layers = {}
+			for layer_index, layer in ipairs(window.layers or {}) do
+				local refs = {}
+				for block_index, block in ipairs(layer.blocks or {}) do
+					refs[block_index] = {
+						block_id = block.block_id or state.null,
+						flavor = block.flavor or state.null,
+						label = block.label or state.null,
+						owner = block.owner or state.null,
+						creator_name = block.creator_name or state.null,
+						host_id = block.host_id or state.null,
+					}
+				end
+				layers[layer_index] = { blocks = as_array(refs) }
+			end
+			windows[window_index] = {
+				window_id = window.window_id or state.null,
+				label = window.label or state.null,
+				focused_block_id = window.focused_block_id or state.null,
+				layers = as_array(layers),
+			}
+		end
+		return {
+			label = view.label or state.null,
+			revision = view.revision,
+			read_at = timestamp(),
+			active_window_id = view.active_window_id or state.null,
+			windows = as_array(windows),
+		}
+	end
+
+	local known_blocks = {}
+
+	local function read_session()
+		local view, err = rex.call("session.view", { session_id = config.session })
+		if view == nil or type(view) ~= "table" then
+			rex.log("warn", "listener: session.view failed: " .. tostring(err))
+			return false
+		end
+		document.sessions[config.session] = session_entry(view)
+		known_blocks = {}
+		for _, window in ipairs(view.windows or {}) do
+			for _, layer in ipairs(window.layers or {}) do
+				for _, block in ipairs(layer.blocks or {}) do
+					if block.block_id ~= nil then
+						known_blocks[block.block_id] = true
+					end
+				end
+			end
+		end
+		return true
+	end
+
+	-- Handlers only mark a target dirty. The 50 ms timer then re-reads each
+	-- dirty target once, whatever the number of events in the window.
+	local dirty_session = false
+	local dirty_blocks = {}
+	local pending = nil
+	local schedule, drain
+
+	local function mark_session(event)
+		if type(event) == "table" and event.session_id ~= nil and event.session_id ~= config.session then
+			return
+		end
+		dirty_session = true
+		schedule()
+	end
+
+	local function mark_blocks(event)
+		if type(event) == "table" and event.block_id ~= nil then
+			dirty_blocks[event.block_id] = true
+		else
+			for block_id in pairs(known_blocks) do
+				dirty_blocks[block_id] = true
+			end
+		end
+		schedule()
+	end
+
+	schedule = function()
+		if pending ~= nil then
+			return
+		end
+		pending = rex.after(0.05, drain)
+	end
+
+	drain = function()
+		pending = nil
+		local changed = false
+		if dirty_session then
+			dirty_session = false
+			changed = read_session()
+		end
+		if changed then
+			publish()
+		end
+	end
+
+	rex.on("session_view_changed", mark_session)
+	rex.on("terminal.process_changed", mark_blocks)
+	rex.on("terminal.child_exited", mark_blocks)
+
+	if read_session() then
+		publish()
+	end
 end
 
 -- `rex do` runs this file as a chunk; `require` passes a module name. Only the

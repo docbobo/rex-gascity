@@ -36,6 +36,18 @@ package.path = repo .. "/pack/listener/?.lua;" .. package.path
 local real_time = os.time
 local clock = 1796739143 -- fixed start so two publishes differ on a tick
 
+-- Publication counting: the listener writes state.json.tmp and renames it, so
+-- every publish opens that path exactly once. Counting the opens is the only
+-- way to tell a publish from an unchanged file inside one virtual second.
+local active_host = nil
+local real_open = io.open
+io.open = function(path, mode, ...)
+	if active_host ~= nil and type(path) == "string" and path:match("/state%.json%.tmp$") then
+		active_host.publishes = active_host.publishes + 1
+	end
+	return real_open(path, mode, ...)
+end
+
 local function fail(message)
 	io.stderr:write("listener-script: " .. message .. "\n")
 	os.exit(1)
@@ -112,7 +124,7 @@ local function new_host(options)
 		if fn == nil then
 			return
 		end
-		fn({ origin = "script" }, context or {})
+		fn(context or {}, { origin = "script" })
 	end
 
 	function host.after(seconds, fn)
@@ -245,6 +257,7 @@ end
 
 local function start(config, options)
 	local host = new_host(options)
+	active_host = host
 	local ok, err = pcall(listener.run, config)
 	if not ok then
 		if type(err) == "table" and err.listener_stop ~= nil then
@@ -261,7 +274,6 @@ local function state_path(config)
 end
 
 local function snapshot(host, config)
-	host.publishes = host.publishes + 1
 	local text = read(state_path(config))
 	local document, err = state.decode(text)
 	if document == nil then
@@ -324,12 +336,153 @@ do
 	pass("missing configuration: one stderr line per value and rex.stop(2)")
 end
 
-host = start(config, { dirs = { [tmp] = true } })
+local function handler_names(host)
+	local names = {}
+	for name in pairs(host.handlers) do
+		names[#names + 1] = name
+	end
+	table.sort(names)
+	return table.concat(names, ",")
+end
+
+local function make_block(id, label)
+	return {
+		block_id = id,
+		flavor = "terminal",
+		label = label,
+		owner = "gascity",
+		creator_name = "com.superlogical.terminal",
+		host_id = "host-shady",
+	}
+end
+
+local function make_window(id, label, blocks)
+	return {
+		window_id = id,
+		label = label,
+		focused_block_id = blocks[1].block_id,
+		layers = { { blocks = blocks } },
+	}
+end
+
+local function make_view(revision, windows)
+	return {
+		session_id = "rex-s-0001",
+		label = "[city] Shady Sands",
+		revision = revision,
+		active_window_id = windows[1].window_id,
+		windows = windows,
+	}
+end
+
+local function make_process(overrides)
+	local process = { child = nil, foreground = nil, ancestors = {}, last_exit = nil, home = "/home/shady" }
+	for name, value in pairs(overrides or {}) do
+		process[name] = value
+	end
+	return process
+end
+
+local seed_windows = {
+	make_window("win-1", "main", { make_block("b1", "shell"), make_block("b2", "logs") }),
+}
+local seed_views = {
+	["rex-s-0001"] = make_view(7, seed_windows),
+	["rex-s-0002"] = make_view(9, { make_window("win-9", "other", { make_block("b9", "other") }) }),
+}
+local seed_processes = {
+	b1 = make_process(),
+	b2 = make_process({ child = { command = { "sleep", "1" } }, foreground = "sleep" }),
+}
+local seed_options = { views = seed_views, processes = seed_processes, dirs = { [tmp] = true } }
+
+host = start(config, seed_options)
+
+-- (a) The handler set: the three documented events, and not progress_report,
+-- which carries terminal output and would restart the timer on every screen
+-- repaint.
+do
+	expect("handlers", handler_names(host), "session_view_changed,terminal.child_exited,terminal.process_changed")
+	pass("handlers: session and process events only")
+end
+
 local document = snapshot(host, config)
 expect("envelope keys", keys(document), "blocks,build_id,published_at,schema,sessions")
 expect("envelope schema", document.schema, "rex.listener.state.v1")
 expect("envelope build id", document.build_id, config.build_id)
 pass("envelope: five keys, schema and build id")
+
+-- (b) Seed: one read of the configured session, all six block-ref keys as
+-- state.null where absent, and an array-shaped windows list that survives the
+-- codec as an array rather than an empty-map object.
+do
+	expect("seed publishes", host.publishes, 1)
+	expect("seed session keys", keys(document.sessions), "rex-s-0001")
+	local entry = document.sessions["rex-s-0001"]
+	expect("seed label", entry.label, "[city] Shady Sands")
+	expect("seed revision", entry.revision, 7)
+	expect("seed active window", entry.active_window_id, "win-1")
+	expect("seed window count", #entry.windows, 1)
+	expect("seed window id", entry.windows[1].window_id, "win-1")
+	local ref = entry.windows[1].layers[1].blocks[1]
+	expect("seed block ref keys", keys(ref), "block_id,creator_name,flavor,host_id,label,owner")
+	expect("seed block id", ref.block_id, "b1")
+	expect("seed block label", ref.label, "shell")
+	expect("seed session reads", counts(host, "session.view"), 1)
+	expect("seed read session", host.calls[1].args.session_id, config.session)
+	local text = read(state_path(config))
+	if not text:match('"windows":%[') then
+		fail("seed windows encoded as an object, want an array")
+	end
+	pass("seed: one session read, nullable refs, array windows")
+end
+
+-- (c) Coalescing: sixty events in one 50 ms window cause one re-read and one
+-- publish. Six separate publishes would mean the timer restarted per event.
+do
+	seed_views["rex-s-0001"] = make_view(8, { make_window("win-1", "renamed", { make_block("b1", "shell"), make_block("b2", "logs") }) })
+	clear_calls(host)
+	host.publishes = 0
+	for _ = 1, 60 do
+		host.fire("session_view_changed", { session_id = "rex-s-0001", revision = 8 })
+	end
+	expect("coalesce publishes before the timer", host.publishes, 0)
+	advance(host, 0.05)
+	expect("coalesce session reads", counts(host, "session.view"), 1)
+	expect("coalesce publishes", host.publishes, 1)
+	document = snapshot(host, config)
+	expect("coalesce applied the latest view", document.sessions["rex-s-0001"].windows[1].label, "renamed")
+	pass("coalescing: sixty events, one read, one publish")
+end
+
+-- The configured session is the only one read: an event for another session
+-- must not dirty anything.
+do
+	clear_calls(host)
+	host.publishes = 0
+	host.fire("session_view_changed", { session_id = "rex-s-0002", revision = 3 })
+	advance(host, 0.05)
+	expect("foreign event reads", counts(host, "session.view"), 0)
+	expect("foreign event publishes", host.publishes, 0)
+	pass("scope: only the configured session is read")
+end
+
+-- (e) A removed window disappears from the document on the next re-read.
+do
+	seed_views["rex-s-0001"] = make_view(9, {
+		make_window("win-2", "only", { make_block("b3", "replacement") }),
+	})
+	clear_calls(host)
+	host.publishes = 0
+	host.fire("session_view_changed", { session_id = "rex-s-0001", revision = 9 })
+	advance(host, 0.05)
+	document = snapshot(host, config)
+	local entry = document.sessions["rex-s-0001"]
+	expect("removal window count", #entry.windows, 1)
+	expect("removal window id", entry.windows[1].window_id, "win-2")
+	expect("removal active window", entry.active_window_id, "win-2")
+	pass("removal: a closed window disappears on re-read")
+end
 
 os.time = real_time
 print("listener-script: done")
