@@ -173,7 +173,9 @@ malformed JSON and rejects the file. A declared scalar is checked too: `null`
 where the schema declares a string or an integer, an empty string where it
 declares `minLength: 1`, and a `pid` below `0` all reject the whole file.
 `null` is accepted only for `child`, `foreground` and `last_exit`, the three
-process fields the schema declares nullable.
+process fields the schema declares nullable. A required array is an array:
+`null` is rejected there, while a JSON `[]` is the empty array the schema
+permits.
 
 **R3 — Freshness.** A `published_at` older than the bound is "no listener".
 The default bound is 3 s, because the listener republishes every 1–2 s.
