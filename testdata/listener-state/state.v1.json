@@ -1,0 +1,143 @@
+{
+  "schema": "rex.listener.state.v1",
+  "build_id": "2026.12.02+669e4ae",
+  "published_at": "2026-12-08T10:22:31.412Z",
+  "sessions": {
+    "rex-s-0001": {
+      "label": "[city] Shady Sands",
+      "revision": 7,
+      "read_at": "2026-12-08T10:22:31.380Z",
+      "active_window_id": "rex-w-0001",
+      "windows": [
+        {
+          "window_id": "rex-w-0001",
+          "label": "[rig] rex-gascity",
+          "focused_block_id": "rex-b-0001",
+          "layers": [
+            {
+              "blocks": [
+                {
+                  "block_id": "rex-b-0001",
+                  "flavor": "terminal",
+                  "label": "agent",
+                  "owner": "gascity",
+                  "creator_name": "mayor",
+                  "host_id": "host-shady"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "rex-s-0002": {
+      "label": "[rig] other",
+      "revision": 3,
+      "read_at": "2026-12-08T10:22:31.386Z",
+      "active_window_id": "rex-w-0003",
+      "windows": [
+        {
+          "window_id": "rex-w-0002",
+          "label": "[rig] one",
+          "focused_block_id": "rex-b-0002",
+          "layers": [
+            {
+              "blocks": [
+                {
+                  "block_id": "rex-b-0002",
+                  "flavor": "terminal",
+                  "label": "shell",
+                  "owner": "gascity",
+                  "creator_name": "operator",
+                  "host_id": "host-shady"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "window_id": "rex-w-0003",
+          "label": "[rig] two",
+          "focused_block_id": "rex-b-0003",
+          "layers": [
+            {
+              "blocks": [
+                {
+                  "block_id": "rex-b-0003",
+                  "flavor": "terminal",
+                  "label": "logs",
+                  "owner": "gascity",
+                  "creator_name": "operator",
+                  "host_id": "host-shady"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "blocks": {
+    "rex-b-0001": {
+      "read_at": "2026-12-08T10:22:31.395Z",
+      "process": {
+        "child": null,
+        "foreground": null,
+        "ancestors": [],
+        "last_exit": null,
+        "home": "/home/shady"
+      }
+    },
+    "rex-b-0002": {
+      "read_at": "2026-12-08T10:22:31.401Z",
+      "process": {
+        "child": {
+          "pid": 4101,
+          "name": "sleep",
+          "argv0": "sleep",
+          "path": "/nix/store/0m4b0j9d3h1v7x6m2k8p5q0r4s9t1u3w-coreutils/bin/sleep"
+        },
+        "foreground": {
+          "pid": 4100,
+          "name": "pi",
+          "argv0": "pi",
+          "path": "/home/shady/.local/bin/pi"
+        },
+        "ancestors": [
+          {
+            "pid": 4000,
+            "name": "bash",
+            "argv0": "bash",
+            "path": "/bin/bash"
+          },
+          {
+            "pid": 3900,
+            "name": "sh",
+            "argv0": "sh",
+            "path": "/bin/sh"
+          }
+        ],
+        "last_exit": {
+          "exit_code": 137,
+          "error": "signal: killed"
+        },
+        "home": "/home/shady"
+      }
+    },
+    "rex-b-0003": {
+      "read_at": "2026-12-08T10:22:31.408Z",
+      "process": {
+        "child": null,
+        "foreground": {
+          "pid": 4200,
+          "name": "node",
+          "argv0": "node",
+          "path": "/nix/store/7a1c3e5f9b2d4h6j8k0m2n4p6q8r0s2t-nodejs/bin/node"
+        },
+        "ancestors": [],
+        "last_exit": null,
+        "home": "/home/shady"
+      }
+    }
+  }
+}

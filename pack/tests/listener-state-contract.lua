@@ -1,0 +1,216 @@
+-- Gas City listener: the shared contract test for the state file.
+--
+-- The Go parser in provider/internal/listenerstate and the Lua codec in
+-- pack/listener/state.lua are both supposed to read the same document. This
+-- script is the drift test: it decodes the committed fixture, re-encodes what
+-- it decoded, and compares key sets, value kinds and values against the
+-- original. A rename or a type change on either side fails here.
+--
+-- It is plain Lua 5.1 and calls no rex.* API. Run it under `rex do`, a bare
+-- lua5.1, or `check-listener-state.sh`. One line per assertion group; the
+-- first mismatch exits non-zero.
+
+local source = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
+local repo = source:match("^(.*)/pack/tests/[^/]+$")
+	or (arg and arg[1])
+	or os.getenv("GC_REPO_ROOT")
+	or "."
+if repo == "" or repo == "." then
+	io.stderr:write("listener-state-contract: cannot locate the repository root\n")
+	os.exit(1)
+end
+
+package.path = repo .. "/pack/listener/?.lua;" .. package.path
+local state = assert(require("state"))
+
+local function fail(message)
+	io.stderr:write("listener-state-contract: " .. message .. "\n")
+	os.exit(1)
+end
+
+local function pass(group)
+	print("listener-state-contract: " .. group)
+end
+
+local function read(path, mode)
+	local f, err = io.open(path, mode or "rb")
+	if f == nil then
+		fail("cannot open " .. path .. ": " .. tostring(err))
+	end
+	local data = f:read("*a")
+	f:close()
+	return data
+end
+
+local fixture = repo .. "/testdata/listener-state/state.v1.json"
+local document = read(fixture)
+
+local state_value, decode_err = state.decode(document)
+if state_value == nil then
+	fail("decode of the fixture failed: " .. tostring(decode_err))
+end
+pass("decodes the committed fixture")
+
+if state_value.schema ~= "rex.listener.state.v1" then
+	fail("schema is " .. tostring(state_value.schema))
+end
+if state_value.build_id ~= "2026.12.02+669e4ae" then
+	fail("build_id is " .. tostring(state_value.build_id))
+end
+if state_value.published_at ~= "2026-12-08T10:22:31.412Z" then
+	fail("published_at is " .. tostring(state_value.published_at))
+end
+pass("envelope: schema, build_id and published_at")
+
+local session_count = 0
+for _ in pairs(state_value.sessions) do
+	session_count = session_count + 1
+end
+if session_count ~= 2 then
+	fail("expected 2 sessions, got " .. session_count)
+end
+local city = state_value.sessions["rex-s-0001"]
+if city == nil then
+	fail("session rex-s-0001 is missing")
+end
+if city.label ~= "[city] Shady Sands" or city.revision ~= 7 then
+	fail("session rex-s-0001 label/revision: " .. tostring(city.label) .. "/" .. tostring(city.revision))
+end
+if city.active_window_id ~= "rex-w-0001" or #city.windows ~= 1 then
+	fail("session rex-s-0001 active_window_id/windows")
+end
+if city.windows[1].layers[1].blocks[1].creator_name ~= "mayor" then
+	fail("session rex-s-0001 first layer block creator_name")
+end
+local other = state_value.sessions["rex-s-0002"]
+if other == nil or #other.windows ~= 2 then
+	fail("session rex-s-0002 must carry two windows")
+end
+if other.active_window_id ~= other.windows[2].window_id then
+	fail("session rex-s-0002 active_window_id is not one of its windows")
+end
+pass("sessions: two, the second with two windows")
+
+local block_count = 0
+for _ in pairs(state_value.blocks) do
+	block_count = block_count + 1
+end
+if block_count ~= 3 then
+	fail("expected 3 blocks, got " .. block_count)
+end
+pass("blocks: three entries")
+
+local a = state_value.blocks["rex-b-0001"]
+if a == nil or not state.is_null(a.process.foreground) then
+	fail("block rex-b-0001 must have a null foreground")
+end
+if not state.is_array(a.process.ancestors) or #a.process.ancestors ~= 0 then
+	fail("block rex-b-0001 must have an empty ancestors array")
+end
+if not state.is_null(a.process.last_exit) or not state.is_null(a.process.child) then
+	fail("block rex-b-0001 child/last_exit must be null")
+end
+pass("block A: null foreground and empty ancestors")
+
+local b = state_value.blocks["rex-b-0002"]
+if b == nil or not state.is_array(b.process.ancestors) or #b.process.ancestors ~= 2 then
+	fail("block rex-b-0002 must have a two-element ancestors array")
+end
+if b.process.ancestors[1].pid ~= 4000 or b.process.ancestors[2].argv0 ~= "sh" then
+	fail("block rex-b-0002 ancestors values")
+end
+if b.process.last_exit == nil or b.process.last_exit.exit_code ~= 137 then
+	fail("block rex-b-0002 last_exit.exit_code")
+end
+if b.process.child.pid ~= 4101 or b.process.foreground.name ~= "pi" then
+	fail("block rex-b-0002 child/foreground values")
+end
+pass("block B: ancestors and last_exit")
+
+local c = state_value.blocks["rex-b-0003"]
+if c == nil or c.process.foreground == nil or c.process.foreground.pid ~= 4200 then
+	fail("block rex-b-0003 must have a populated foreground")
+end
+if not state.is_array(c.process.ancestors) or #c.process.ancestors ~= 0 then
+	fail("block rex-b-0003 must have an empty ancestors array")
+end
+pass("block C: populated foreground and empty ancestors")
+
+local encoded = state.encode(state_value)
+local prefix = '{"schema":"rex.listener.state.v1","build_id":"2026.12.02+669e4ae"'
+if encoded:sub(1, #prefix) ~= prefix then
+	fail("encode does not begin with the envelope in contract order: " .. encoded:sub(1, 80))
+end
+if encoded:find('"revision":7,', 1, true) == nil then
+	fail("encode must emit revision as an integer with no decimal point")
+end
+if encoded:find('"revision":7.0', 1, true) ~= nil then
+	fail("encode emitted a decimal revision")
+end
+pass("encode: envelope order and integer revision")
+
+local round_trip, round_err = state.decode(encoded)
+if round_trip == nil then
+	fail("encode output does not decode: " .. tostring(round_err))
+end
+
+local function kind(value)
+	if value == state.null then
+		return "null"
+	end
+	local t = type(value)
+	if t == "table" then
+		return state.is_array(value) and "array" or "object"
+	end
+	return t
+end
+
+local function compare(a, b, path)
+	local ka, kb = kind(a), kind(b)
+	if ka ~= kb then
+		fail(path .. ": kind " .. ka .. " became " .. kb)
+	end
+	if ka == "object" then
+		local count_a, count_b = 0, 0
+		for key in pairs(a) do
+			count_a = count_a + 1
+			if b[key] == nil then
+				fail(path .. ": key " .. tostring(key) .. " disappeared")
+			end
+			compare(a[key], b[key], path .. "." .. tostring(key))
+		end
+		for _ in pairs(b) do
+			count_b = count_b + 1
+		end
+		if count_a ~= count_b then
+			fail(path .. ": key count " .. count_a .. " became " .. count_b)
+		end
+	elseif ka == "array" then
+		if #a ~= #b then
+			fail(path .. ": element count " .. #a .. " became " .. #b)
+		end
+		for index = 1, #a do
+			compare(a[index], b[index], path .. "[" .. index .. "]")
+		end
+	elseif a ~= b then
+		fail(path .. ": value " .. tostring(a) .. " became " .. tostring(b))
+	end
+end
+
+compare(state_value, round_trip, "state")
+pass("re-encode: same keys, kinds and values")
+
+local torn = document:sub(1, math.floor(#document / 2))
+local torn_value, torn_err = state.decode(torn)
+if torn_value ~= nil or torn_err == nil then
+	fail("a torn document must return nil and an error")
+end
+pass("rejects a torn document")
+
+local trailing_value, trailing_err = state.decode('{"schema":"rex.listener.state.v1"} {}')
+if trailing_value ~= nil or trailing_err == nil then
+	fail("trailing data must return nil and an error")
+end
+pass("rejects trailing data")
+
+os.exit(0)

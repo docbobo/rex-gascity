@@ -1,0 +1,190 @@
+# The per-city listener state file
+
+ADR-0043 ([0043-a-per-city-listener-publishes-rex-state-to-a-file.md](adr/0043-a-per-city-listener-publishes-rex-state-to-a-file.md))
+decides that a long-lived `rex do` script per city publishes Rex state to one
+file, so the provider reads the file instead of launching `rex` for every read.
+This doc is the file's contract: where it lives, what it holds, and when a
+reader must reject it.
+
+The file is a cache, not a record. The listener is not described here — spawning
+it, locking it, its heartbeat and its exit are the listener ticket's work. This
+doc names the directory layout so that the writer and the reader agree, and
+nothing else.
+
+`rex.listener.state.v1` is the only version this doc describes.
+
+## The file
+
+`D` is the city state directory (`provider.StateDir`, from `stateBase` in
+`provider/internal/provider/statedir.go:18`). The contract's document sits in a
+`listener/` subtree beside the existing sidecar stores:
+
+| Path | Owner | Purpose |
+| --- | --- | --- |
+| `D/listener/state.json` | listener writes, provider reads | the published state; **this contract** |
+| `D/listener/spawn.lock` | provider | flock that de-duplicates listener spawns |
+| `D/listener/heartbeat` | provider touches, listener reads | liveness the listener exits on |
+| `D/listener/listener.log` | listener stdio | the detached script's output |
+
+Only `state.json` is defined here. The other three are named so the directory
+has one agreed layout; their behaviour belongs to the listener ticket.
+
+`testdata/listener-state/state.v1.json` is a committed document in this format,
+and `testdata/listener-state/schema.v1.json` is a JSON Schema (draft 2020-12)
+that accepts it with `additionalProperties: false` at every level. Both sides
+of the contract are tested against that fixture: the Go parser in
+`provider/internal/listenerstate` and the Lua codec in `pack/listener/state.lua`.
+
+## Envelope
+
+Every key is required; no other top-level key is allowed.
+
+```json
+{
+  "schema": "rex.listener.state.v1",
+  "build_id": "2026.12.02+669e4ae",
+  "published_at": "2026-12-08T10:22:31.412Z",
+  "sessions": { "<session_id>": { } },
+  "blocks": { "<block_id>": { } }
+}
+```
+
+- `schema` is the version marker (R1).
+- `build_id` is the writer's own build identity: version plus VCS revision, the
+  identity `provider/cmd/gc-runtime-rex`'s build-info code already reports
+  (R4).
+- `published_at` is when this document was produced, RFC 3339 with a zone and
+  millisecond precision (R3).
+- `sessions` is keyed by `session_id`; `blocks` by `block_id`. Both are objects
+  and both are required even when empty (`{}`).
+
+## Session entry
+
+The structure state the listener read, one entry per session, keyed by
+`session_id`:
+
+```json
+{
+  "label": "[city] Shady Sands",
+  "revision": 7,
+  "read_at": "2026-12-08T10:22:31.380Z",
+  "active_window_id": "<window_id>",
+  "windows": [
+    {
+      "window_id": "<window_id>",
+      "label": "[rig] rex-gascity",
+      "focused_block_id": "<block_id>",
+      "layers": [
+        { "blocks": [
+          { "block_id": "<block_id>", "flavor": "terminal", "label": "agent",
+            "owner": "<owner>", "creator_name": "<name>", "host_id": "<host>" }
+        ] }
+      ]
+    }
+  ]
+}
+```
+
+The window, layer and block field names are Rex's `session.view` response, not
+names this contract invents: `session_id`, `active_window_id`, `label`,
+`revision`, `windows[].{window_id,label,focused_block_id,layers[]}`,
+`layers[].blocks[]{block_id,flavor,label,owner,creator_name,host_id}`
+(see [REX-CONTRACT.md](REX-CONTRACT.md) at `:65`).
+
+`revision` is the `session.view` revision observed at read time, never a counter
+the listener invents. It jumps on restore, so it is opaque to the reader (R9).
+
+## Block entry
+
+The process state the listener read, one entry per block, keyed by `block_id`:
+
+```json
+{
+  "read_at": "2026-12-08T10:22:31.395Z",
+  "process": {
+    "child": null,
+    "foreground": { "pid": 12345, "name": "coreutils", "argv0": "sleep", "path": "/nix/store/…/sleep" },
+    "ancestors": [],
+    "last_exit": null,
+    "home": "/home/user"
+  }
+}
+```
+
+`process` is `block.method process` verbatim: `child`, `foreground`,
+`ancestors`, `last_exit`, `home`. It carries no `generation`, because the
+snapshot does not have one and an event cannot be ordered against it. `child`,
+`foreground` and `last_exit` may be `null`; `ancestors` is an array, possibly
+empty; whole `process` objects are required.
+
+## Rules (normative)
+
+**R1 — Version.** `schema` must be exactly `rex.listener.state.v1`. Any other
+value — older, newer, absent — rejects the whole file. A future `v2` is
+rejected by a v1 reader; it is not partially understood.
+
+**R2 — Well-formedness.** Invalid JSON, a truncated document, a non-object root,
+an unknown key, or a missing required key rejects the whole file. No partial
+state is returned: the parser yields either an empty state and an error, or a
+fully populated state. A missing key is not the same as a present zero value, so
+presence is checked, not inferred from a decoded default.
+
+**R3 — Freshness.** A `published_at` older than the bound is "no listener".
+The default bound is 3 s, because the listener republishes every 1–2 s.
+`GC_REX_LISTENER_MAX_AGE` overrides it; it accepts a Go duration (`3s`,
+`500ms`), a bare number of seconds (`2`), and `0`, which disables the cache.
+A clock skew greater than the bound also reads as stale, which is the safe
+direction.
+
+**R4 — Build id.** `build_id` must equal the reading binary's own build id
+(version plus VCS revision). A mismatch is "no listener"; the listener ticket
+also retires the old script.
+
+**R5 — Fallback is invisible.** Every rejection above means "read live exactly
+as today". No rejection reaches the user as an error. The provider logs one line
+per process per distinct reason, not one per read.
+
+**R6 — Read ops only.** Mutating ops never consult the file (ADR-0043 scope,
+unchanged from ADR-0042). No mutating caller reads it.
+
+**R7 — No freshness claim.** `revision` and `read_at` are provenance, not a
+promise. Anything that gates a lifecycle decision — binding validation,
+incarnation, liveness before a kill — still reads live.
+
+**R8 — Atomic read.** The writer publishes with a temporary file in the same
+directory plus `os.rename`, so a reader sees the previous document or the new
+one, never a partial one. A reader that catches the previous document relies on
+R3, not on the rename.
+
+**R9 — Revision is Rex's.** `revision` is the `session.view` revision observed at
+read time, never a counter the listener invents.
+
+**R10 — Cache, not record.** A missing or deleted `listener/` directory is "no
+listener". Nothing migrates, nothing is repaired, and no persisted gc or Rex
+record changes.
+
+## Publishing
+
+The listener writes `D/listener/state.json` by creating a temporary file in the
+same directory and renaming it over the destination (the precedent is
+`writeServerRecordFile` in `provider/internal/provider/serverrecord.go:186-210`).
+A reader therefore sees the previous document or the new one, never a partial
+one (R8); a document caught just before the rename is handled by the freshness
+bound, not by the rename.
+
+## Fallback
+
+Every rejection — absent, unreadable, torn, wrong version, wrong build, stale —
+means the provider reads live exactly as it does today. The fallback is
+invisible: no rejection is shown to the user as an error, and the provider logs
+one line per process per distinct reason rather than one per read (R5). Only
+read operations consult the file (R6), and nothing that gates a lifecycle
+decision treats the document's `revision` or `read_at` as proof of anything
+(R7).
+
+## A deletable cache
+
+`D/listener/` can be deleted at any time. Its absence is "no listener", not a
+broken city: nothing migrates, nothing is repaired, and no persisted gc or Rex
+record changes (R10). The next listener republishes the document, and the
+provider reads live until it does.
