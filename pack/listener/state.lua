@@ -114,6 +114,64 @@ function M.decode(text)
 		end
 	end
 
+	-- num() reads one RFC 8259 section 6 number (R2 of the contract). The
+	-- grammar is checked here instead of left to tonumber, which does not
+	-- enforce it: Lua 5.4 accepts "01" and "1.", and the Lua 5.1 that rex
+	-- runs here rejects an exponent with no fraction ("1e2"). The token is
+	-- therefore validated, then normalized to a form every host reads.
+	local function num()
+		local start = i
+		local negative = false
+		if text:sub(i, i) == "-" then
+			negative = true
+			i = i + 1
+		end
+		local int = text:match("^%d+", i)
+		if int == nil then
+			i = start
+			bad("unexpected character " .. text:sub(start, start))
+		end
+		if #int > 1 and int:sub(1, 1) == "0" then
+			local token = text:sub(start, i + #int - 1)
+			i = start
+			bad("leading zero in number " .. token)
+		end
+		i = i + #int
+		local frac = ""
+		if text:sub(i, i) == "." then
+			local digits = text:match("^%d+", i + 1)
+			if digits == nil then
+				i = start
+				bad("a fraction needs at least one digit")
+			end
+			frac = digits
+			i = i + 1 + #digits
+		end
+		local exp = ""
+		local mark = text:sub(i, i)
+		if mark == "e" or mark == "E" then
+			local digits = text:match("^[+-]?%d+", i + 1)
+			if digits == nil then
+				i = start
+				bad("an exponent needs at least one digit")
+			end
+			exp = "e" .. digits
+			i = i + 1 + #digits
+		end
+		local token = text:sub(start, i - 1)
+		local mantissa = int .. "." .. (frac ~= "" and frac or "0")
+		local parsed = tonumber((negative and "-" or "") .. mantissa .. exp)
+		if parsed == nil then
+			i = start
+			bad("bad number " .. token)
+		end
+		if parsed ~= parsed or parsed == math.huge or parsed == -math.huge then
+			i = start
+			bad("number is out of range " .. token)
+		end
+		return parsed
+	end
+
 	local value
 	value = function()
 		skip()
@@ -182,16 +240,7 @@ function M.decode(text)
 			i = i + 4
 			return M.null
 		end
-		local number = text:match("^-?%d+%.?%d*[eE]?[+-]?%d*", i)
-		if number == nil or number == "" then
-			bad("unexpected character " .. c)
-		end
-		i = i + #number
-		local parsed = tonumber(number)
-		if parsed == nil then
-			bad("bad number " .. number)
-		end
-		return parsed
+		return num()
 	end
 
 	local ok, result = pcall(value)

@@ -254,4 +254,66 @@ if trailing_value ~= nil or trailing_err == nil then
 end
 pass("rejects trailing data")
 
+-- RFC 8259 section 6 number grammar. `tonumber` does not enforce it: on Lua
+-- 5.4 it accepts "01" and "1.", so the codec has to validate the shape
+-- itself. The accepted forms are the ones the Go reader (encoding/json)
+-- already reads.
+local accepted = {
+	'{"n":0}',
+	'{"n":-0}',
+	'{"n":1}',
+	'{"n":-1}',
+	'{"n":0.5}',
+	'{"n":10.25}',
+	'{"n":1e2}',
+	'{"n":1E+2}',
+	'{"n":1e-2}',
+	'{"n":-1.5e3}',
+	'{"n":1234567890123}',
+	'{"n":0.0001}',
+	'{"n":1.0e0}',
+}
+for _, text in ipairs(accepted) do
+	local value, accept_err = state.decode(text)
+	if value == nil then
+		fail("must accept the JSON number in " .. text .. ": " .. tostring(accept_err))
+	end
+end
+local hundred = state.decode('{"n":1e2}')
+if hundred == nil or hundred.n ~= 100 then
+	fail("1e2 must decode to 100")
+end
+local scaled = state.decode('{"n":-1.5e3}')
+if scaled == nil or scaled.n ~= -1500 then
+	fail("-1.5e3 must decode to -1500")
+end
+pass("numbers: accepts the JSON grammar")
+
+local rejected = {
+	'{"n":01}',
+	'{"n":00}',
+	'{"n":-01}',
+	'{"n":1.}',
+	'{"n":.5}',
+	'{"n":+1}',
+	'{"n":-}',
+	'{"n":1e}',
+	'{"n":1e+}',
+	'{"n":1e-}',
+	'{"n":1e1.5}',
+	'{"n":1..2}',
+	'{"n":--1}',
+	'{"n":1.2.3}',
+}
+for _, text in ipairs(rejected) do
+	local value, reject_err = state.decode(text)
+	if value ~= nil then
+		fail("must reject the non-JSON number in " .. text)
+	end
+	if type(reject_err) ~= "string" then
+		fail("rejection of " .. text .. " must carry an error message")
+	end
+end
+pass("numbers: rejects leading zeros and incomplete fractions/exponents")
+
 os.exit(0)
