@@ -221,6 +221,78 @@ function M.run(config)
 		return true
 	end
 
+	local function text_or_null(value)
+		if type(value) ~= "string" or value:match("^%s*$") ~= nil then
+			return state.null
+		end
+		return value
+	end
+
+	-- process_entry keeps the whole snapshot under `process`, so a restarted
+	-- listener keeps the child, foreground, ancestors and last exit without a
+	-- second read. The creator is the terminal host the block was opened from.
+	-- command_object copies a child or foreground snapshot and normalizes its
+	-- argv to an array, so the codec does not turn {"vim","x"} into an object.
+	local function command_object(value)
+		if type(value) ~= "table" then
+			return state.null
+		end
+		local out = {}
+		for key, item in pairs(value) do
+			out[key] = item
+		end
+		if type(out.command) == "table" then
+			out.command = as_array(out.command)
+		end
+		return out
+	end
+
+	local function process_entry(process)
+		if process == nil or type(process) ~= "table" then
+			return state.null
+		end
+		local ancestors = {}
+		for index, ancestor in ipairs(process.ancestors or {}) do
+			local command = ancestor.command
+			if type(command) ~= "table" then
+				command = state.null
+			else
+				command = as_array(command)
+			end
+			ancestors[index] = { command = command }
+		end
+		return {
+			child = command_object(process.child),
+			foreground = command_object(process.foreground),
+			ancestors = as_array(ancestors),
+			last_exit = process.last_exit or state.null,
+			home = text_or_null(process.home),
+		}
+	end
+
+	local function read_block(block_id)
+		local process, err = rex.block.call("com.superlogical.terminal", "process", { block_id = block_id })
+		if process == nil then
+			rex.log("warn", "listener: block process " .. block_id .. " failed: " .. tostring(err))
+			return false
+		end
+		document.blocks[block_id] = {
+			read_at = timestamp(),
+			process = process_entry(process),
+		}
+		return true
+	end
+
+	local function seed()
+		if not read_session() then
+			return false
+		end
+		for block_id in pairs(known_blocks) do
+			read_block(block_id)
+		end
+		return true
+	end
+
 	-- Handlers only mark a target dirty. The 50 ms timer then re-reads each
 	-- dirty target once, whatever the number of events in the window.
 	local dirty_session = false
@@ -259,7 +331,25 @@ function M.run(config)
 		local changed = false
 		if dirty_session then
 			dirty_session = false
-			changed = read_session()
+			if read_session() then
+				changed = true
+				for block_id in pairs(document.blocks) do
+					if not known_blocks[block_id] then
+						document.blocks[block_id] = nil
+					end
+				end
+			end
+		end
+		local dirty = {}
+		for block_id in pairs(dirty_blocks) do
+			dirty[#dirty + 1] = block_id
+		end
+		dirty_blocks = {}
+		table.sort(dirty)
+		for _, block_id in ipairs(dirty) do
+			if known_blocks[block_id] and read_block(block_id) then
+				changed = true
+			end
 		end
 		if changed then
 			publish()
@@ -270,7 +360,7 @@ function M.run(config)
 	rex.on("terminal.process_changed", mark_blocks)
 	rex.on("terminal.child_exited", mark_blocks)
 
-	if read_session() then
+	if seed() then
 		publish()
 	end
 end

@@ -205,8 +205,9 @@ local function new_host(options)
 		return { code = 1, stdout = "", stderr = "unsupported command" }
 	end
 
-	-- Install the fake as the global the listener calls.
-	_G.rex = {
+	-- Install the fake as the global the listener calls. `activate` puts this
+	-- host back when a later host has replaced the global.
+	host.api = {
 		on = host.on,
 		after = host.after,
 		every = host.every,
@@ -216,7 +217,13 @@ local function new_host(options)
 		stop = host.stop,
 		exec = host.exec,
 	}
+	_G.rex = host.api
 	return host
+end
+
+local function activate(host)
+	_G.rex = host.api
+	active_host = host
 end
 
 -- advance(dt) moves the virtual clock and runs every timer that comes due, in
@@ -257,7 +264,7 @@ end
 
 local function start(config, options)
 	local host = new_host(options)
-	active_host = host
+	activate(host)
 	local ok, err = pcall(listener.run, config)
 	if not ok then
 		if type(err) == "table" and err.listener_stop ~= nil then
@@ -458,6 +465,7 @@ end
 -- The configured session is the only one read: an event for another session
 -- must not dirty anything.
 do
+	activate(host)
 	clear_calls(host)
 	host.publishes = 0
 	host.fire("session_view_changed", { session_id = "rex-s-0002", revision = 3 })
@@ -472,6 +480,7 @@ do
 	seed_views["rex-s-0001"] = make_view(9, {
 		make_window("win-2", "only", { make_block("b3", "replacement") }),
 	})
+	activate(host)
 	clear_calls(host)
 	host.publishes = 0
 	host.fire("session_view_changed", { session_id = "rex-s-0001", revision = 9 })
@@ -482,6 +491,78 @@ do
 	expect("removal window id", entry.windows[1].window_id, "win-2")
 	expect("removal active window", entry.active_window_id, "win-2")
 	pass("removal: a closed window disappears on re-read")
+end
+
+-- (d) Process capture: every named field survives verbatim, a child and a
+-- foreground are objects, and a blank home becomes null rather than "".
+local capture_views = {
+	["rex-s-0001"] = make_view(3, {
+		make_window("win-1", "main", {
+			make_block("b1", "shell"),
+			make_block("b2", "logs"),
+			make_block("b3", "help"),
+		}),
+	}),
+}
+local capture_processes = {
+	b1 = make_process({
+		child = { command = { "vim", "notes.md" }, pid = 41 },
+		foreground = { command = { "vim", "notes.md" }, pgid = 41 },
+		ancestors = { { command = { "-bash" } }, { command = { "ssh", "host" } } },
+	}),
+	b2 = make_process({
+		last_exit = { code = 3, signal = 0, at = "2026-12-08T13:00:00.000Z" },
+	}),
+	b3 = make_process({ home = "" }),
+}
+local capture_host = start(config, {
+	views = capture_views,
+	processes = capture_processes,
+	dirs = { [tmp] = true },
+})
+do
+	local captured = snapshot(capture_host, config)
+	expect("capture block keys", keys(captured.blocks), "b1,b2,b3")
+	local one = captured.blocks.b1.process
+	expect("capture process keys", keys(one), "ancestors,child,foreground,home,last_exit")
+	expect("capture child command", one.child.command[1], "vim")
+	expect("capture foreground pid", one.foreground.pgid, 41)
+	expect("capture ancestor count", #one.ancestors, 2)
+	expect("capture ancestor command", one.ancestors[2].command[1], "ssh")
+	expect("capture home", one.home, "/home/shady")
+	expect("capture last exit", captured.blocks.b2.process.last_exit.code, 3)
+	expect("capture blank home", state.is_null(captured.blocks.b3.process.home), true)
+	expect("capture blank home ancestors", #captured.blocks.b3.process.ancestors, 0)
+	expect("capture block reads", counts(capture_host, "block.process"), 3)
+	expect("capture publish", capture_host.publishes, 1)
+	pass("capture: whole process snapshot, nullable fields")
+end
+
+-- (f) One block's event re-reads that block and nothing else.
+do
+	capture_processes.b2 = make_process({ foreground = { command = { "tail", "-f", "log" } } })
+	clear_calls(capture_host)
+	capture_host.publishes = 0
+	capture_host.fire("terminal.process_changed", { block_id = "b2" })
+	advance(capture_host, 0.05)
+	expect("block event reads", counts(capture_host, "block.process"), 1)
+	expect("block event read id", capture_host.calls[1].args.block_id, "b2")
+	expect("block event session reads", counts(capture_host, "session.view"), 0)
+	expect("block event publishes", capture_host.publishes, 1)
+	local captured = snapshot(capture_host, config)
+	expect("block event applied", captured.blocks.b2.process.foreground.command[1], "tail")
+	pass("blocks: one event, one block re-read, one publish")
+end
+
+-- (g) An unchanged answer still publishes once; nothing is applied as a delta.
+do
+	clear_calls(capture_host)
+	capture_host.publishes = 0
+	capture_host.fire("terminal.child_exited", { block_id = "b1" })
+	advance(capture_host, 0.05)
+	expect("child exit reads", counts(capture_host, "block.process"), 1)
+	expect("child exit publishes", capture_host.publishes, 1)
+	pass("blocks: child_exited re-reads its block")
 end
 
 os.time = real_time
