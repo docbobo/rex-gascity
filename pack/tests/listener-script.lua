@@ -565,5 +565,106 @@ do
 	pass("blocks: child_exited re-reads its block")
 end
 
+-- (h) The tick republishes unchanged state, so a reader can tell a live
+-- listener from a stopped one without any other signal.
+local function heartbeat_host(options)
+	options.views = options.views or { ["rex-s-0001"] = make_view(1, { seed_windows[1] }) }
+	options.dirs = { [tmp] = true }
+	return start(config, options)
+end
+
+do
+	local tick_host = heartbeat_host({ heartbeat_mtime = clock })
+	local first = snapshot(tick_host, config).published_at
+	clear_calls(tick_host)
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("tick publishes", tick_host.publishes, 1)
+	local second = snapshot(tick_host, config).published_at
+	if first == second then
+		fail("tick did not advance published_at")
+	end
+	expect("tick keeps running", tick_host.stopped, nil)
+	pass("tick: republishes unchanged state and advances published_at")
+end
+
+-- (i) A stale heartbeat ends the run with exit 3 and does not publish again.
+do
+	local tick_host = heartbeat_host({ heartbeat_mtime = clock - 31 })
+	snapshot(tick_host, config)
+	local before = snapshot(tick_host, config).published_at
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("stale heartbeat stop", tick_host.stopped, 3)
+	expect("stale heartbeat publish", tick_host.publishes, 0)
+	expect("stale heartbeat published_at", snapshot(tick_host, config).published_at, before)
+	pass("heartbeat: staleness exits 3 without publishing")
+end
+
+-- (j) A heartbeat the host cannot read never ends the run: three ticks, one
+-- warning, and no stop.
+do
+	local tick_host = heartbeat_host({})
+	tick_host.publishes = 0
+	advance(tick_host, 4.5)
+	expect("unreadable heartbeat stop", tick_host.stopped, nil)
+	expect("unreadable heartbeat publishes", tick_host.publishes, 3)
+	local warned = false
+	for _, line in ipairs(tick_host.logs) do
+		if line:find("heartbeat", 1, true) then
+			warned = true
+		end
+	end
+	expect("unreadable heartbeat warned", warned, true)
+	pass("heartbeat: unreadable stat keeps the listener up")
+end
+
+-- (l) BSD stat spells mtime differently; the fallback must read it.
+do
+	local tick_host = heartbeat_host({ heartbeat_mtime = clock, stat_style = "bsd" })
+	advance(tick_host, 1.5)
+	expect("bsd stat stop", tick_host.stopped, nil)
+	local used_fallback = false
+	for _, argv in ipairs(tick_host.execs or {}) do
+		if argv[1] == "stat" and argv[2] == "-f" then
+			used_fallback = true
+		end
+	end
+	expect("bsd stat fallback", used_fallback, true)
+	pass("heartbeat: BSD stat spelling is read")
+end
+
+-- (n) The tick stays aligned to its own interval: an event-driven publish
+-- does not postpone it.
+do
+	local tick_host = heartbeat_host({ heartbeat_mtime = clock })
+	tick_host.publishes = 0
+	tick_host.fire("session_view_changed", { session_id = "rex-s-0001", revision = 2 })
+	advance(tick_host, 0.05)
+	expect("aligned event publish", tick_host.publishes, 1)
+	advance(tick_host, 1.45)
+	expect("aligned tick publish", tick_host.publishes, 2)
+	pass("tick: event publishes do not move the tick")
+end
+
+-- (o) A failed seed leaves the file absent, then the next tick publishes an
+-- empty document rather than exiting.
+do
+	os.remove(state_path(config))
+	local tick_host = start(config, { views = {}, dirs = { [tmp] = true } })
+	local missing = io.open(state_path(config), "rb")
+	if missing ~= nil then
+		missing:close()
+		fail("a failed seed still wrote a state file")
+	end
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("failed seed tick publishes", tick_host.publishes, 1)
+	local document = snapshot(tick_host, config)
+	expect("failed seed sessions", keys(document.sessions), "")
+	expect("failed seed stopped", tick_host.stopped, nil)
+	pass("seed: a failed seed retries on the next tick")
+end
+
 os.time = real_time
 print("listener-script: done")

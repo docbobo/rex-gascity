@@ -360,9 +360,44 @@ function M.run(config)
 	rex.on("terminal.process_changed", mark_blocks)
 	rex.on("terminal.child_exited", mark_blocks)
 
-	if seed() then
+	-- Heartbeat: the provider touches the file; the listener exits when it stops
+	-- being touched. An unreadable stat is not evidence of death, so the run
+	-- continues and publishes, which still proves it is alive.
+	local heartbeat_warned = false
+
+	local function heartbeat_mtime()
+		local result = rex.exec({ "stat", "-c", "%Y", config.heartbeat })
+		if result == nil or result.code ~= 0 then
+			result = rex.exec({ "stat", "-f", "%m", config.heartbeat })
+		end
+		if result == nil or result.code ~= 0 then
+			return nil
+		end
+		return tonumber((result.stdout or ""):match("^%s*(%-?%d+)"))
+	end
+
+	local seeded = seed()
+	if seeded then
 		publish()
 	end
+
+	rex.every(config.tick_ms / 1000, function()
+		local mtime = heartbeat_mtime()
+		if mtime == nil then
+			if not heartbeat_warned then
+				heartbeat_warned = true
+				rex.log("warn", "listener: the provider heartbeat could not be read; keeping the listener up")
+			end
+		elseif os.time() - mtime > config.stale_after then
+			rex.log("warn", "listener: the provider heartbeat is stale; exiting")
+			rex.stop(3)
+			return
+		end
+		if not seeded then
+			seeded = seed()
+		end
+		publish()
+	end)
 end
 
 -- `rex do` runs this file as a chunk; `require` passes a module name. Only the
