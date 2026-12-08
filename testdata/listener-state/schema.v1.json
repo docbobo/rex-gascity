@@ -177,7 +177,7 @@
     },
     "process": {
       "type": "object",
-      "description": "The block.method process snapshot, minus generation (the snapshot has none and an event cannot be ordered against it).",
+      "description": "The writer's projection of the block.method process snapshot, not a verbatim copy: the five snapshot keys are kept, generation is not, and each process keeps only pid, name, argv0 and path. See docs/listener-state.md R11.",
       "additionalProperties": false,
       "required": [
         "child",
@@ -230,6 +230,7 @@
     },
     "process_info": {
       "type": "object",
+      "description": "One projected process: pid, name, argv0 and path copied from the Rex process object. user_id, user, invoked_path, cwd and script are dropped, and ancestors is an array, empty when Rex omitted it (docs/listener-state.md R11).",
       "additionalProperties": false,
       "required": [
         "pid",

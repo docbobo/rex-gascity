@@ -232,6 +232,28 @@ func firstBlock(t *testing.T, doc map[string]any) map[string]any {
 	return nil
 }
 
+func blockByID(t *testing.T, doc map[string]any, id string) map[string]any {
+	t.Helper()
+	blocks, ok := doc["blocks"].(map[string]any)
+	if !ok {
+		t.Fatalf("fixture blocks is not an object")
+	}
+	block, ok := blocks[id].(map[string]any)
+	if !ok {
+		t.Fatalf("fixture has no block %s", id)
+	}
+	return block
+}
+
+func processOf(t *testing.T, block map[string]any) map[string]any {
+	t.Helper()
+	process, ok := block["process"].(map[string]any)
+	if !ok {
+		t.Fatalf("fixture block has no process object")
+	}
+	return process
+}
+
 // TestRejectTornDocument covers REQ-006: a document cut mid-sessions is a
 // rejection, never a partial state.
 func TestRejectTornDocument(t *testing.T) {
@@ -325,6 +347,47 @@ func TestRejectMissingBlockField(t *testing.T) {
 		}
 		if !reflect.DeepEqual(st, State{}) {
 			t.Fatalf("Parse of a process with generation returned state: %+v", st)
+		}
+	})
+}
+
+// TestRejectVerbatimRexProcess covers R11 and the process projection in
+// docs/listener-state.md: block.method process is projected to pid, name,
+// argv0 and path, and Rex's omitted ancestors is normalized to []. A writer
+// that republished the Rex object verbatim would carry a dropped field, and
+// one that passed the omission through would leave ancestors absent; Parse
+// rejects both whole.
+func TestRejectVerbatimRexProcess(t *testing.T) {
+	for _, field := range []string{"user_id", "user", "invoked_path", "cwd", "script"} {
+		field := field
+		t.Run("dropped field "+field, func(t *testing.T) {
+			doc := decodeObject(t, fixtureBytes(t))
+			foreground, ok := processOf(t, blockByID(t, doc, "rex-b-0003"))["foreground"].(map[string]any)
+			if !ok {
+				t.Fatalf("fixture block rex-b-0003 has no foreground object")
+			}
+			foreground[field] = "unprojected"
+
+			st, err := Parse(marshalObject(t, doc))
+			if err == nil {
+				t.Fatalf("Parse of a process carrying %s returned no error", field)
+			}
+			if !reflect.DeepEqual(st, State{}) {
+				t.Fatalf("Parse of a process carrying %s returned state: %+v", field, st)
+			}
+		})
+	}
+
+	t.Run("ancestors omitted", func(t *testing.T) {
+		doc := decodeObject(t, fixtureBytes(t))
+		delete(processOf(t, blockByID(t, doc, "rex-b-0003")), "ancestors")
+
+		st, err := Parse(marshalObject(t, doc))
+		if err == nil {
+			t.Fatalf("Parse of a process without ancestors returned no error")
+		}
+		if !reflect.DeepEqual(st, State{}) {
+			t.Fatalf("Parse of a process without ancestors returned state: %+v", st)
 		}
 	})
 }
