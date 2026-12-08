@@ -229,6 +229,19 @@ for the freshness bound, but it may never say "dead"; `R7` is what makes that
 safe, and `R6` is what keeps a launch or a kill on a live read (`Start`'s
 already-running pre-check included).
 
+Three reads stay live even for those ops, because the document holds none of
+them: `session.list_clients` for `is-attached`, `block.format` and the
+program-status record for `get-last-activity`, and the `ListSessions` scan an
+uncached resolve makes.
+
+The one kill switch is `GC_REX_LISTENER_MAX_AGE=0` (`R3`): every read goes live
+and the file is never opened. There is no second switch.
+
+A devel or dirty build resolves to an empty build id
+(`listenerBuildIDFrom` in `provider/cmd/gc-runtime-rex/main.go`, `R4`), and an
+empty id matches nothing, so such a build always reads live. A release binary
+is the only reader that can ever answer from the file.
+
 ## Fallback
 
 Every rejection — absent, unreadable, torn, wrong version, wrong build, stale —
