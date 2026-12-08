@@ -44,9 +44,9 @@ type paneLife struct {
 // uncertain liveness must read unknown, never dead (internal/provider/AGENTS.md).
 // It takes a rex.Client, not a *Provider, so the Binder and the Provider share
 // it. Each op maps the reading to its own wire answer.
-func readPaneLife(ctx context.Context, c rex.Client, sid rex.SessionID, block rex.BlockID) paneLife {
+func readPaneLife(ctx context.Context, pr paneReader, sid rex.SessionID, block rex.BlockID) paneLife {
 	l := paneLife{sid: sid, block: block}
-	info, err := c.BlockProcess(ctx, sid, block)
+	info, err := pr.BlockProcess(ctx, sid, block)
 	switch {
 	case errors.Is(err, rex.ErrNotFound):
 		l.state = paneGone
@@ -153,9 +153,9 @@ func (l paneLife) peekErr() error {
 // a capture that rendered nothing. The program can exit between the process
 // read and the capture, so a reading that is not exited is re-read once. A
 // re-read that fails keeps the earlier answer.
-func (l paneLife) exitedAfterEmptyCapture(ctx context.Context, c rex.Client, sid rex.SessionID, block rex.BlockID) bool {
+func (l paneLife) exitedAfterEmptyCapture(ctx context.Context, pr paneReader, sid rex.SessionID, block rex.BlockID) bool {
 	if l.state == paneExited {
 		return true
 	}
-	return readPaneLife(ctx, c, sid, block).state == paneExited
+	return readPaneLife(ctx, pr, sid, block).state == paneExited
 }

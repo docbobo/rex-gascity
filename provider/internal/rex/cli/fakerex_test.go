@@ -3,6 +3,7 @@ package cli_test
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -45,6 +46,12 @@ if [ "$1" = "events" ]; then
   key=events
 elif [ "$1" = "send-key" ]; then
   key=send-key
+elif [ "$1" = "do" ]; then
+  key=do
+  # The script is multi-line, so the argv log above splits it. Keep the exact
+  # script and --args bytes for byte-level assertions.
+  printf '%s' "$3" > "$dir/do.script"
+  printf '%s' "$5" > "$dir/do.args"
 else
   key="$3"
 fi
@@ -112,6 +119,28 @@ func (f *fakeRex) calls(t *testing.T) [][]string {
 		}
 	}
 	return calls
+}
+
+// doInput returns the script and --args value of the last `rex do`, byte for
+// byte.
+func (f *fakeRex) doInput(t *testing.T) (script, args string) {
+	t.Helper()
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(f.responses, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	return read("do.script"), read("do.args")
+}
+
+// exitWith makes every call to key exit with code.
+func (f *fakeRex) exitWith(t *testing.T, key string, code int) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.responses, key+".exit"), []byte(strconv.Itoa(code)), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func shellQuote(s string) string {

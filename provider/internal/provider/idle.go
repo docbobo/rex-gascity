@@ -58,7 +58,7 @@ func (p *Provider) IdleSnapshot(ctx context.Context, name string) (IdleState, er
 		return "", ErrSessionNotFound
 	}
 
-	snap, err := p.programStatusSnapshot(ctx, binding)
+	snap, err := p.programStatusSnapshot(ctx, p.client, binding)
 	if err != nil {
 		return "", err
 	}

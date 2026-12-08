@@ -1,7 +1,8 @@
 // Command fakebinary is the fake rex executable built by the fakerex test
 // helper. It speaks the small CLI surface the real cli.Client uses -- `api
-// call`, `api describe`, `version`, `send-key`, `session kill`, `block call`
-// and `block inspect` -- over a state dir named by FAKEREX_STATE.
+// call`, `api describe`, `do` (the one batch script), `version`, `send-key`,
+// `session kill`, `block call` and `block inspect` -- over a state dir named by
+// FAKEREX_STATE.
 //
 // State lives in one JSON file guarded by a flock, so every short-lived
 // invocation is a safe read-modify-write. Panes are real child processes:
@@ -90,6 +91,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	case "api":
 		err = api(dir, args[1:], stdout)
+	case "do":
+		err = doCmd(dir, args[1:], stdout)
 	case "send-key":
 		err = sendKey(dir, args[1:])
 	case "session":
@@ -183,36 +186,50 @@ func knownMethod(m string) bool {
 	return slices.Contains(fakestate.Methods, m)
 }
 
-// callWithFault runs one method body with any scripted fault for key applied.
-// A pre-fault replaces the call; a post-fault spoils the reply after the body
-// ran, so tests can separate a failed request from a lost reply.
-func callWithFault(dir, key string, stdout io.Writer, body func() (any, error)) error {
+// applyFault runs one method body with any scripted fault for key applied. A
+// pre-fault replaces the call; a post-fault spoils the reply after the body
+// ran, so tests can separate a failed request from a lost reply. garbled
+// reports a FaultGarbled reply, which each caller renders its own way.
+func applyFault(dir, key string, body func() (any, error)) (reply any, garbled bool, err error) {
 	fault, err := fakestate.TakeFault(dir, key)
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	if fault != nil {
 		switch fault.Kind {
 		case fakestate.FaultError:
-			return fmt.Errorf("%w: scripted failure for %s", fakestate.ErrFail, key)
+			return nil, false, fmt.Errorf("%w: scripted failure for %s", fakestate.ErrFail, key)
 		case fakestate.FaultUnreachable:
-			return errUnreachable
+			return nil, false, errUnreachable
 		case fakestate.FaultDelay:
 			time.Sleep(faultDelay)
 		}
 	}
-	reply, err := body()
+	reply, err = body()
 	if err != nil {
-		return err
+		return nil, false, err
 	}
 	if fault != nil {
 		switch fault.Kind {
 		case fakestate.FaultLostReply:
-			return fmt.Errorf("%w: reply to %s was lost", fakestate.ErrFail, key)
+			return nil, false, fmt.Errorf("%w: reply to %s was lost", fakestate.ErrFail, key)
 		case fakestate.FaultGarbled:
-			_, err := io.WriteString(stdout, "{\"unterminated\": \n")
-			return err
+			return nil, true, nil
 		}
+	}
+	return reply, false, nil
+}
+
+// callWithFault is applyFault for one `api call`: it prints the reply, or a
+// truncated JSON document for a garbled one.
+func callWithFault(dir, key string, stdout io.Writer, body func() (any, error)) error {
+	reply, garbled, err := applyFault(dir, key, body)
+	if err != nil {
+		return err
+	}
+	if garbled {
+		_, err := io.WriteString(stdout, "{\"unterminated\": \n")
+		return err
 	}
 	if reply == nil {
 		return nil

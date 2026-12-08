@@ -283,6 +283,26 @@ compares that `version` against the `[pack] version` in
 
 Implemented RPP operations: `protocol`, `start`, `stop`, `attach`, `is-running`, `interrupt`, `nudge`, `send-keys`, `clear-scrollback`, `process-alive`, `peek`, `list-running`, `get-last-activity`, `idle`, `program-status`, `is-attached`, `set-meta`, `get-meta`, `remove-meta`, `observe`, `inventory`, `kill-object`, `server-stop`.
 
+Three observations batch their first two Rex reads in one `rex do` invocation
+(docs/REX-CONTRACT.md §8.1, ADR-0043), the candidate session view first and then
+the second read that op needs: the client list for `is-attached`, that pane's
+block process for `is-running`, that pane's program status for
+`get-last-activity`. `cli.Client` implements `rex.BatchReader`, and each op
+enables the observation reader's prefetch for the first trusted candidate
+(`provider/internal/provider/attach.go`, `provider.go` `IsRunning`,
+`activity.go` `GetLastActivity`, `provider/internal/provider/binding.go`
+`resolveLive`). Seeding is per key and per pane (`provider/internal/provider/opviews.go`
+`seed`): a successful view seeds that view even when the same batch's second
+read failed; a client list, process or program-status answer is seeded only
+alongside its same-batch view; an invocation failure, a failed view or an
+earlier view answer already held by the op seeds nothing from that batch. A
+seeded process answer is what `is-running`'s liveness check replays, and a
+seeded status answer is `get-last-activity`'s preferred source, so neither read
+again for the pane the resolve already answered. Each still-unseeded key then
+takes the existing single read if the observation still needs it, so a failed
+view keeps today's read order. RPP answers, error classes and the reads of
+mutating ops (`kill-object`, the composer-draft gate) do not change.
+
 `server-stop` is registered but `server-lifecycle` stays undeclared. The op stops only the Rex server the city owns, named by the ownership record `<state-dir>/rex-server.json` (`state_dir`, `instance_id`, `pid`, plus an optional `endpoint`): it checks the pid is live, then sends `SIGTERM`, Rex's clean session-save stop (ADR-0026). The state migration also reads `endpoint` to address that city's own server; a record with no `endpoint` leaves the city's live-label step pending instead of probing another server. Without the record it answers exit 2, the unknown-op refusal it gave before registration, so the shared user server is never signalled. The token stays undeclared until the supervision change that writes the record lands: a declared token makes gc run `server-stop` on every `gc stop`, including a city on the shared server, where the refusal would be a teardown failure. `gc 1.5.1` ignores the token either way.
 
 Two of these are Rex-only, and `docs/REX-CONTRACT.md` §9 has their contract:

@@ -273,13 +273,19 @@ func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionNam
 	if err != nil {
 		return Binding{}, false, err
 	}
+	if pf, ok := vr.(prefetcher); ok {
+		if cand, ok := b.observationCandidate(cands, name); ok {
+			pf.prefetch(ctx, cand)
+		}
+	}
+	pr := paneSource(b.client, vr)
 	if len(cands) == 0 {
 		// Nothing cached: fall back to the label scan a fresh resolve performs.
 		bd, ok, err := b.resolveFresh(ctx, vr, name, nil)
 		if err != nil || !ok {
 			return Binding{}, false, err
 		}
-		return b.liveOnly(ctx, bd)
+		return b.liveOnly(ctx, pr, bd)
 	}
 	for _, bd := range cands {
 		if !matchesName(bd, name) {
@@ -300,7 +306,7 @@ func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionNam
 			b.dropStaleIfUnchanged(bd)
 			continue
 		}
-		if got, ok, err = b.liveOnly(ctx, got); err != nil || ok {
+		if got, ok, err = b.liveOnly(ctx, pr, got); err != nil || ok {
 			return got, ok, err
 		}
 	}
@@ -309,13 +315,26 @@ func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionNam
 
 // liveOnly reports bd with true when its pane still has a live terminal. A pane
 // Rex no longer knows has exited and closed its block, so it is not alive. The
-// read and its error policy are readPaneLife's (panelive.go).
-func (b *Binder) liveOnly(ctx context.Context, bd Binding) (Binding, bool, error) {
-	alive, err := readPaneLife(ctx, b.client, bd.SessionID, bd.BlockID).alive()
+// read and its error policy are readPaneLife's (panelive.go). pr is the
+// resolution's process source: an observation reader may already hold this
+// pane's answer from the same batch that answered the view it was checked
+// against, and the raw client otherwise (paneSource).
+func (b *Binder) liveOnly(ctx context.Context, pr paneReader, bd Binding) (Binding, bool, error) {
+	alive, err := readPaneLife(ctx, pr, bd.SessionID, bd.BlockID).alive()
 	if err != nil || !alive {
 		return Binding{}, false, err
 	}
 	return bd, true, nil
+}
+
+// paneSource is one resolution's process reader: the observation reader when it
+// can answer a pane, so a process answer batched with the view is replayed, and
+// the raw client otherwise.
+func paneSource(c rex.Client, vr viewReader) paneReader {
+	if pr, ok := vr.(paneReader); ok {
+		return pr
+	}
+	return c
 }
 
 // matchesName reports whether bd legitimately answers to name: it is stored
@@ -324,12 +343,33 @@ func matchesName(bd Binding, name SessionName) bool {
 	return bd.Name == name || slices.Contains(bd.Aliases, name)
 }
 
+// trusted reports whether a stored record may be checked against Rex at all:
+// it has a name and was written for one of this city's session labels.
+// revalidate and observationCandidate share it, so the record a prefetch
+// speculates on is the record revalidate reads first.
+func (b *Binder) trusted(bd Binding) bool {
+	return bd.Name != "" && b.acceptsLabel(bd.SessionLabel)
+}
+
+// observationCandidate picks, from one lookup's candidates, the record
+// resolveFresh revalidates first with a view read: the first in lookup order
+// (primary, then aliases) that answers to name and is trusted. It is pure: no
+// store and no Rex access.
+func (b *Binder) observationCandidate(cands []Binding, name SessionName) (Binding, bool) {
+	for _, bd := range cands {
+		if matchesName(bd, name) && b.trusted(bd) {
+			return bd, true
+		}
+	}
+	return Binding{}, false
+}
+
 // revalidate checks a stored binding against the live Rex session view. A
 // binding whose session, tab or block is gone reports ok=false so the caller
 // can drop it; any other view error is returned as is and leaves the binding
 // alone.
 func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Binding, bool, error) {
-	if bd.Name == "" || !b.acceptsLabel(bd.SessionLabel) {
+	if !b.trusted(bd) {
 		// Written for no name or another city: do not trust it.
 		return Binding{}, false, nil
 	}
@@ -348,6 +388,17 @@ func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Bin
 	}
 }
 
+// prefetcher is an optional capability of an observation's reader. The fresh
+// resolve, and the live resolve for its first stored candidate, hand it the
+// record they will check first, after their one lookup and before any view
+// read, so the reader can fetch that record's reads in one Rex invocation. Only
+// *opViews acts on it, and only for an op that enabled the bundle (IsAttached,
+// IsRunning, GetLastActivity); the raw client has no such method, so Resolve
+// and every mutating path never prefetch.
+type prefetcher interface {
+	prefetch(ctx context.Context, cand Binding)
+}
+
 // resolveFresh returns the binding for name, resolving aliases to their
 // primary binding. A stored binding is checked against the requested name, the
 // configured session label and the session view; if any check fails, or Rex
@@ -361,6 +412,11 @@ func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionNa
 	cands, err := b.lookup(name)
 	if err != nil {
 		return Binding{}, false, err
+	}
+	if pf, ok := vr.(prefetcher); ok {
+		if cand, ok := b.observationCandidate(cands, name); ok {
+			pf.prefetch(ctx, cand)
+		}
 	}
 	for _, bd := range cands {
 		if !matchesName(bd, name) {

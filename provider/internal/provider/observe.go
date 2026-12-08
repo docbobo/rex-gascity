@@ -389,7 +389,7 @@ func (p *Provider) inventoryActivity(ctx context.Context, b Binding) string {
 	if found && rec.Identity == string(b.BlockID) {
 		at = laterOf(at, laterOf(rec.At, rec.InputAt))
 	}
-	if statusAt, ok, err := p.statusActivity(ctx, b); err == nil && ok {
+	if statusAt, ok, err := p.statusActivity(ctx, p.client, b); err == nil && ok {
 		// The status answer already carries the input floor, and GetLastActivity
 		// returns it as is; the store's stamp must not make inventory newer.
 		at = statusAt

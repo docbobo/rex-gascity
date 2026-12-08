@@ -148,7 +148,7 @@ func (p *Provider) deliverPaneText(ctx context.Context, req paneTextRequest) pan
 			// The turn may have started late: gc checks for a busy pane after
 			// the backoff and before resending, so a nudge that landed a moment
 			// after the confirmation window is not typed twice.
-			snap, err := p.programStatusSnapshot(ctx, req.Binding)
+			snap, err := p.programStatusSnapshot(ctx, p.client, req.Binding)
 			if err != nil {
 				snap = programStatusSnapshot{}
 			}
@@ -301,7 +301,7 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, a paneAttempt) (Nudg
 			return NudgeReport{}, classifyInput(inputNudge, stageGate, err)
 		}
 	}
-	baseline, _ := p.programStatusSnapshot(readCtx, binding)
+	baseline, _ := p.programStatusSnapshot(readCtx, p.client, binding)
 	if kind == attemptType && mode == NudgeModeWait && baseline.State == "working" {
 		return NudgeReport{State: baseline.State, Kind: baseline.Kind},
 			classifyInput(inputNudge, stageGate, fmt.Errorf("%w: %s", ErrNudgeBusy, name))
@@ -482,7 +482,7 @@ func (p *Provider) deliverPaneTextOnce(ctx context.Context, a paneAttempt) (Nudg
 	deadline := time.Now().Add(p.confirmWindowFor(text))
 	first := true
 	for {
-		snapshot, err := p.programStatusSnapshot(ctx, binding)
+		snapshot, err := p.programStatusSnapshot(ctx, p.client, binding)
 		if err != nil {
 			snapshot = programStatusSnapshot{}
 		}

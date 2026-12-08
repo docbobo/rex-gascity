@@ -407,6 +407,26 @@ type perSessionViews struct {
 	views map[rex.SessionID]rex.SessionView
 }
 
+// ReadBatch keeps the per-session view override: the embedded Fake's own batch
+// resolves views through Fake.SessionView, which this type replaces (the
+// embedding hazard ADR-0043 names). Every other read goes through the fake.
+func (f *perSessionViews) ReadBatch(ctx context.Context, reads []rex.Read) ([]rex.ReadResult, error) {
+	out := make([]rex.ReadResult, len(reads))
+	for i, r := range reads {
+		if r.Kind() != rex.ReadKindSessionView {
+			one, err := f.Fake.ReadBatch(ctx, []rex.Read{r})
+			if err != nil {
+				return nil, err
+			}
+			out[i] = one[0]
+			continue
+		}
+		view, err := f.SessionView(ctx, r.SessionID())
+		out[i] = rex.ReadResult{View: view, Err: err}
+	}
+	return out, nil
+}
+
 func (f *perSessionViews) SessionView(_ context.Context, sid rex.SessionID) (rex.SessionView, error) {
 	if view, ok := f.views[sid]; ok {
 		return view, nil

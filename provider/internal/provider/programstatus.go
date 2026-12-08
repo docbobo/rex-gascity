@@ -86,7 +86,7 @@ func (p *Provider) ProgramStatus(ctx context.Context, name string) (ProgramStatu
 	if !alive {
 		return ProgramStatusReading{Validity: ProgramStatusExited}, nil
 	}
-	snap, err := p.programStatusSnapshot(ctx, binding)
+	snap, err := p.programStatusSnapshot(ctx, p.client, binding)
 	if err != nil {
 		return ProgramStatusReading{}, err
 	}
@@ -118,8 +118,8 @@ type programStatusSnapshot struct {
 // provider's only BlockProgramStatus read: delivery, readiness, idle,
 // activity and ProgramStatus all go through it, so they share one rule for
 // "newest" (reduceProgramStatus).
-func (p *Provider) programStatusSnapshot(ctx context.Context, b Binding) (programStatusSnapshot, error) {
-	status, err := p.client.BlockProgramStatus(ctx, b.SessionID, b.BlockID)
+func (p *Provider) programStatusSnapshot(ctx context.Context, sr statusReader, b Binding) (programStatusSnapshot, error) {
+	status, err := sr.BlockProgramStatus(ctx, b.SessionID, b.BlockID)
 	if err != nil {
 		return programStatusSnapshot{}, err
 	}
