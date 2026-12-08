@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rex.listener.state.v1",
+  "title": "Rex per-city listener state file",
+  "description": "The document the per-city listener publishes at D/listener/state.json. It is a cache, not a record: a missing file, an unknown version, or a torn document all mean the same thing to a reader (no listener). ADR-0043 decides the file; docs/listener-state.md states its rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "build_id",
+    "published_at",
+    "sessions",
+    "blocks"
+  ],
+  "properties": {
+    "schema": {
+      "const": "rex.listener.state.v1"
+    },
+    "build_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "published_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "sessions": {
+      "type": "object",
+      "description": "Structure state, keyed by the session_id the listener read.",
+      "minProperties": 2,
+      "additionalProperties": {
+        "$ref": "#/$defs/session"
+      }
+    },
+    "blocks": {
+      "type": "object",
+      "description": "Process state, keyed by the block_id the listener read.",
+      "minProperties": 3,
+      "additionalProperties": {
+        "$ref": "#/$defs/block"
+      }
+    }
+  },
+  "$defs": {
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "revision",
+        "read_at",
+        "active_window_id",
+        "windows"
+      ],
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "type": "integer",
+          "exclusiveMinimum": 0
+        },
+        "read_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "active_window_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "windows": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/window"
+          }
+        }
+      }
+    },
+    "window": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "window_id",
+        "label",
+        "focused_block_id",
+        "layers"
+      ],
+      "properties": {
+        "window_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "focused_block_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/layer"
+          }
+        }
+      }
+    },
+    "layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "blocks"
+      ],
+      "properties": {
+        "blocks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/block_ref"
+          }
+        }
+      }
+    },
+    "block_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "block_id",
+        "flavor",
+        "label",
+        "owner",
+        "creator_name",
+        "host_id"
+      ],
+      "properties": {
+        "block_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "flavor": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "creator_name": {
+          "type": "string"
+        },
+        "host_id": {
+          "type": "string"
+        }
+      }
+    },
+    "block": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "read_at",
+        "process"
+      ],
+      "properties": {
+        "read_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "process": {
+          "$ref": "#/$defs/process"
+        }
+      }
+    },
+    "process": {
+      "type": "object",
+      "description": "The block.method process snapshot, minus generation (the snapshot has none and an event cannot be ordered against it).",
+      "additionalProperties": false,
+      "required": [
+        "child",
+        "foreground",
+        "ancestors",
+        "last_exit",
+        "home"
+      ],
+      "properties": {
+        "child": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/process_info"
+            }
+          ]
+        },
+        "foreground": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/process_info"
+            }
+          ]
+        },
+        "ancestors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/process_info"
+          }
+        },
+        "last_exit": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/exit_info"
+            }
+          ]
+        },
+        "home": {
+          "type": "string"
+        }
+      }
+    },
+    "process_info": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pid",
+        "name",
+        "argv0",
+        "path"
+      ],
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "argv0": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      }
+    },
+    "exit_info": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exit_code"
+      ],
+      "properties": {
+        "exit_code": {
+          "type": "integer"
+        },
+        "error": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
