@@ -1,9 +1,14 @@
 package provider
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -187,7 +192,7 @@ func TestListenerSnapshotRunningLife(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			st := listenerstate.State{
-				Schema:  listenerstate.SchemaV1,
+				Schema: listenerstate.SchemaV1,
 				Blocks: map[string]listenerstate.Block{
 					string(block): {Process: tt.process},
 				},
@@ -219,4 +224,248 @@ func TestListenerSnapshotRunningLife(t *testing.T) {
 			t.Fatal("runningLife answered for a block the document does not hold")
 		}
 	})
+}
+
+// listenerFixtureDoc loads the committed contract fixture, so every rejection
+// case starts from a document the parser accepts.
+func listenerFixtureDoc(t *testing.T) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile("../../../testdata/listener-state/state.v1.json")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	return doc
+}
+
+// listenerFixtureAtNow is the fixture with a published_at that is fresh now.
+func listenerFixtureAtNow(t *testing.T) map[string]any {
+	t.Helper()
+	doc := listenerFixtureDoc(t)
+	doc["published_at"] = time.Now().UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	return doc
+}
+
+func writeListenerJSON(t *testing.T, dir string, doc any) {
+	t.Helper()
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("encode document: %v", err)
+	}
+	path := listenerstate.Path(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir listener dir: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatalf("write document: %v", err)
+	}
+}
+
+const testListenerBuildID = "2026.12.02+669e4ae"
+
+// listenerTestProvider is a provider over one city state dir whose own build id
+// matches the fixture's.
+func listenerTestProvider(t *testing.T, dir string) (*observationClient, *Provider, *bytes.Buffer) {
+	t.Helper()
+	client := newObservationClient()
+	var log bytes.Buffer
+	opts := []Option{
+		WithListenerBuildID(testListenerBuildID),
+		WithWarnings(&log),
+	}
+	if dir != "" {
+		opts = append(opts, WithNamespace(NewNamespaceForDirs(dir)))
+	}
+	return client, New("acme", client, opts...), &log
+}
+
+// resetListenerLog clears the process-wide once-per-reason log so each test
+// observes its own lines.
+func resetListenerLog() {
+	listenerLogged.Range(func(k, _ any) bool {
+		listenerLogged.Delete(k)
+		return true
+	})
+}
+
+// TestListenerStateAcceptsAFreshMatchingDocument is REQ-003's happy path: a
+// fresh document with this binary's build id answers the observation without a
+// live session read.
+func TestListenerStateAcceptsAFreshMatchingDocument(t *testing.T) {
+	resetListenerLog()
+	dir := t.TempDir()
+	writeListenerJSON(t, dir, listenerFixtureAtNow(t))
+	client, p, log := listenerTestProvider(t, dir)
+
+	const sid = rex.SessionID("rex-s-0001")
+	view, err := p.readObservationViews().SessionView(context.Background(), sid)
+	if err != nil {
+		t.Fatalf("SessionView: %v", err)
+	}
+	if view.Label != "[city] Shady Sands" {
+		t.Errorf("label = %q, want the document's", view.Label)
+	}
+	wantOpReads(t, "fresh document", client.counts(sid), opReadCounts{})
+	if log.Len() != 0 {
+		t.Errorf("log = %q, want no rejection line", log.String())
+	}
+}
+
+// TestListenerStateRejectsEachClass is REQ-003/REQ-004/REQ-008: every rejection
+// class reads live and logs nothing but a distinct reason (REQ-007).
+func TestListenerStateRejectsEachClass(t *testing.T) {
+	const sid = rex.SessionID("rex-s-0001")
+
+	tests := []struct {
+		name string
+		// logs is true for a rejection that carries a reason; a document that
+		// is merely missing or stale is silence, not a finding (R5, R10).
+		logs bool
+		// prepare writes the offending state and returns the max-age override.
+		prepare func(t *testing.T, dir string) string
+	}{
+		{
+			name:    "missing",
+			prepare: func(t *testing.T, dir string) string { return "" },
+		},
+		{
+			name: "unreadable",
+			logs: true,
+			prepare: func(t *testing.T, dir string) string {
+				path := listenerstate.Path(dir)
+				if err := os.MkdirAll(path, 0o755); err != nil {
+					t.Fatalf("mkdir over the document: %v", err)
+				}
+				return ""
+			},
+		},
+		{
+			name: "torn",
+			logs: true,
+			prepare: func(t *testing.T, dir string) string {
+				writeListenerRaw(t, dir, []byte(`{"schema": "rex.listener.state.v1",`))
+				return ""
+			},
+		},
+		{
+			name: "unknown key",
+			logs: true,
+			prepare: func(t *testing.T, dir string) string {
+				doc := listenerFixtureAtNow(t)
+				doc["extra"] = 1
+				writeListenerJSON(t, dir, doc)
+				return ""
+			},
+		},
+		{
+			name: "another schema",
+			logs: true,
+			prepare: func(t *testing.T, dir string) string {
+				doc := listenerFixtureAtNow(t)
+				doc["schema"] = "rex.listener.state.v2"
+				writeListenerJSON(t, dir, doc)
+				return ""
+			},
+		},
+		{
+			name: "empty build id",
+			logs: true,
+			prepare: func(t *testing.T, dir string) string {
+				doc := listenerFixtureAtNow(t)
+				doc["build_id"] = ""
+				writeListenerJSON(t, dir, doc)
+				return ""
+			},
+		},
+		{
+			name: "another build",
+			logs: true,
+			prepare: func(t *testing.T, dir string) string {
+				doc := listenerFixtureAtNow(t)
+				doc["build_id"] = "2026.12.02+deadbee"
+				writeListenerJSON(t, dir, doc)
+				return ""
+			},
+		},
+		{
+			name: "stale",
+			prepare: func(t *testing.T, dir string) string {
+				doc := listenerFixtureDoc(t)
+				doc["published_at"] = time.Now().Add(-10 * time.Second).UTC().Format("2006-01-02T15:04:05.000Z07:00")
+				writeListenerJSON(t, dir, doc)
+				return ""
+			},
+		},
+		{
+			name: "cache disabled",
+			prepare: func(t *testing.T, dir string) string {
+				writeListenerJSON(t, dir, listenerFixtureAtNow(t))
+				return "0"
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetListenerLog()
+			dir := t.TempDir()
+			t.Setenv("GC_REX_LISTENER_MAX_AGE", tt.prepare(t, dir))
+			client, p, log := listenerTestProvider(t, dir)
+
+			if _, err := p.readObservationViews().SessionView(context.Background(), sid); err != nil {
+				t.Fatalf("SessionView: %v", err)
+			}
+			wantOpReads(t, tt.name, client.counts(sid), opReadCounts{views: 1})
+			if tt.logs != (log.Len() > 0) {
+				t.Errorf("log = %q, want a line = %v for a rejected document", log.String(), tt.logs)
+			}
+		})
+	}
+}
+
+func writeListenerRaw(t *testing.T, dir string, raw []byte) {
+	t.Helper()
+	path := listenerstate.Path(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir listener dir: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatalf("write document: %v", err)
+	}
+}
+
+// TestListenerStateMalformedMaxAgeReadsLiveAndLogsOnce is REQ-004/REQ-007: a
+// garbage bound reads live, and the reason is logged once per process, not once
+// per read.
+func TestListenerStateMalformedMaxAgeReadsLiveAndLogsOnce(t *testing.T) {
+	resetListenerLog()
+	dir := t.TempDir()
+	writeListenerJSON(t, dir, listenerFixtureAtNow(t))
+	t.Setenv("GC_REX_LISTENER_MAX_AGE", "not-a-duration")
+	client, p, log := listenerTestProvider(t, dir)
+
+	const sid = rex.SessionID("rex-s-0001")
+	for i := 0; i < 3; i++ {
+		if _, err := p.readObservationViews().SessionView(context.Background(), sid); err != nil {
+			t.Fatalf("SessionView: %v", err)
+		}
+	}
+	wantOpReads(t, "malformed max age", client.counts(sid), opReadCounts{views: 3})
+	if got := strings.Count(log.String(), "listener:"); got != 1 {
+		t.Errorf("log lines = %d (%q), want exactly one per process", got, log.String())
+	}
+}
+
+// TestListenerStateWithoutNamespaceDirsReadsLive is REQ-011: no state dirs
+// means no document path to read, so the observation reads live.
+func TestListenerStateWithoutNamespaceDirsReadsLive(t *testing.T) {
+	resetListenerLog()
+	client, p, _ := listenerTestProvider(t, "")
+	const sid = rex.SessionID("rex-s-0001")
+	if _, err := p.readObservationViews().SessionView(context.Background(), sid); err != nil {
+		t.Fatalf("SessionView: %v", err)
+	}
+	wantOpReads(t, "no namespace dirs", client.counts(sid), opReadCounts{views: 1})
 }

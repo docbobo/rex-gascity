@@ -1,6 +1,11 @@
 package provider
 
 import (
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
 	"github.com/docbobo/rex-gascity/internal/listenerstate"
 	"github.com/docbobo/rex-gascity/internal/rex"
 )
@@ -110,4 +115,85 @@ func processFrom(p listenerstate.ProcInfo) *rex.Process {
 		Path:  p.Path,
 		Argv0: p.Argv0,
 	}
+}
+
+// listenerMaxAgeEnv is the one switch over the freshness bound (contract R3):
+// a Go duration, a bare number of seconds, or 0 to disable the cache. A value
+// that does not parse is a rejection, not a silent default.
+const listenerMaxAgeEnv = "GC_REX_LISTENER_MAX_AGE"
+
+// listenerLogged keeps the one line a process writes per distinct rejection
+// reason (contract R5). It is package-wide because every provider in one
+// process reads the same file; a per-provider map would log once per provider.
+var listenerLogged sync.Map
+
+// logListenerOnce writes one line for reason, and nothing for a reason this
+// process already logged. A rejection is never an op error and never changes an
+// exit status: the read falls back live and only the log records why.
+func (p *Provider) logListenerOnce(reason string, err error) {
+	if _, seen := listenerLogged.LoadOrStore(reason, struct{}{}); seen {
+		return
+	}
+	if p.warn == nil {
+		return
+	}
+	fmt.Fprintf(p.warn, "listener: %s: %v\n", reason, err)
+}
+
+// readObservationViews is the one constructor a read-only observation calls.
+// It returns the published document's memo when the document is fresh and this
+// binary published it, and the live client memo otherwise. A mutating path
+// never calls it.
+func (p *Provider) readObservationViews() *opViews {
+	if st, ok := p.listenerState(); ok {
+		return newSnapshotViews(p.client, st)
+	}
+	return newOpViews(p.client)
+}
+
+// listenerStateDir is the canonical city state dir. The document lives in that
+// dir's listener/ subtree (contract R10); there is no second path rule and the
+// path is never read from the environment (REQ-011).
+func (p *Provider) listenerStateDir() (string, bool) {
+	if len(p.ns.dirs) == 0 {
+		return "", false
+	}
+	return p.ns.dirs[0], true
+}
+
+// listenerState returns the one document this process may answer reads from, or
+// false to read live. It never parses JSON itself: the reader package is the
+// only acceptance point (REQ-001).
+func (p *Provider) listenerState() (listenerstate.State, bool) {
+	if p.listenerBuildID == "" {
+		// A devel or unidentified build never matches a published identity.
+		return listenerstate.State{}, false
+	}
+	dir, ok := p.listenerStateDir()
+	if !ok {
+		return listenerstate.State{}, false
+	}
+	st, ok, err := listenerstate.ReadFile(dir)
+	switch {
+	case err != nil:
+		// Absent is not an error; a present document that was rejected is.
+		p.logListenerOnce("document rejected", err)
+		return listenerstate.State{}, false
+	case !ok:
+		return listenerstate.State{}, false
+	}
+	maxAge, err := listenerstate.ResolveMaxAge(os.Getenv(listenerMaxAgeEnv))
+	if err != nil {
+		p.logListenerOnce("max age", err)
+		return listenerstate.State{}, false
+	}
+	if !st.Fresh(time.Now(), maxAge) {
+		return listenerstate.State{}, false
+	}
+	if st.BuildID != p.listenerBuildID {
+		p.logListenerOnce("build id mismatch",
+			fmt.Errorf("document build %q, binary %q", st.BuildID, p.listenerBuildID))
+		return listenerstate.State{}, false
+	}
+	return st, true
 }
