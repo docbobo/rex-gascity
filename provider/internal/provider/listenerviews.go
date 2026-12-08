@@ -11,6 +11,15 @@ import (
 // saw running.
 type listenerSnapshot struct{ st listenerstate.State }
 
+// paneLifeSource is the one-method seam the Binder consults before it launches
+// a process read. *opViews is its only implementation: with a snapshot it
+// answers the panes the document vouches for, and a live memo answers nothing.
+// Holding only this method means a mutating path (which passes the client)
+// cannot accidentally route a liveness question through it.
+type paneLifeSource interface {
+	cachedRunningLife(sid rex.SessionID, block rex.BlockID) (paneLife, bool)
+}
+
 // view answers sid as session.view would. A session the document does not hold
 // is rex.ErrNotFound, the same answer a live read gives for a session Rex no
 // longer knows, so the resolve classifies both identically.

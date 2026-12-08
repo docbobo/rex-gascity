@@ -279,7 +279,7 @@ func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionNam
 		if err != nil || !ok {
 			return Binding{}, false, err
 		}
-		return b.liveOnly(ctx, bd)
+		return b.liveOnly(ctx, vr, bd)
 	}
 	for _, bd := range cands {
 		if !matchesName(bd, name) {
@@ -300,7 +300,7 @@ func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionNam
 			b.dropStaleIfUnchanged(bd)
 			continue
 		}
-		if got, ok, err = b.liveOnly(ctx, got); err != nil || ok {
+		if got, ok, err = b.liveOnly(ctx, vr, got); err != nil || ok {
 			return got, ok, err
 		}
 	}
@@ -309,8 +309,20 @@ func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionNam
 
 // liveOnly reports bd with true when its pane still has a live terminal. A pane
 // Rex no longer knows has exited and closed its block, so it is not alive. The
-// read and its error policy are readPaneLife's (panelive.go).
-func (b *Binder) liveOnly(ctx context.Context, bd Binding) (Binding, bool, error) {
+// read and its error policy are readPaneLife's (panelive.go), except that a
+// read-only observation may answer from its accepted snapshot first. Only a
+// cached "running" is used (D1): a missing or dead cached reading is not a
+// liveness decision, so the live read still happens.
+func (b *Binder) liveOnly(ctx context.Context, vr viewReader, bd Binding) (Binding, bool, error) {
+	if src, ok := vr.(paneLifeSource); ok {
+		if life, ok := src.cachedRunningLife(bd.SessionID, bd.BlockID); ok {
+			alive, err := life.alive()
+			if err != nil || !alive {
+				return Binding{}, false, err
+			}
+			return bd, true, nil
+		}
+	}
 	alive, err := readPaneLife(ctx, b.client, bd.SessionID, bd.BlockID).alive()
 	if err != nil || !alive {
 		return Binding{}, false, err
