@@ -51,6 +51,14 @@ document can never suppress a launch or a kill.
   `TestMutatingOpsNeverReadTheListenerFile` pins that with a malformed document.
 - A new read op must choose its memo deliberately: `readObservationViews` to
   read the file, `newOpViews(p.client)` to stay live.
+- A snapshot miss in a resolve is answered live from the same memo
+  (`opViews.promote`, `provider/internal/provider/opviews.go`): the document and
+  every answer it cached are dropped, so the view read that follows the resolve
+  in that observation (`IsAttached`, `provider/internal/provider/attach.go`) is
+  live too. A document can predate a pane (ADR-0043 R7), so replaying its miss
+  answered `not found` for a pane the live app owned. A resolve that retries on
+  a fresh memo instead leaves the caller's memo on a miss the document made.
+  `TestIsAttachedReadsTheLiveViewWhenTheSnapshotPredatesThePane` pins it.
 
 ## Alternatives rejected
 

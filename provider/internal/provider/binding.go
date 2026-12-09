@@ -264,17 +264,28 @@ func (b *Binder) ResolveObserved(ctx context.Context, req ResolveRequest, vr vie
 	}
 }
 
-// liveRetryFor returns a live-only memo to repeat a negative resolution with
-// when vr answered from a listener document, and false when vr is already live.
-// A published document can predate a pane (the listener has not ticked since a
+// liveRetryFor returns the live reader to repeat a negative resolution with when
+// vr answered from a listener document, and false when vr is already live. A
+// published document can predate a pane (the listener has not ticked since a
 // start), so a miss in it is not evidence the pane is gone: only a live read may
-// report no pane and drop a binding (ADR-0043 R7).
-func (b *Binder) liveRetryFor(vr viewReader) (*opViews, bool) {
+// report no pane and drop a binding (ADR-0043 R7). The memo is promoted in
+// place — its document and every cached answer are dropped — so the reads that
+// follow the resolve in the same observation are live too instead of replaying
+// the miss (attach.go, IsAttached).
+func liveRetryFor(vr viewReader) (viewReader, bool) {
 	v, ok := vr.(*opViews)
-	if !ok || v.snap == nil {
+	if !ok || !v.snapshot() {
 		return nil, false
 	}
-	return newOpViews(b.client), true
+	v.promote()
+	return v, true
+}
+
+// answersFromDocument reports whether vr is an observation memo whose structure
+// answers come from a listener document.
+func answersFromDocument(vr viewReader) bool {
+	v, ok := vr.(*opViews)
+	return ok && v.snapshot()
 }
 
 // resolveLive returns the first stored binding that answers to name whose pane
@@ -282,13 +293,14 @@ func (b *Binder) liveRetryFor(vr viewReader) (*opViews, bool) {
 // address is re-scanned under the labels the record had (or the requested name
 // when nothing is cached), and a record whose pane cannot be found is deleted.
 func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionName) (Binding, bool, error) {
-	live, snapshot := b.liveRetryFor(vr)
-	got, ok, err := b.resolveLivePass(ctx, vr, name, !snapshot)
-	if ok || err != nil || !snapshot {
+	got, ok, err := b.resolveLivePass(ctx, vr, name, !answersFromDocument(vr))
+	if ok || err != nil || !answersFromDocument(vr) {
 		return got, ok, err
 	}
 	// The document said no pane; repeat live before that answer drops the
-	// binding or reports the session stopped.
+	// binding or reports the session stopped. The memo is promoted, so any
+	// later read in this observation is live too.
+	live, _ := liveRetryFor(vr)
 	return b.resolveLivePass(ctx, live, name, true)
 }
 
@@ -397,13 +409,15 @@ func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Bin
 // and leaves the stored binding alone. A name with no pane is reported as false
 // with a nil error.
 func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string) (Binding, bool, error) {
-	live, snapshot := b.liveRetryFor(vr)
-	got, ok, err := b.resolveFreshPass(ctx, vr, name, startEnv, !snapshot)
-	if ok || err != nil || !snapshot {
+	got, ok, err := b.resolveFreshPass(ctx, vr, name, startEnv, !answersFromDocument(vr))
+	if ok || err != nil || !answersFromDocument(vr) {
 		return got, ok, err
 	}
 	// The document does not hold the pane; only a live read may drop its
-	// binding or answer that the session is absent.
+	// binding or answer that the session is absent. The memo is promoted, so
+	// the view read that follows the resolve (attach.go, IsAttached) sees the
+	// live session instead of the document's miss.
+	live, _ := liveRetryFor(vr)
 	return b.resolveFreshPass(ctx, live, name, startEnv, true)
 }
 
