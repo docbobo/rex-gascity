@@ -74,3 +74,75 @@ func TestLiveOnlyUsesACachedRunningReading(t *testing.T) {
 	}
 	wantOpReads(t, "is-running cached running", client.counts(bd.SessionID), opReadCounts{})
 }
+
+// snapshotPredating builds a document from view with one part removed, so a
+// test can express a document the listener published before a pane existed: the
+// pane's session, its window, or its block may be missing (plan R3/ADR-0043).
+func snapshotPredating(view rex.SessionView, drop string) listenerstate.State {
+	if drop == "session" {
+		return listenerStateFromViews(nil)
+	}
+	st := listenerDocumentFor(view)
+	session := st.Sessions[string(view.SessionID)]
+	switch drop {
+	case "window":
+		session.Windows = nil
+	case "block":
+		for i := range session.Windows {
+			session.Windows[i].Layers = nil
+		}
+	}
+	st.Sessions[string(view.SessionID)] = session
+	return st
+}
+
+// TestResolveLiveFallsBackWhenSnapshotPredatesThePane is the data-integrity
+// bug: a document published before a pane existed must not answer a read-only
+// observation "not running", and it must not drop the stored binding. The
+// resolve repeats live before it decides absence.
+func TestResolveLiveFallsBackWhenSnapshotPredatesThePane(t *testing.T) {
+	ctx := context.Background()
+	for _, drop := range []string{"session", "window", "block"} {
+		t.Run(drop, func(t *testing.T) {
+			client, p, bd := observationLive(t)
+			view, err := client.SessionView(ctx, bd.SessionID)
+			if err != nil {
+				t.Fatalf("SessionView: %v", err)
+			}
+			client.reset()
+			if ok := resolveLiveWithSnapshot(t, p, client, snapshotPredating(view, drop)); !ok {
+				t.Fatal("ResolveLive = false, want true: a snapshot miss must fall back to a live read")
+			}
+			if _, kept, err := p.Binding(observationName); err != nil || !kept {
+				t.Fatalf("binding kept = %v, err = %v; want kept: a snapshot miss must not drop it", kept, err)
+			}
+			wantOpReads(t, "is-running snapshot miss", client.counts(bd.SessionID), opReadCounts{views: 1, blockProcess: 1})
+		})
+	}
+}
+
+// TestResolveFreshFallsBackWhenSnapshotPredatesThePane is the same bug on the
+// ResolveFresh callers (is-attached, get-last-activity): a document missing the
+// pane's session must not delete the binding it cannot see.
+func TestResolveFreshFallsBackWhenSnapshotPredatesThePane(t *testing.T) {
+	ctx := context.Background()
+	client, p, bd := observationLive(t)
+	view, err := client.SessionView(ctx, bd.SessionID)
+	if err != nil {
+		t.Fatalf("SessionView: %v", err)
+	}
+	client.reset()
+	got, ok, err := p.binder.ResolveObserved(ctx,
+		ResolveRequest{Name: observationName, Mode: ResolveFresh},
+		newSnapshotViews(client, snapshotPredating(view, "session")))
+	if err != nil {
+		t.Fatalf("ResolveFresh: %v", err)
+	}
+	if !ok || got.BlockID != bd.BlockID {
+		t.Fatalf("ResolveFresh = %+v, %v; want the live binding %+v", got, ok, bd)
+	}
+	if _, kept, err := p.Binding(observationName); err != nil || !kept {
+		t.Fatalf("binding kept = %v, err = %v; want kept: a snapshot miss must not drop it", kept, err)
+	}
+	wantOpReads(t, "is-attached snapshot miss", client.counts(bd.SessionID), opReadCounts{views: 1})
+}

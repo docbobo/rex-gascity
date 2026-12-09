@@ -51,10 +51,33 @@ func (s *listenerSnapshot) view(sid rex.SessionID) (rex.SessionView, error) {
 			Label:          w.Label,
 			FocusedBlockID: rex.BlockID(w.FocusedBlockID),
 		}
+		// A block may be listed in more than one layer. Merge it the way the
+		// live adapter does (provider/internal/rex/cli/cli.go:282-296): one
+		// entry per block id, first nonempty label and owner wins, so an empty
+		// owner in an earlier layer cannot hide the client a later layer names.
+		listed := 0
+		for _, layer := range w.Layers {
+			listed += len(layer.Blocks)
+		}
+		index := make(map[rex.BlockID]int, listed)
+		if listed > 0 {
+			window.Blocks = make([]rex.Block, 0, listed)
+		}
 		for _, layer := range w.Layers {
 			for _, b := range layer.Blocks {
+				id := rex.BlockID(b.BlockID)
+				if i, ok := index[id]; ok {
+					if b.Label != "" && window.Blocks[i].Label == "" {
+						window.Blocks[i].Label = b.Label
+					}
+					if b.Owner != "" && window.Blocks[i].Owner == "" {
+						window.Blocks[i].Owner = b.Owner
+					}
+					continue
+				}
+				index[id] = len(window.Blocks)
 				window.Blocks = append(window.Blocks, rex.Block{
-					ID:    rex.BlockID(b.BlockID),
+					ID:    id,
 					Label: b.Label,
 					Owner: b.Owner,
 				})
@@ -173,6 +196,17 @@ func (p *Provider) listenerState() (listenerstate.State, bool) {
 	if !ok {
 		return listenerstate.State{}, false
 	}
+	// Resolve the switch before opening the file: zero disables the cache
+	// entirely, so the disabled path must not parse a document or log a
+	// rejection (R3, docs/listener-state.md:237).
+	maxAge, err := listenerstate.ResolveMaxAge(os.Getenv(listenerMaxAgeEnv))
+	if err != nil {
+		p.logListenerOnce("max age", err)
+		return listenerstate.State{}, false
+	}
+	if maxAge <= 0 {
+		return listenerstate.State{}, false
+	}
 	st, ok, err := listenerstate.ReadFile(dir)
 	switch {
 	case err != nil:
@@ -180,11 +214,6 @@ func (p *Provider) listenerState() (listenerstate.State, bool) {
 		p.logListenerOnce("document rejected", err)
 		return listenerstate.State{}, false
 	case !ok:
-		return listenerstate.State{}, false
-	}
-	maxAge, err := listenerstate.ResolveMaxAge(os.Getenv(listenerMaxAgeEnv))
-	if err != nil {
-		p.logListenerOnce("max age", err)
 		return listenerstate.State{}, false
 	}
 	if !st.Fresh(time.Now(), maxAge) {

@@ -469,3 +469,63 @@ func TestListenerStateWithoutNamespaceDirsReadsLive(t *testing.T) {
 	}
 	wantOpReads(t, "no namespace dirs", client.counts(sid), opReadCounts{views: 1})
 }
+
+// TestListenerSnapshotMergesRepeatedBlockIDs pins the live adapter's rule
+// (provider/internal/rex/cli/cli.go:282-296): a block listed in more than one
+// layer is one block, and the first nonempty label and owner win. Retaining both
+// entries would let blockOwner read an empty owner and answer "not attached"
+// for a box the app displays.
+func TestListenerSnapshotMergesRepeatedBlockIDs(t *testing.T) {
+	const sid = rex.SessionID("session:acme")
+	st := listenerstate.State{
+		Schema: listenerstate.SchemaV1,
+		Sessions: map[string]listenerstate.Session{
+			string(sid): {
+				Label: "[city] Acme",
+				Windows: []listenerstate.Window{{
+					WindowID: "rex-w-0001",
+					Layers: []listenerstate.Layer{
+						{Blocks: []listenerstate.BlockRef{{BlockID: "rex-b-0001"}}},
+						{Blocks: []listenerstate.BlockRef{{BlockID: "rex-b-0001", Label: "agent", Owner: "app1"}}},
+						{Blocks: []listenerstate.BlockRef{{BlockID: "rex-b-0001", Label: "other", Owner: "app2"}}},
+					},
+				}},
+			},
+		},
+	}
+	view, err := (&listenerSnapshot{st: st}).view(sid)
+	if err != nil {
+		t.Fatalf("snapshot view: %v", err)
+	}
+	if len(view.Windows) != 1 || len(view.Windows[0].Blocks) != 1 {
+		t.Fatalf("blocks = %+v, want the repeated id merged into one", view.Windows)
+	}
+	got := view.Windows[0].Blocks[0]
+	if got.Label != "agent" || got.Owner != "app1" {
+		t.Errorf("merged block = %+v, want first nonempty label and owner", got)
+	}
+	if owner := blockOwner(view, "rex-b-0001"); owner != "app1" {
+		t.Errorf("blockOwner = %q, want app1", owner)
+	}
+}
+
+// TestListenerKillSwitchNeverOpensTheDocument pins R3's disabled path
+// (docs/listener-state.md:237): with GC_REX_LISTENER_MAX_AGE=0 every read goes
+// live and the file is never opened. A malformed document must therefore not be
+// parsed and must not log a rejection.
+func TestListenerKillSwitchNeverOpensTheDocument(t *testing.T) {
+	resetListenerLog()
+	dir := t.TempDir()
+	writeListenerRaw(t, dir, []byte(`{"schema": "rex.listener.state.v1",`))
+	t.Setenv("GC_REX_LISTENER_MAX_AGE", "0")
+	client, p, log := listenerTestProvider(t, dir)
+
+	const sid = rex.SessionID("rex-s-0001")
+	if _, err := p.readObservationViews().SessionView(context.Background(), sid); err != nil {
+		t.Fatalf("SessionView: %v", err)
+	}
+	wantOpReads(t, "kill switch", client.counts(sid), opReadCounts{views: 1})
+	if log.Len() != 0 {
+		t.Errorf("log = %q, want nothing: the disabled path must not open the document", log.String())
+	}
+}

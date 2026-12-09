@@ -186,7 +186,9 @@ unchanged from ADR-0042). No mutating caller reads it.
 
 **R7 — No freshness claim.** `revision` and `read_at` are provenance, not a
 promise. Anything that gates a lifecycle decision — binding validation,
-incarnation, liveness before a kill — still reads live.
+incarnation, liveness before a kill — still reads live. A document that lacks a
+pane answers nothing: the resolution repeats live before it may report the
+session absent or drop a stored binding.
 
 **R8 — Atomic read.** The writer publishes with a temporary file in the same
 directory plus `os.rename`, so a reader sees the previous document or the new
