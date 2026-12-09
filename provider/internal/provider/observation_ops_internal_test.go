@@ -51,9 +51,11 @@ func observationSnapshotProvider(t *testing.T) (*observationClient, *Provider, B
 		ReadAt: published.Add(-listenerProcessSettle),
 		Process: listenerstate.Process{
 			Foreground: &listenerstate.ProcInfo{PID: 4100, Name: "claude", Argv0: "claude", Path: "/bin/claude"},
+			// A required array: nil would encode as JSON null, which R2 rejects.
+			Ancestors: []listenerstate.ProcInfo{},
 		},
 	}
-	writeListenerJSON(t, dir, st)
+	writeListenerAccepted(t, dir, st)
 	return client, p, bd, dir
 }
 
@@ -279,9 +281,11 @@ func TestObservationAnswerEquivalence(t *testing.T) {
 					ReadAt: published.Add(-listenerProcessSettle),
 					Process: listenerstate.Process{
 						Foreground: &listenerstate.ProcInfo{PID: 4100, Name: "claude", Argv0: "claude", Path: "/bin/claude"},
+						// A required array: nil would encode as JSON null, which R2 rejects.
+						Ancestors: []listenerstate.ProcInfo{},
 					},
 				}
-				writeListenerJSON(t, dir, st)
+				writeListenerAccepted(t, dir, st)
 			} else if tt.prepare != nil {
 				maxAge = tt.prepare(t, dir)
 			}
