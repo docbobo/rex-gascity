@@ -245,6 +245,32 @@ func TestResolveLiveFallsBackWhenSnapshotPredatesThePane(t *testing.T) {
 	}
 }
 
+// TestResolveLiveWithoutABindingFallsBackWhenSnapshotPredatesThePane covers the
+// scan a read-only observation makes when it has no stored binding: the miss
+// comes from findLive itself, not from revalidating a record. A document that
+// predates the pane must not answer that scan absent either.
+func TestResolveLiveWithoutABindingFallsBackWhenSnapshotPredatesThePane(t *testing.T) {
+	ctx := context.Background()
+	for _, drop := range []string{"session", "window", "block"} {
+		t.Run(drop, func(t *testing.T) {
+			client, p, bd := observationLive(t)
+			view, err := client.SessionView(ctx, bd.SessionID)
+			if err != nil {
+				t.Fatalf("SessionView: %v", err)
+			}
+			if err := p.binder.store.Drop(observationName); err != nil {
+				t.Fatalf("drop the stored binding: %v", err)
+			}
+			client.reset()
+
+			if ok := resolveLiveWithSnapshot(t, p, client, snapshotPredating(view, drop)); !ok {
+				t.Fatal("ResolveLive = false, want true: a snapshot miss must fall back to a live scan with no stored binding")
+			}
+			wantOpReads(t, "is-running snapshot miss, no binding", client.counts(bd.SessionID), opReadCounts{views: 1, blockProcess: 1})
+		})
+	}
+}
+
 // TestResolveFreshFallsBackWhenSnapshotPredatesThePane is the same bug on the
 // ResolveFresh callers (is-attached, get-last-activity): a document missing the
 // pane's session must not delete the binding it cannot see.
