@@ -59,6 +59,10 @@ document can never suppress a launch or a kill.
   answered `not found` for a pane the live app owned. A resolve that retries on
   a fresh memo instead leaves the caller's memo on a miss the document made.
   `TestIsAttachedReadsTheLiveViewWhenTheSnapshotPredatesThePane` pins it.
+- A pass over the document writes no record: it neither drops a stale binding
+  nor saves an adopted pane. The document can predate a restart, so the pane it
+  lists under the record's labels is the retired one; only the live pass settles
+  and saves an adoption.
 
 ## Alternatives rejected
 
@@ -73,6 +77,12 @@ document can never suppress a launch or a kill.
 - **Give each op its own freshness bound.** The document already has one bound
   (`R3`, `GC_REX_LISTENER_MAX_AGE`). A second bound per op is a second rule
   whose interaction with the first nobody would remember.
+- **Save the adoption the document's scan finds.** The document can predate a
+  restart, so the pane it lists under the record's tab and pane label is the
+  retired one. Saving it over the committed record clears the replacement's
+  `CreatedAt` and marks it adopted, and a later live scan back to the
+  replacement preserves that loss (`is-running` then reports a changed object
+  for a pane that never changed).
 - **Answer structure only, never liveness.** `is-running` would keep paying a
   `block.method process` launch per probe, which is the poll the listener was
   added to remove; the document already carries the process snapshot the answer

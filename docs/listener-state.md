@@ -237,6 +237,13 @@ them: `session.list_clients` for `is-attached`, `block.format` and the
 program-status record for `get-last-activity`, and the `ListSessions` scan an
 uncached resolve makes.
 
+A resolve that answers from the document writes nothing: it neither drops a
+stale record nor saves an adopted pane. A document published before a restart
+still lists the retired pane under the record's tab and pane label, so saving
+that adoption would replace the committed record of the pane that replaced it.
+A pane whose block is not the record's own is therefore not found in the
+document, and the live pass settles and saves the adoption.
+
 The one kill switch is `GC_REX_LISTENER_MAX_AGE=0` (`R3`): every read goes live
 and the file is never opened. There is no second switch.
 
