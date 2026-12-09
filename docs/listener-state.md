@@ -6,10 +6,11 @@ file, so the provider reads the file instead of launching `rex` for every read.
 This doc is the file's contract: where it lives, what it holds, and when a
 reader must reject it.
 
-The file is a cache, not a record. The listener is not described here — spawning
-it, locking it, its heartbeat and its exit are the listener ticket's work. This
-doc names the directory layout so that the writer and the reader agree, and
-nothing else.
+The file is a cache, not a record. The listener that writes it is described in
+[listener.md](listener.md) — how to run it, what it needs, and when it exits.
+Spawning it, locking it, its heartbeat and its exit are the listener ticket's
+work. This doc names the directory layout so that the writer and the reader
+agree, and nothing else.
 
 `rex.listener.state.v1` is the only version this doc describes.
 

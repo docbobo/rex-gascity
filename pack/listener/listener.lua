@@ -1,0 +1,409 @@
+-- Gas City listener: watches one Rex session and publishes the state file.
+--
+-- ADR-0043: one long-lived `rex do` script per city replaces a `rex` process
+-- launch with a file read. This script is the writer. It registers handlers for
+-- the two kinds of change that matter, marks a session or a block dirty, and a
+-- 50 ms timer coalesces the marks into one re-read per dirty target. Nothing is
+-- ever applied as a delta: an event is only a hint to re-read.
+--
+-- It writes `D/listener/state.json` in the `rex.listener.state.v1` format
+-- (`docs/listener-state.md`, `pack/listener/state.lua`), with a temporary file
+-- and `os.rename` so a reader never sees a torn document. A 1-2 s tick
+-- republishes the in-memory document so `published_at` doubles as a liveness
+-- proof, and exits when the provider's heartbeat file goes stale.
+--
+-- Configuration (all four required; the runbook is `docs/listener.md`):
+--   GC_REX_LISTENER_SESSION      the one session this city owns
+--   GC_REX_LISTENER_STATE_DIR    D, the city state directory
+--   GC_REX_LISTENER_HEARTBEAT    the file the provider touches
+--   GC_REX_LISTENER_BUILD_ID     this build's identity, stamped verbatim
+-- Optional:
+--   GC_REX_LISTENER_TICK_MS      republish interval in ms, default 1500,
+--                                clamped to [1000, 2000]
+--   GC_REX_LISTENER_STALE_AFTER  heartbeat age in seconds, default 30
+--
+-- The script is plain Lua 5.1 and calls only documented `rex do` host APIs
+-- plus os/io. Requiring it (as `pack/tests/listener-script.lua` does) returns
+-- the module without running; `rex do pack/listener/listener.lua` runs it.
+
+local M = {}
+
+local function script_root()
+	local source = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
+	local root = source:match("^(.*)/[^/]+$")
+	if root ~= nil and root ~= "" then
+		return root
+	end
+	return (arg and arg[1]) or os.getenv("GC_REPO_ROOT") or "."
+end
+
+local here = script_root()
+local state = dofile(here .. "/state.lua")
+
+local function timestamp()
+	return os.date("!%Y-%m-%dT%H:%M:%S", os.time()) .. ".000Z"
+end
+
+local function env(name)
+	local value = os.getenv(name)
+	if value == nil then
+		return nil
+	end
+	return value
+end
+
+local function number_or(value, default)
+	local parsed = tonumber(value)
+	if parsed == nil then
+		return default
+	end
+	return parsed
+end
+
+-- M.config_from_env reads the documented variables and applies the documented
+-- defaults. It does not validate; M.run does, before any host call.
+function M.config_from_env()
+	local tick_ms = number_or(env("GC_REX_LISTENER_TICK_MS"), 1500)
+	if tick_ms < 1000 then
+		tick_ms = 1000
+	elseif tick_ms > 2000 then
+		tick_ms = 2000
+	end
+	return {
+		session = env("GC_REX_LISTENER_SESSION"),
+		state_dir = env("GC_REX_LISTENER_STATE_DIR"),
+		heartbeat = env("GC_REX_LISTENER_HEARTBEAT"),
+		build_id = env("GC_REX_LISTENER_BUILD_ID"),
+		tick_ms = tick_ms,
+		stale_after = number_or(env("GC_REX_LISTENER_STALE_AFTER"), 30),
+	}
+end
+
+local function blank(value)
+	return value == nil or type(value) ~= "string" or value:match("^%s*$") ~= nil
+end
+
+-- M.run(config) is the whole script. It returns nothing; it keeps running on
+-- the host's event loop until rex.stop, or returns after its last host call
+-- when the host has no timers.
+function M.run(config)
+	config = config or M.config_from_env()
+
+	local missing = false
+	local required = {
+		{ "GC_REX_LISTENER_SESSION", config.session },
+		{ "GC_REX_LISTENER_STATE_DIR", config.state_dir },
+		{ "GC_REX_LISTENER_HEARTBEAT", config.heartbeat },
+		{ "GC_REX_LISTENER_BUILD_ID", config.build_id },
+	}
+	for _, item in ipairs(required) do
+		if blank(item[2]) then
+			io.stderr:write("listener: " .. item[1] .. " is required and must not be blank\n")
+			missing = true
+		end
+	end
+	if missing then
+		rex.stop(2)
+		return
+	end
+
+	local existing = rex.exec({ "test", "-d", config.state_dir })
+	if existing == nil or existing.code ~= 0 then
+		io.stderr:write("listener: GC_REX_LISTENER_STATE_DIR " .. config.state_dir .. " is not an existing directory\n")
+		rex.stop(2)
+		return
+	end
+
+	local directory = config.state_dir .. "/listener"
+	local made = rex.exec({ "mkdir", "-p", directory })
+	if made == nil or made.code ~= 0 then
+		io.stderr:write("listener: cannot create " .. directory .. "\n")
+		rex.stop(2)
+		return
+	end
+
+	local document = {
+		schema = state.SCHEMA_V1,
+		build_id = config.build_id,
+		published_at = timestamp(),
+		sessions = {},
+		blocks = {},
+	}
+
+	local function publish()
+		document.published_at = timestamp()
+		local temporary = directory .. "/state.json.tmp"
+		local destination = directory .. "/state.json"
+		local ok, err = pcall(function()
+			local file, open_err = io.open(temporary, "wb")
+			if file == nil then
+				error(open_err or ("cannot open " .. temporary), 0)
+			end
+			local wrote, write_err = file:write(state.encode(document))
+			file:close()
+			if not wrote then
+				error(write_err or ("cannot write " .. temporary), 0)
+			end
+			local renamed, rename_err = os.rename(temporary, destination)
+			if not renamed then
+				error(rename_err or ("cannot rename " .. temporary), 0)
+			end
+		end)
+		if not ok then
+			os.remove(temporary)
+			rex.log("warn", "listener: publish failed: " .. tostring(err))
+		end
+	end
+
+	local function as_array(list)
+		local out = {}
+		for index = 1, #list do
+			out[index] = list[index]
+		end
+		return setmetatable(out, state.array_mt)
+	end
+
+	-- session_entry copies only the fields the contract names, so a provider
+	-- that grows a field does not change the document's schema.
+	local function session_entry(view)
+		local windows = {}
+		for window_index, window in ipairs(view.windows or {}) do
+			local layers = {}
+			for layer_index, layer in ipairs(window.layers or {}) do
+				local refs = {}
+				for block_index, block in ipairs(layer.blocks or {}) do
+					refs[block_index] = {
+						block_id = block.block_id or state.null,
+						flavor = block.flavor or state.null,
+						label = block.label or state.null,
+						owner = block.owner or state.null,
+						creator_name = block.creator_name or state.null,
+						host_id = block.host_id or state.null,
+					}
+				end
+				layers[layer_index] = { blocks = as_array(refs) }
+			end
+			windows[window_index] = {
+				window_id = window.window_id or state.null,
+				label = window.label or state.null,
+				focused_block_id = window.focused_block_id or state.null,
+				layers = as_array(layers),
+			}
+		end
+		return {
+			label = view.label or state.null,
+			revision = view.revision,
+			read_at = timestamp(),
+			active_window_id = view.active_window_id or state.null,
+			windows = as_array(windows),
+		}
+	end
+
+	local known_blocks = {}
+
+	local function read_session()
+		local view, err = rex.call("session.view", { session_id = config.session })
+		if view == nil or type(view) ~= "table" then
+			rex.log("warn", "listener: session.view failed: " .. tostring(err))
+			return false
+		end
+		document.sessions[config.session] = session_entry(view)
+		known_blocks = {}
+		for _, window in ipairs(view.windows or {}) do
+			for _, layer in ipairs(window.layers or {}) do
+				for _, block in ipairs(layer.blocks or {}) do
+					if block.block_id ~= nil then
+						known_blocks[block.block_id] = true
+					end
+				end
+			end
+		end
+		return true
+	end
+
+	local function text_or_null(value)
+		if type(value) ~= "string" or value:match("^%s*$") ~= nil then
+			return state.null
+		end
+		return value
+	end
+
+	-- process_entry keeps the whole snapshot under `process`, so a restarted
+	-- listener keeps the child, foreground, ancestors and last exit without a
+	-- second read. The creator is the terminal host the block was opened from.
+	-- command_object copies a child or foreground snapshot and normalizes its
+	-- argv to an array, so the codec does not turn {"vim","x"} into an object.
+	local function command_object(value)
+		if type(value) ~= "table" then
+			return state.null
+		end
+		local out = {}
+		for key, item in pairs(value) do
+			out[key] = item
+		end
+		if type(out.command) == "table" then
+			out.command = as_array(out.command)
+		end
+		return out
+	end
+
+	local function process_entry(process)
+		if process == nil or type(process) ~= "table" then
+			return state.null
+		end
+		local ancestors = {}
+		for index, ancestor in ipairs(process.ancestors or {}) do
+			local command = ancestor.command
+			if type(command) ~= "table" then
+				command = state.null
+			else
+				command = as_array(command)
+			end
+			ancestors[index] = { command = command }
+		end
+		return {
+			child = command_object(process.child),
+			foreground = command_object(process.foreground),
+			ancestors = as_array(ancestors),
+			last_exit = process.last_exit or state.null,
+			home = text_or_null(process.home),
+		}
+	end
+
+	local function read_block(block_id)
+		local process, err = rex.block.call("com.superlogical.terminal", "process", { block_id = block_id })
+		if process == nil then
+			rex.log("warn", "listener: block process " .. block_id .. " failed: " .. tostring(err))
+			return false
+		end
+		document.blocks[block_id] = {
+			read_at = timestamp(),
+			process = process_entry(process),
+		}
+		return true
+	end
+
+	local function seed()
+		if not read_session() then
+			return false
+		end
+		for block_id in pairs(known_blocks) do
+			read_block(block_id)
+		end
+		return true
+	end
+
+	-- Handlers only mark a target dirty. The 50 ms timer then re-reads each
+	-- dirty target once, whatever the number of events in the window.
+	local dirty_session = false
+	local dirty_blocks = {}
+	local pending = nil
+	local schedule, drain
+
+	local function mark_session(event)
+		if type(event) == "table" and event.session_id ~= nil and event.session_id ~= config.session then
+			return
+		end
+		dirty_session = true
+		schedule()
+	end
+
+	local function mark_blocks(event)
+		if type(event) == "table" and event.block_id ~= nil then
+			dirty_blocks[event.block_id] = true
+		else
+			for block_id in pairs(known_blocks) do
+				dirty_blocks[block_id] = true
+			end
+		end
+		schedule()
+	end
+
+	schedule = function()
+		if pending ~= nil then
+			return
+		end
+		pending = rex.after(0.05, drain)
+	end
+
+	drain = function()
+		pending = nil
+		local changed = false
+		if dirty_session then
+			dirty_session = false
+			if read_session() then
+				changed = true
+				for block_id in pairs(document.blocks) do
+					if not known_blocks[block_id] then
+						document.blocks[block_id] = nil
+					end
+				end
+			end
+		end
+		local dirty = {}
+		for block_id in pairs(dirty_blocks) do
+			dirty[#dirty + 1] = block_id
+		end
+		dirty_blocks = {}
+		table.sort(dirty)
+		for _, block_id in ipairs(dirty) do
+			if known_blocks[block_id] and read_block(block_id) then
+				changed = true
+			end
+		end
+		if changed then
+			publish()
+		end
+	end
+
+	rex.on("session_view_changed", mark_session)
+	rex.on("terminal.process_changed", mark_blocks)
+	rex.on("terminal.child_exited", mark_blocks)
+
+	-- Heartbeat: the provider touches the file; the listener exits when it stops
+	-- being touched. An unreadable stat is not evidence of death, so the run
+	-- continues and publishes, which still proves it is alive.
+	local heartbeat_warned = false
+
+	local function heartbeat_mtime()
+		local result = rex.exec({ "stat", "-c", "%Y", config.heartbeat })
+		if result == nil or result.code ~= 0 then
+			result = rex.exec({ "stat", "-f", "%m", config.heartbeat })
+		end
+		if result == nil or result.code ~= 0 then
+			return nil
+		end
+		return tonumber((result.stdout or ""):match("^%s*(%-?%d+)"))
+	end
+
+	local seeded = seed()
+	if seeded then
+		publish()
+	end
+
+	rex.every(config.tick_ms / 1000, function()
+		local mtime = heartbeat_mtime()
+		if mtime == nil then
+			if not heartbeat_warned then
+				heartbeat_warned = true
+				rex.log("warn", "listener: the provider heartbeat could not be read; keeping the listener up")
+			end
+		elseif os.time() - mtime > config.stale_after then
+			rex.log("warn", "listener: the provider heartbeat is stale; exiting")
+			rex.stop(3)
+			return
+		end
+		if not seeded then
+			seeded = seed()
+		end
+		publish()
+	end)
+end
+
+-- `rex do` runs this file as a chunk; `require` passes a module name. Only the
+-- former starts the listener, so a test can load it and drive M.run directly.
+if ... == nil then
+	M.run(M.config_from_env())
+end
+
+return M

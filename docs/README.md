@@ -15,6 +15,7 @@ People who run a city on the `rex` provider.
 - [rex-provider.md](rex-provider.md): provider reference. Configuration, identity mapping, state, environment, known limits and operational risks.
 - [provider-trace.md](provider-trace.md): the op trace schema and the stats reader, for debugging a city.
 - [listener-state.md](listener-state.md): the per-city listener's state file: where it lives, its envelope and entries, and the rules a reader rejects it by.
+- [listener.md](listener.md): the per-city listener's runbook: the hand-run command, its environment, the heartbeat, and how it exits.
 
 ## For us
 

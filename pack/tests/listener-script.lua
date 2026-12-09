@@ -1,0 +1,670 @@
+-- Gas City listener: the deterministic driver for pack/listener/listener.lua.
+--
+-- The listener is a `rex do` script: it registers event handlers, coalesces
+-- dirty marks, re-reads invalidated state and publishes one JSON document. This
+-- driver supplies a fake `rex` host so every one of those steps runs without a
+-- live Rex server: handlers are recorded, events are fired by hand, timers use
+-- a virtual clock, and `session.view` / `block.method process` answer from
+-- canned snapshots.
+--
+-- It is plain Lua 5.1. `pack/tests/check-listener-state.sh` runs it under a bare
+-- lua5.1 (preferred, no server), else `rex do`, else the explicit
+-- GC_SKIP_REX_TESTS=1 skip. One line per assertion group; the first mismatch
+-- exits non-zero.
+
+local source = (debug.getinfo(1, "S").source or ""):gsub("^@", "")
+local repo = source:match("^(.*)/pack/tests/[^/]+$")
+	or (arg and arg[1])
+	or os.getenv("GC_REPO_ROOT")
+	or "."
+if repo == "" or repo == "." then
+	io.stderr:write("listener-script: cannot locate the repository root\n")
+	os.exit(1)
+end
+
+-- The listener publishes with real io/rename, so its state directory must
+-- exist. The shell wrapper creates it; a direct run says what is missing
+-- instead of failing inside a publish.
+local tmp = os.getenv("GC_LISTENER_SCRIPT_TMP")
+if tmp == nil or tmp == "" then
+	io.stderr:write("listener-script: set GC_LISTENER_SCRIPT_TMP to a writable directory\n")
+	os.exit(1)
+end
+
+package.path = repo .. "/pack/listener/?.lua;" .. package.path
+
+local real_time = os.time
+local clock = 1796739143 -- fixed start so two publishes differ on a tick
+
+-- Publication counting: the listener writes state.json.tmp and renames it, so
+-- every publish opens that path exactly once. Counting the opens is the only
+-- way to tell a publish from an unchanged file inside one virtual second.
+local active_host = nil
+local real_open = io.open
+io.open = function(path, mode, ...)
+	if active_host ~= nil and type(path) == "string" and path:match("/state%.json%.tmp$") then
+		active_host.publishes = active_host.publishes + 1
+	end
+	return real_open(path, mode, ...)
+end
+
+local function fail(message)
+	io.stderr:write("listener-script: " .. message .. "\n")
+	os.exit(1)
+end
+
+local function pass(group)
+	print("listener-script: " .. group)
+end
+
+local function read(path)
+	local f, err = io.open(path, "rb")
+	if f == nil then
+		fail("cannot open " .. path .. ": " .. tostring(err))
+	end
+	local data = f:read("*a")
+	f:close()
+	return data
+end
+
+local function keys(t)
+	local list = {}
+	for key in pairs(t) do
+		list[#list + 1] = key
+	end
+	table.sort(list)
+	return table.concat(list, ",")
+end
+
+local function expect(label, got, want)
+	if got ~= want then
+		fail(label .. ": got [" .. tostring(got) .. "], want [" .. tostring(want) .. "]")
+	end
+end
+
+-- Deep copy so a fake read cannot hand the listener one mutable table the next
+-- read would also see.
+local function copy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local out = {}
+	for key, item in pairs(value) do
+		out[key] = copy(item)
+	end
+	return out
+end
+
+local state = assert(dofile(repo .. "/pack/listener/state.lua"))
+local listener = assert(require("listener"))
+
+local function new_host(options)
+	options = options or {}
+	local host = {
+		handlers = {},
+		calls = {},
+		logs = {},
+		publishes = 0,
+		timers = {},
+		stopped = nil,
+		views = options.views or {},
+		processes = options.processes or {},
+		dirs = options.dirs or {},
+		heartbeat_mtime = options.heartbeat_mtime,
+		stat_style = options.stat_style,
+	}
+	local real_exec = options.exec
+
+	function host.on(event, fn)
+		host.handlers[event] = fn
+	end
+
+	function host.fire(event, context)
+		local fn = host.handlers[event]
+		if fn == nil then
+			return
+		end
+		fn(context or {}, { origin = "script" })
+	end
+
+	function host.after(seconds, fn)
+		local timer = { due = clock + seconds, fn = fn, every = nil }
+		host.timers[#host.timers + 1] = timer
+		return timer
+	end
+
+	function host.every(seconds, fn)
+		local timer = { due = clock + seconds, fn = fn, every = seconds }
+		host.timers[#host.timers + 1] = timer
+		return timer
+	end
+
+	function host.call(method, args)
+		host.calls[#host.calls + 1] = { method = method, args = args }
+		if method == "session.view" then
+			local view = host.views[args and args.session_id]
+			if view == nil then
+				return nil, "session_not_found"
+			end
+			return copy(view)
+		end
+		return nil, "unknown method " .. tostring(method)
+	end
+
+	function host.block_call(creator, method, args)
+		host.calls[#host.calls + 1] = {
+			method = "block." .. tostring(method),
+			creator = creator,
+			args = args,
+		}
+		if method ~= "process" then
+			return nil, "unknown block method " .. tostring(method)
+		end
+		local snapshot = host.processes[args and args.block_id]
+		if snapshot == nil then
+			return nil, "not_found"
+		end
+		return copy(snapshot)
+	end
+
+	function host.log(level, message)
+		host.logs[#host.logs + 1] = tostring(level) .. ": " .. tostring(message)
+	end
+
+	function host.stop(code)
+		host.stopped = code or 0
+		error({ listener_stop = host.stopped }, 0)
+	end
+
+	function host.exec(argv, _)
+		host.execs = host.execs or {}
+		host.execs[#host.execs + 1] = argv
+		if real_exec ~= nil then
+			local result = real_exec(argv)
+			if result ~= nil then
+				return result
+			end
+		end
+		if argv[1] == "mkdir" then
+			host.dirs[argv[#argv]] = true
+			return { code = 0, stdout = "", stderr = "" }
+		end
+		if argv[1] == "test" and argv[2] == "-d" then
+			return { code = host.dirs[argv[3]] and 0 or 1, stdout = "", stderr = "" }
+		end
+		if argv[1] == "stat" then
+			if host.heartbeat_mtime == nil then
+				return { code = 1, stdout = "", stderr = "stat: no such file" }
+			end
+			-- Pretend the GNU spelling answered first unless a case wants BSD.
+			if host.stat_style == "bsd" and argv[2] == "-c" then
+				return { code = 1, stdout = "", stderr = "illegal option" }
+			end
+			return { code = 0, stdout = tostring(host.heartbeat_mtime) .. "\n", stderr = "" }
+		end
+		return { code = 1, stdout = "", stderr = "unsupported command" }
+	end
+
+	-- Install the fake as the global the listener calls. `activate` puts this
+	-- host back when a later host has replaced the global.
+	host.api = {
+		on = host.on,
+		after = host.after,
+		every = host.every,
+		call = host.call,
+		block = { call = host.block_call },
+		log = host.log,
+		stop = host.stop,
+		exec = host.exec,
+	}
+	_G.rex = host.api
+	return host
+end
+
+local function activate(host)
+	_G.rex = host.api
+	active_host = host
+end
+
+-- advance(dt) moves the virtual clock and runs every timer that comes due, in
+-- time order, until none remain inside the window. A stop ends the run.
+local function advance(host, dt)
+	local target = clock + dt
+	while true do
+		if host.stopped ~= nil then
+			clock = target
+			return
+		end
+		local next_timer, next_index
+		for index, timer in ipairs(host.timers) do
+			if timer.due <= target and (next_timer == nil or timer.due < next_timer.due) then
+				next_timer, next_index = timer, index
+			end
+		end
+		if next_timer == nil then
+			clock = target
+			return
+		end
+		clock = next_timer.due
+		if next_timer.every == nil then
+			table.remove(host.timers, next_index)
+		else
+			next_timer.due = next_timer.due + next_timer.every
+		end
+		local ok, err = pcall(next_timer.fn, { origin = "timer" })
+		if not ok then
+			if type(err) == "table" and err.listener_stop ~= nil then
+				clock = target
+				return
+			end
+			fail("timer failed: " .. tostring(err))
+		end
+	end
+end
+
+local function start(config, options)
+	local host = new_host(options)
+	activate(host)
+	local ok, err = pcall(listener.run, config)
+	if not ok then
+		if type(err) == "table" and err.listener_stop ~= nil then
+			host.stopped = err.listener_stop
+		else
+			fail("listener.run failed: " .. tostring(err))
+		end
+	end
+	return host
+end
+
+local function state_path(config)
+	return config.state_dir .. "/listener/state.json"
+end
+
+local function snapshot(host, config)
+	local text = read(state_path(config))
+	local document, err = state.decode(text)
+	if document == nil then
+		fail("published document does not decode: " .. tostring(err))
+	end
+	return document, text
+end
+
+local function counts(host, kind)
+	local total = 0
+	for _, call in ipairs(host.calls) do
+		if call.method == kind then
+			total = total + 1
+		end
+	end
+	return total
+end
+
+local function clear_calls(host)
+	host.calls = {}
+end
+
+local config = {
+	session = "rex-s-0001",
+	state_dir = tmp,
+	heartbeat = tmp .. "/heartbeat",
+	build_id = "2026.12.08+test",
+	tick_ms = 1500,
+	stale_after = 30,
+}
+
+os.time = function()
+	return math.floor(clock)
+end
+
+local host = new_host({ dirs = { [tmp] = true } })
+
+-- ---------------------------------------------------------------------------
+-- Configuration and the envelope skeleton.
+
+do
+	local stderr_lines = 0
+	local real_stderr = io.stderr
+	io.stderr = {
+		write = function(_, message)
+			stderr_lines = stderr_lines + #tostring(message):gsub("[^\n]", "")
+		end,
+	}
+	local failed = start({}, nil)
+	io.stderr = real_stderr
+	expect("missing configuration stop code", failed.stopped, 2)
+	if stderr_lines < 4 then
+		fail("missing configuration wrote " .. stderr_lines .. " stderr line(s), want one per missing value")
+	end
+	local exists = io.open(state_path(config), "rb")
+	if exists ~= nil then
+		exists:close()
+		fail("missing configuration still wrote a state file")
+	end
+	pass("missing configuration: one stderr line per value and rex.stop(2)")
+end
+
+local function handler_names(host)
+	local names = {}
+	for name in pairs(host.handlers) do
+		names[#names + 1] = name
+	end
+	table.sort(names)
+	return table.concat(names, ",")
+end
+
+local function make_block(id, label)
+	return {
+		block_id = id,
+		flavor = "terminal",
+		label = label,
+		owner = "gascity",
+		creator_name = "com.superlogical.terminal",
+		host_id = "host-shady",
+	}
+end
+
+local function make_window(id, label, blocks)
+	return {
+		window_id = id,
+		label = label,
+		focused_block_id = blocks[1].block_id,
+		layers = { { blocks = blocks } },
+	}
+end
+
+local function make_view(revision, windows)
+	return {
+		session_id = "rex-s-0001",
+		label = "[city] Shady Sands",
+		revision = revision,
+		active_window_id = windows[1].window_id,
+		windows = windows,
+	}
+end
+
+local function make_process(overrides)
+	local process = { child = nil, foreground = nil, ancestors = {}, last_exit = nil, home = "/home/shady" }
+	for name, value in pairs(overrides or {}) do
+		process[name] = value
+	end
+	return process
+end
+
+local seed_windows = {
+	make_window("win-1", "main", { make_block("b1", "shell"), make_block("b2", "logs") }),
+}
+local seed_views = {
+	["rex-s-0001"] = make_view(7, seed_windows),
+	["rex-s-0002"] = make_view(9, { make_window("win-9", "other", { make_block("b9", "other") }) }),
+}
+local seed_processes = {
+	b1 = make_process(),
+	b2 = make_process({ child = { command = { "sleep", "1" } }, foreground = "sleep" }),
+}
+local seed_options = { views = seed_views, processes = seed_processes, dirs = { [tmp] = true } }
+
+host = start(config, seed_options)
+
+-- (a) The handler set: the three documented events, and not progress_report,
+-- which carries terminal output and would restart the timer on every screen
+-- repaint.
+do
+	expect("handlers", handler_names(host), "session_view_changed,terminal.child_exited,terminal.process_changed")
+	pass("handlers: session and process events only")
+end
+
+local document = snapshot(host, config)
+expect("envelope keys", keys(document), "blocks,build_id,published_at,schema,sessions")
+expect("envelope schema", document.schema, "rex.listener.state.v1")
+expect("envelope build id", document.build_id, config.build_id)
+pass("envelope: five keys, schema and build id")
+
+-- (b) Seed: one read of the configured session, all six block-ref keys as
+-- state.null where absent, and an array-shaped windows list that survives the
+-- codec as an array rather than an empty-map object.
+do
+	expect("seed publishes", host.publishes, 1)
+	expect("seed session keys", keys(document.sessions), "rex-s-0001")
+	local entry = document.sessions["rex-s-0001"]
+	expect("seed label", entry.label, "[city] Shady Sands")
+	expect("seed revision", entry.revision, 7)
+	expect("seed active window", entry.active_window_id, "win-1")
+	expect("seed window count", #entry.windows, 1)
+	expect("seed window id", entry.windows[1].window_id, "win-1")
+	local ref = entry.windows[1].layers[1].blocks[1]
+	expect("seed block ref keys", keys(ref), "block_id,creator_name,flavor,host_id,label,owner")
+	expect("seed block id", ref.block_id, "b1")
+	expect("seed block label", ref.label, "shell")
+	expect("seed session reads", counts(host, "session.view"), 1)
+	expect("seed read session", host.calls[1].args.session_id, config.session)
+	local text = read(state_path(config))
+	if not text:match('"windows":%[') then
+		fail("seed windows encoded as an object, want an array")
+	end
+	pass("seed: one session read, nullable refs, array windows")
+end
+
+-- (c) Coalescing: sixty events in one 50 ms window cause one re-read and one
+-- publish. Six separate publishes would mean the timer restarted per event.
+do
+	seed_views["rex-s-0001"] = make_view(8, { make_window("win-1", "renamed", { make_block("b1", "shell"), make_block("b2", "logs") }) })
+	clear_calls(host)
+	host.publishes = 0
+	for _ = 1, 60 do
+		host.fire("session_view_changed", { session_id = "rex-s-0001", revision = 8 })
+	end
+	expect("coalesce publishes before the timer", host.publishes, 0)
+	advance(host, 0.05)
+	expect("coalesce session reads", counts(host, "session.view"), 1)
+	expect("coalesce publishes", host.publishes, 1)
+	document = snapshot(host, config)
+	expect("coalesce applied the latest view", document.sessions["rex-s-0001"].windows[1].label, "renamed")
+	pass("coalescing: sixty events, one read, one publish")
+end
+
+-- The configured session is the only one read: an event for another session
+-- must not dirty anything.
+do
+	activate(host)
+	clear_calls(host)
+	host.publishes = 0
+	host.fire("session_view_changed", { session_id = "rex-s-0002", revision = 3 })
+	advance(host, 0.05)
+	expect("foreign event reads", counts(host, "session.view"), 0)
+	expect("foreign event publishes", host.publishes, 0)
+	pass("scope: only the configured session is read")
+end
+
+-- (e) A removed window disappears from the document on the next re-read.
+do
+	seed_views["rex-s-0001"] = make_view(9, {
+		make_window("win-2", "only", { make_block("b3", "replacement") }),
+	})
+	activate(host)
+	clear_calls(host)
+	host.publishes = 0
+	host.fire("session_view_changed", { session_id = "rex-s-0001", revision = 9 })
+	advance(host, 0.05)
+	document = snapshot(host, config)
+	local entry = document.sessions["rex-s-0001"]
+	expect("removal window count", #entry.windows, 1)
+	expect("removal window id", entry.windows[1].window_id, "win-2")
+	expect("removal active window", entry.active_window_id, "win-2")
+	pass("removal: a closed window disappears on re-read")
+end
+
+-- (d) Process capture: every named field survives verbatim, a child and a
+-- foreground are objects, and a blank home becomes null rather than "".
+local capture_views = {
+	["rex-s-0001"] = make_view(3, {
+		make_window("win-1", "main", {
+			make_block("b1", "shell"),
+			make_block("b2", "logs"),
+			make_block("b3", "help"),
+		}),
+	}),
+}
+local capture_processes = {
+	b1 = make_process({
+		child = { command = { "vim", "notes.md" }, pid = 41 },
+		foreground = { command = { "vim", "notes.md" }, pgid = 41 },
+		ancestors = { { command = { "-bash" } }, { command = { "ssh", "host" } } },
+	}),
+	b2 = make_process({
+		last_exit = { code = 3, signal = 0, at = "2026-12-08T13:00:00.000Z" },
+	}),
+	b3 = make_process({ home = "" }),
+}
+local capture_host = start(config, {
+	views = capture_views,
+	processes = capture_processes,
+	dirs = { [tmp] = true },
+})
+do
+	local captured = snapshot(capture_host, config)
+	expect("capture block keys", keys(captured.blocks), "b1,b2,b3")
+	local one = captured.blocks.b1.process
+	expect("capture process keys", keys(one), "ancestors,child,foreground,home,last_exit")
+	expect("capture child command", one.child.command[1], "vim")
+	expect("capture foreground pid", one.foreground.pgid, 41)
+	expect("capture ancestor count", #one.ancestors, 2)
+	expect("capture ancestor command", one.ancestors[2].command[1], "ssh")
+	expect("capture home", one.home, "/home/shady")
+	expect("capture last exit", captured.blocks.b2.process.last_exit.code, 3)
+	expect("capture blank home", state.is_null(captured.blocks.b3.process.home), true)
+	expect("capture blank home ancestors", #captured.blocks.b3.process.ancestors, 0)
+	expect("capture block reads", counts(capture_host, "block.process"), 3)
+	expect("capture publish", capture_host.publishes, 1)
+	pass("capture: whole process snapshot, nullable fields")
+end
+
+-- (f) One block's event re-reads that block and nothing else.
+do
+	capture_processes.b2 = make_process({ foreground = { command = { "tail", "-f", "log" } } })
+	clear_calls(capture_host)
+	capture_host.publishes = 0
+	capture_host.fire("terminal.process_changed", { block_id = "b2" })
+	advance(capture_host, 0.05)
+	expect("block event reads", counts(capture_host, "block.process"), 1)
+	expect("block event read id", capture_host.calls[1].args.block_id, "b2")
+	expect("block event session reads", counts(capture_host, "session.view"), 0)
+	expect("block event publishes", capture_host.publishes, 1)
+	local captured = snapshot(capture_host, config)
+	expect("block event applied", captured.blocks.b2.process.foreground.command[1], "tail")
+	pass("blocks: one event, one block re-read, one publish")
+end
+
+-- (g) An unchanged answer still publishes once; nothing is applied as a delta.
+do
+	clear_calls(capture_host)
+	capture_host.publishes = 0
+	capture_host.fire("terminal.child_exited", { block_id = "b1" })
+	advance(capture_host, 0.05)
+	expect("child exit reads", counts(capture_host, "block.process"), 1)
+	expect("child exit publishes", capture_host.publishes, 1)
+	pass("blocks: child_exited re-reads its block")
+end
+
+-- (h) The tick republishes unchanged state, so a reader can tell a live
+-- listener from a stopped one without any other signal.
+local function heartbeat_host(options)
+	options.views = options.views or { ["rex-s-0001"] = make_view(1, { seed_windows[1] }) }
+	options.dirs = { [tmp] = true }
+	return start(config, options)
+end
+
+do
+	local tick_host = heartbeat_host({ heartbeat_mtime = clock })
+	local first = snapshot(tick_host, config).published_at
+	clear_calls(tick_host)
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("tick publishes", tick_host.publishes, 1)
+	local second = snapshot(tick_host, config).published_at
+	if first == second then
+		fail("tick did not advance published_at")
+	end
+	expect("tick keeps running", tick_host.stopped, nil)
+	pass("tick: republishes unchanged state and advances published_at")
+end
+
+-- (i) A stale heartbeat ends the run with exit 3 and does not publish again.
+do
+	local tick_host = heartbeat_host({ heartbeat_mtime = clock - 31 })
+	snapshot(tick_host, config)
+	local before = snapshot(tick_host, config).published_at
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("stale heartbeat stop", tick_host.stopped, 3)
+	expect("stale heartbeat publish", tick_host.publishes, 0)
+	expect("stale heartbeat published_at", snapshot(tick_host, config).published_at, before)
+	pass("heartbeat: staleness exits 3 without publishing")
+end
+
+-- (j) A heartbeat the host cannot read never ends the run: three ticks, one
+-- warning, and no stop.
+do
+	local tick_host = heartbeat_host({})
+	tick_host.publishes = 0
+	advance(tick_host, 4.5)
+	expect("unreadable heartbeat stop", tick_host.stopped, nil)
+	expect("unreadable heartbeat publishes", tick_host.publishes, 3)
+	local warned = false
+	for _, line in ipairs(tick_host.logs) do
+		if line:find("heartbeat", 1, true) then
+			warned = true
+		end
+	end
+	expect("unreadable heartbeat warned", warned, true)
+	pass("heartbeat: unreadable stat keeps the listener up")
+end
+
+-- (l) BSD stat spells mtime differently; the fallback must read it.
+do
+	local tick_host = heartbeat_host({ heartbeat_mtime = clock, stat_style = "bsd" })
+	advance(tick_host, 1.5)
+	expect("bsd stat stop", tick_host.stopped, nil)
+	local used_fallback = false
+	for _, argv in ipairs(tick_host.execs or {}) do
+		if argv[1] == "stat" and argv[2] == "-f" then
+			used_fallback = true
+		end
+	end
+	expect("bsd stat fallback", used_fallback, true)
+	pass("heartbeat: BSD stat spelling is read")
+end
+
+-- (n) The tick stays aligned to its own interval: an event-driven publish
+-- does not postpone it.
+do
+	local tick_host = heartbeat_host({ heartbeat_mtime = clock })
+	tick_host.publishes = 0
+	tick_host.fire("session_view_changed", { session_id = "rex-s-0001", revision = 2 })
+	advance(tick_host, 0.05)
+	expect("aligned event publish", tick_host.publishes, 1)
+	advance(tick_host, 1.45)
+	expect("aligned tick publish", tick_host.publishes, 2)
+	pass("tick: event publishes do not move the tick")
+end
+
+-- (o) A failed seed leaves the file absent, then the next tick publishes an
+-- empty document rather than exiting.
+do
+	os.remove(state_path(config))
+	local tick_host = start(config, { views = {}, dirs = { [tmp] = true } })
+	local missing = io.open(state_path(config), "rb")
+	if missing ~= nil then
+		missing:close()
+		fail("a failed seed still wrote a state file")
+	end
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("failed seed tick publishes", tick_host.publishes, 1)
+	local document = snapshot(tick_host, config)
+	expect("failed seed sessions", keys(document.sessions), "")
+	expect("failed seed stopped", tick_host.stopped, nil)
+	pass("seed: a failed seed retries on the next tick")
+end
+
+os.time = real_time
+print("listener-script: done")
