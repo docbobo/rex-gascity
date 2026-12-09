@@ -315,6 +315,9 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	if op == "migrate" {
 		return runMigrate(ctx, rest, stdout, stderr, d)
 	}
+	if op == "listener" {
+		return runListenerDoctor(rest, stdout, stderr)
+	}
 	if op == "version" {
 		line, err := json.Marshal(versionReportFrom(currentBuildInfo(), buildVersion))
 		if err != nil {
@@ -908,4 +911,116 @@ func opGetMeta(ctx context.Context, p rppProvider, args []string, _ io.Reader, o
 
 func opRemoveMeta(ctx context.Context, p rppProvider, args []string, _ io.Reader, _ io.Writer) error {
 	return p.RemoveMeta(ctx, args[0], args[1])
+}
+
+// runListenerDoctor is `gc-runtime-rex listener --doctor [--dry-run|--fix]`,
+// the row behind pack/doctor/rex-listener/run.sh. It reports the listener
+// lifecycle per city and never changes the state document.
+//
+// Exit codes: 0 consistent or never used, 1 a fault, 2 the state cannot be read
+// or the arguments are wrong.
+func runListenerDoctor(args []string, stdout, stderr io.Writer) int {
+	opts := provider.ListenerDoctorOptions{}
+	for _, arg := range args {
+		switch arg {
+		case "--doctor":
+		case "--dry-run":
+			opts.DryRun = true
+		case "--fix":
+			opts.Fix = true
+		default:
+			fmt.Fprintf(stderr, "gc-runtime-rex: listener: unexpected argument %q\n", arg)
+			return exitUnknown
+		}
+	}
+	rep, err := provider.ListenerDoctor(opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: listener: %v\n", err)
+		return exitUnknown
+	}
+	reportListenerDoctor(rep, stdout, stderr)
+	switch {
+	case rep.Failed():
+		return exitUnknown
+	case rep.Faults() > 0:
+		return exitFail
+	default:
+		return exitOK
+	}
+}
+
+// reportListenerDoctor renders one verdict line, then one line per city. A row
+// names the process, the document, the heartbeat and the log size; a fault or
+// a fix is on its own line so the verdict stays readable.
+func reportListenerDoctor(rep provider.ListenerDoctorReport, stdout, stderr io.Writer) {
+	faults := rep.Faults()
+	cleared := rep.Cleared()
+	switch {
+	case rep.Failed():
+		fmt.Fprintln(stdout, "the listener state could not be read for every city")
+	case len(rep.Cities) == 0:
+		fmt.Fprintln(stdout, "no city state to inspect for a listener")
+	case cleared > 0 && rep.DryRun:
+		fmt.Fprintf(stdout, "%d city listener(s) have stale sidecars a fix would remove\n", cleared)
+	case cleared > 0 && rep.Fix:
+		fmt.Fprintf(stdout, "%d city listener(s) were cleared of stale sidecars\n", cleared)
+	case faults > 0:
+		fmt.Fprintf(stdout, "%d city listener(s) need attention\n", faults)
+	default:
+		fmt.Fprintln(stdout, "every city listener is consistent, or was never needed yet")
+	}
+	for _, c := range rep.Cities {
+		line := "city " + c.City + ":"
+		parts := make([]string, 0, 4)
+		if c.Pid != 0 {
+			state := "not running"
+			if c.Identity {
+				state = "running"
+			}
+			parts = append(parts, fmt.Sprintf("%s pid %d build %s", state, c.Pid, c.PidBuildID))
+		}
+		if c.Document {
+			parts = append(parts, "document "+listenerAge(c.DocumentAge)+" old")
+		} else {
+			parts = append(parts, "no document")
+		}
+		if c.HasHeartbeat {
+			parts = append(parts, "heartbeat "+listenerAge(c.HeartbeatAge)+" old")
+		} else {
+			parts = append(parts, "no heartbeat")
+		}
+		parts = append(parts, fmt.Sprintf("log %d bytes", c.LogBytes))
+		line += " " + strings.Join(parts, ", ")
+		fmt.Fprintln(stdout, line)
+		if c.Note != "" {
+			fmt.Fprintf(stdout, "city %s: %s\n", c.City, c.Note)
+		}
+		if c.Fault != "" {
+			fmt.Fprintf(stderr, "city %s: listener fault: %s\n", c.City, c.Fault)
+		}
+		if len(c.Cleared) > 0 {
+			verb := "cleared"
+			if rep.DryRun {
+				verb = "would clear"
+			}
+			fmt.Fprintf(stdout, "city %s: %s %s\n", c.City, verb, strings.Join(c.Cleared, ", "))
+		}
+		if c.LastLog != "" {
+			fmt.Fprintf(stderr, "city %s: last log line: %s\n", c.City, c.LastLog)
+		}
+		if c.Err != "" {
+			fmt.Fprintf(stderr, "city %s: %s\n", c.City, c.Err)
+		}
+	}
+	if rep.DryRun {
+		fmt.Fprintln(stdout, "run `gc doctor --fix` to remove stale listener sidecars")
+	}
+}
+
+// listenerAge renders a sidecar age for a doctor row.
+func listenerAge(d time.Duration) string {
+	if d < 0 {
+		return "-" + d.Round(100*time.Millisecond).String()
+	}
+	return d.Round(100 * time.Millisecond).String()
 }

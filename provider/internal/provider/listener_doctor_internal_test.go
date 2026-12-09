@@ -1,0 +1,183 @@
+package provider
+
+import (
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/docbobo/rex-gascity/internal/listenerstate"
+)
+
+// TestListenerDoctorReport drives the renderer input over three fixture cities:
+// never used, healthy and wedged. It asserts the three exit classes the pack
+// doctor row promises.
+func TestListenerDoctorReport(t *testing.T) {
+	base := migrateBase(t)
+	unusedDir := filepath.Join(base, "unused")
+	if err := os.MkdirAll(unusedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCityVersion(unusedDir, StateVersion); err != nil {
+		t.Fatal(err)
+	}
+
+	healthyDir := filepath.Join(base, "healthy")
+	startListenerFixture(t, healthyDir)
+
+	wedgedDir := filepath.Join(base, "wedged")
+	if err := writeCityVersion(wedgedDir, StateVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(wedgedDir, "listener"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A heartbeat with no pid record is the classic wedge: reads kept saying
+	// "still here" after the script died.
+	if err := os.WriteFile(filepath.Join(wedgedDir, "listener", "heartbeat"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, err := ListenerDoctor(ListenerDoctorOptions{})
+	if err != nil {
+		t.Fatalf("ListenerDoctor: %v", err)
+	}
+	if rep.Failed() {
+		t.Fatalf("unexpected read failure: %+v", rep.Cities)
+	}
+	byCity := map[string]ListenerCityDoctor{}
+	for _, c := range rep.Cities {
+		byCity[c.City] = c
+	}
+	if c, ok := byCity["unused"]; !ok || c.Fault != "" || c.Document || c.Pid != 0 {
+		t.Errorf("unused = %+v, want no fault and no sidecars", c)
+	}
+	if c := byCity["healthy"]; c.Fault != "" || !c.Document || !c.Identity {
+		t.Errorf("healthy = %+v, want a live listener and a document", c)
+	}
+	if c := byCity["wedged"]; c.Fault == "" {
+		t.Errorf("wedged = %+v, want a fault", c)
+	}
+	if got := rep.Faults(); got != 1 {
+		t.Errorf("Faults() = %d, want 1", got)
+	}
+}
+
+// TestListenerDoctorFixRemovesOnlyStaleSidecars is REQ-010: --fix drops the
+// sidecars of a city with no live listener and no fresh document, and never
+// touches state.json.
+func TestListenerDoctorFixRemovesOnlyStaleSidecars(t *testing.T) {
+	base := migrateBase(t)
+	dir := filepath.Join(base, "wedged")
+	if err := writeCityVersion(dir, StateVersion); err != nil {
+		t.Fatal(err)
+	}
+	listenerDir := filepath.Join(dir, "listener")
+	if err := os.MkdirAll(listenerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"heartbeat", "listener.log"} {
+		if err := os.WriteFile(filepath.Join(listenerDir, name), []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A stale pid file naming the test process (alive, not a listener).
+	if err := writeListenerPid(dir, os.Getpid(), "old-build"); err != nil {
+		t.Fatal(err)
+	}
+	document := listenerstate.State{
+		Schema:      listenerstate.SchemaV1,
+		BuildID:     "old-build",
+		PublishedAt: time.Now().Add(-time.Hour).UTC(),
+		Sessions:    map[string]listenerstate.Session{},
+		Blocks:      map[string]listenerstate.Block{},
+	}
+	raw, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(listenerstate.Path(dir), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dry, err := ListenerDoctor(ListenerDoctorOptions{Fix: true, DryRun: true})
+	if err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if len(dry.Cities) != 1 || len(dry.Cities[0].Cleared) == 0 {
+		t.Fatalf("dry run cleared nothing: %+v", dry.Cities)
+	}
+	if _, err := os.Stat(filepath.Join(listenerDir, "heartbeat")); err != nil {
+		t.Fatal("dry run removed a file")
+	}
+
+	fixed, err := ListenerDoctor(ListenerDoctorOptions{Fix: true})
+	if err != nil {
+		t.Fatalf("fix: %v", err)
+	}
+	if fixed.Faults() != 0 || fixed.Cleared() != 1 {
+		t.Fatalf("fix left faults=%d cleared=%d, want 0 and 1", fixed.Faults(), fixed.Cleared())
+	}
+	if len(fixed.Cities) != 1 || fixed.Cities[0].Err != "" {
+		t.Fatalf("fix = %+v", fixed.Cities)
+	}
+	for _, name := range []string{"listener.pid", "heartbeat", "listener.log"} {
+		if _, err := os.Stat(filepath.Join(listenerDir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s still present after --fix: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(listenerstate.Path(dir)); err != nil {
+		t.Errorf("--fix must never remove the document: %v", err)
+	}
+}
+
+// startListenerFixture seeds one healthy city: a live script, its pid file, a
+// fresh document and a heartbeat.
+func startListenerFixture(t *testing.T, dir string) {
+	t.Helper()
+	if err := writeCityVersion(dir, StateVersion); err != nil {
+		t.Fatal(err)
+	}
+	listenerDir := filepath.Join(dir, "listener")
+	if err := os.MkdirAll(listenerDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(listenerDir, "listener.lua")
+	if err := os.WriteFile(script, []byte("-- stand-in\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(listenerDir, "fixture-listener.sh")
+	if err := os.WriteFile(stub, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(stub, script)
+	if err := child.Start(); err != nil {
+		t.Fatalf("start fixture listener: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		_ = child.Wait()
+	})
+	if err := writeListenerPid(dir, child.Process.Pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(listenerDir, "heartbeat"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	document := listenerstate.State{
+		Schema:      listenerstate.SchemaV1,
+		BuildID:     testListenerBuildID,
+		PublishedAt: time.Now().UTC(),
+		Sessions:    map[string]listenerstate.Session{},
+		Blocks:      map[string]listenerstate.Block{},
+	}
+	raw, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(listenerstate.Path(dir), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

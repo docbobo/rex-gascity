@@ -42,6 +42,10 @@ binary=$bin_dir/gc-runtime-rex
 # Cache hit: exec immediately, no network, no stdout noise. Require a regular
 # file: a searchable directory also passes -x, and neither exec nor gc doctor's
 # fix can repair that state.
+# The provider resolves pack/listener/listener.lua through this pack root (plan
+# decision D8). It is exported before every exec so a cached binary and a
+# freshly installed one see the same pack.
+export GC_REX_PACK_DIR=$pack_dir
 if [ -f "$binary" ] && [ -x "$binary" ]; then
   exec "$binary" "$@"
 fi

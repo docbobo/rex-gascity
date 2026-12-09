@@ -79,7 +79,11 @@ so the file never claims a city has no sessions. A failed `session.view` or
 
 The listener exits with status 0, after one `rex.log("warn", ...)` line, when the
 heartbeat file's mtime is older than `GC_REX_LISTENER_STALE_AFTER` or cannot be
-read at all (missing and unreadable are stale by contract). It never republishes
+read at all (missing and unreadable are stale by contract). The provider is the
+one that keeps it alive: every read-only observation touches the heartbeat, and
+when the city stops being read the file goes stale and the script ends by
+itself. No one stops it, and a restart of the provider only has to start the
+next one. It never republishes
 after deciding to exit, so the last document stays as it was and its
 `published_at` freezes. That is the signal the reader's freshness bound reacts
 to.
@@ -95,11 +99,90 @@ deliberately much longer: it answers "is the provider still alive", not "is this
 document recent enough to serve". Keep `STALE_AFTER` above the tick and well
 above `MAX_AGE`; the defaults do that.
 
-## Not in this ticket
+## Who starts it
 
-Spawning the listener, the spawn lock, the provider's heartbeat touch loop, and
-retiring a previous build's script belong to the provider-side ticket. The
-provider reads live until that wiring lands, exactly as it does today
-(contract R5, R10). `pack/tests/listener-live.sh` is the opt-in live check
+Nobody starts the script by hand in a city. The provider starts it on demand
+from the read-only path: after the binding resolves, `GetLastActivity` and
+`IsAttached` (`provider/internal/provider/activity.go`,
+`provider/internal/provider/attach.go`) call
+`Provider.maybeSpawnListener` (`provider/internal/provider/listener_spawn.go`)
+for the one session that observation resolved. The spawn
+is fail-open: an error writes one `listener: spawn: ...` line to the provider's
+warnings and changes no answer, so a read never turns into an error because the
+script could not start.
+
+What the spawn does, in order:
+
+1. Does nothing while `GC_REX_LISTENER_SPAWN` is `0`, `false` or `off`
+   (case-insensitive; anything else, including a typo, keeps the feature on).
+2. Does nothing when the build has no identity (`version+revision`): a devel or
+   dirty build cannot trust a published document, so it never starts a
+   listener and never touches the heartbeat. It reads live, as before.
+3. Takes a non-blocking `flock` on `D/listener/spawn.lock`. The winner starts;
+   every loser returns immediately instead of waiting, so two simultaneous
+   reads start exactly one script.
+4. Retires a recorded listener of another build. Only a pid whose recorded
+   `/proc` start ticks still match and whose command line names `listener.lua`
+   is signalled (`SIGTERM`, then `SIGKILL` after 1 s); any other pid is dropped
+   from the record without a signal. A same-build listener that is alive is
+   kept.
+5. Starts `rex do -s session:<id> <script>` in its own session (`Setsid`), with
+   stdin from `/dev/null` and stdout and stderr appended to
+   `D/listener/listener.log`. It records `pid`, `build_id` and `start_ticks` in
+   `D/listener/listener.pid` before releasing the lock, so the next observation
+   sees the process it just started.
+
+The script path comes from `GC_REX_LISTENER_SCRIPT`, then
+`$GC_PACK_DIR/listener/listener.lua`, then
+`$GC_REX_PACK_DIR/listener/listener.lua`. A path that does not name an existing
+file means no spawn.
+
+The idle window the provider hands the script is `GC_REX_LISTENER_STALE_AFTER`
+(bare seconds): default `600`, clamped to `[60, 86400]`. The default is long
+enough that the listener outlives a quiet stretch between two `gc` commands and
+still exits on its own when the city goes unused; it is the answer to "the
+provider is gone", not to "this document is old" (that is `GC_REX_LISTENER_MAX_AGE`).
+
+## The heartbeat
+
+Every read-only observation touches `D/listener/heartbeat` (mtime only, no
+write) before it answers. That is the touch loop that keeps the script alive:
+the script exits when the heartbeat is older than its idle window, and the
+provider refreshes it on every read. With the spawn switch off nothing is
+touched, so a city that opted out leaves no sidecars behind.
+
+## What lives beside the document
+
+Everything is under `D/listener/`; nothing is written anywhere else.
+
+| File | Owner | Purpose |
+| --- | --- | --- |
+| `state.json` | the script | the published document (contract R8) |
+| `heartbeat` | the provider | mtime is the script's liveness input |
+| `listener.pid` | the provider | `pid`, `build_id`, `start_ticks` of the script it started |
+| `listener.log` | the script | stdout and stderr, appended |
+| `spawn.lock` | the provider | the election lock; empty |
+
+The pid file is a record, not an authority: the doctor (and the retirement
+step) re-check the pid's start ticks and command line before acting on it.
+
+## The doctor row
+
+`pack/doctor/rex-listener/` registers `gc doctor --check
+rex-gascity-runtime:rex-listener`; all behavior is `gc-runtime-rex listener
+--doctor [--dry-run|--fix]` (`provider/internal/provider/listener_doctor.go`).
+It walks every city state dir and reports, per city, the recorded process and
+whether it is really a listener of this build, the document and its age, the
+heartbeat, the log size and the last log line. Exit 0 when every city is
+consistent or never needed a listener, 1 on a fault (a pid that is not a live
+listener, a heartbeat with no pid, a document whose build disagrees with the
+pid record), 2 when the state cannot be read or the provider cannot be
+resolved.
+
+`gc doctor --fix` removes `listener.pid`, `heartbeat` and `listener.log` only
+for a city with no live listener **and** no fresh document. It never signals a
+process and never removes `state.json`; a second run removes nothing.
+
+`pack/tests/listener-live.sh` is the opt-in live check
 (`GC_REX_LISTENER_LIVE=1 REX_SESSION=session:<id>`); the deterministic driver is
 `pack/tests/check-listener-state.sh`.
