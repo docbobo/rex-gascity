@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -179,5 +180,93 @@ func TestIsAttachedReadsTheLiveViewWhenTheSnapshotPredatesThePane(t *testing.T) 
 	}
 	if !attached {
 		t.Fatal("IsAttached = false, want true: the live app owns the block in the active window")
+	}
+}
+
+// restartBetweenDocumentAndObservation builds the state a restart leaves
+// between the document's publication and the observation: the committed record
+// and the live view name the new pane, while the document published before the
+// restart still lists the retired pane under the same tab and pane label. The
+// retired block is gone from Rex, as it is after its pane closed.
+func restartBetweenDocumentAndObservation(t *testing.T) (*observationClient, *Binder, *MemoryStore, Binding, listenerstate.State) {
+	t.Helper()
+	client := newObservationClient()
+	client.Sessions = []rex.Session{{ID: "session:acme", Label: testLabel}}
+	client.View = rex.SessionView{
+		SessionID: "session:acme",
+		Label:     testLabel,
+		Windows: []rex.Window{{
+			ID:     "window:Indigo",
+			Label:  "Rig: Indigo",
+			Blocks: []rex.Block{{ID: "block:dog-2", Label: "dog-1"}},
+		}},
+	}
+	client.VanishedBlocks = map[rex.BlockID]bool{"block:dog-1": true}
+	store := NewMemoryStore()
+	committed := indigoBinding()
+	committed.BlockID = "block:dog-2"
+	committed.CreatedAt = time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	store.Save(committed)
+	binder := NewBinder(client, newBindingTable(store, NewMemoryMetaStore()), testLabel, testTown)
+	published := rex.SessionView{
+		SessionID: "session:acme",
+		Label:     testLabel,
+		Windows: []rex.Window{{
+			ID:     "window:Indigo",
+			Label:  "Rig: Indigo",
+			Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}},
+		}},
+	}
+	return client, binder, store, committed, listenerDocumentFor(published)
+}
+
+// TestSnapshotPassDoesNotSaveAnAdoptedBindingOverTheCommittedOne is the restart
+// case, not the document-miss case: the document still holds the retired pane
+// B1 while the committed record names the restarted pane B2. A snapshot resolve
+// may answer from B1, but it must not save the adopted binding over B2: the save
+// clears CreatedAt and sets Adopted, and the live retry's scan back to B2 would
+// preserve that loss, so Observe could no longer report B2's identity.
+func TestSnapshotPassDoesNotSaveAnAdoptedBindingOverTheCommittedOne(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []struct {
+		name string
+		mode ResolveMode
+	}{{"ResolveLive", ResolveLive}, {"ResolveFresh", ResolveFresh}} {
+		t.Run(mode.name, func(t *testing.T) {
+			client, binder, store, committed, document := restartBetweenDocumentAndObservation(t)
+			got, ok, err := binder.ResolveObserved(ctx,
+				ResolveRequest{Name: committed.Name, Mode: mode.mode},
+				newSnapshotViews(client, document))
+			if err != nil || !ok {
+				t.Fatalf("%s = %+v, %v; want the committed pane", mode.name, ok, err)
+			}
+			if !reflect.DeepEqual(got, committed) {
+				t.Errorf("%s returned %+v, want the committed binding %+v", mode.name, got, committed)
+			}
+			saved, present := store.Load(committed.Name)
+			if !present || !reflect.DeepEqual(saved, committed) {
+				t.Errorf("stored binding after %s = %+v, want the committed record %+v",
+					mode.name, saved, committed)
+			}
+		})
+	}
+}
+
+// TestSnapshotPassWritesNothingWhenTheLiveRetryFails pins the write itself: the
+// document's stale pane is the only pane the first pass can find, and the live
+// retry cannot answer. The committed record must survive untouched, not be
+// replaced by the adoption the snapshot pass would otherwise save.
+func TestSnapshotPassWritesNothingWhenTheLiveRetryFails(t *testing.T) {
+	ctx := context.Background()
+	client, binder, store, committed, document := restartBetweenDocumentAndObservation(t)
+	client.viewErr["session:acme"] = rex.ErrUnavailable
+	_, _, err := binder.ResolveObserved(ctx,
+		ResolveRequest{Name: committed.Name, Mode: ResolveLive},
+		newSnapshotViews(client, document))
+	if err == nil {
+		t.Fatal("ResolveLive error = nil, want the live read's failure")
+	}
+	if saved, present := store.Load(committed.Name); !present || !reflect.DeepEqual(saved, committed) {
+		t.Errorf("stored binding = %+v, want the committed record %+v untouched", saved, committed)
 	}
 }

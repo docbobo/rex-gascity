@@ -268,10 +268,13 @@ func (b *Binder) ResolveObserved(ctx context.Context, req ResolveRequest, vr vie
 // vr answered from a listener document, and false when vr is already live. A
 // published document can predate a pane (the listener has not ticked since a
 // start), so a miss in it is not evidence the pane is gone: only a live read may
-// report no pane and drop a binding (ADR-0043 R7). The memo is promoted in
-// place — its document and every cached answer are dropped — so the reads that
-// follow the resolve in the same observation are live too instead of replaying
-// the miss (attach.go, IsAttached).
+// report no pane and drop a binding (ADR-0043 R7). The same staleness forbids a
+// document pass from saving at all: it may hold a pane a restart retired, and
+// saving that adoption would overwrite the committed record of the pane that
+// replaced it. The memo is promoted in place — its document and every cached
+// answer are dropped — so the reads that follow the resolve in the same
+// observation are live too instead of replaying the miss (attach.go,
+// IsAttached).
 func liveRetryFor(vr viewReader) (viewReader, bool) {
 	v, ok := vr.(*opViews)
 	if !ok || !v.snapshot() {
@@ -293,28 +296,32 @@ func answersFromDocument(vr viewReader) bool {
 // address is re-scanned under the labels the record had (or the requested name
 // when nothing is cached), and a record whose pane cannot be found is deleted.
 func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionName) (Binding, bool, error) {
-	got, ok, err := b.resolveLivePass(ctx, vr, name, !answersFromDocument(vr))
-	if ok || err != nil || !answersFromDocument(vr) {
+	snapshot := answersFromDocument(vr)
+	got, ok, err := b.resolveLivePass(ctx, vr, name, snapshot)
+	if ok || err != nil || !snapshot {
 		return got, ok, err
 	}
 	// The document said no pane; repeat live before that answer drops the
 	// binding or reports the session stopped. The memo is promoted, so any
 	// later read in this observation is live too.
 	live, _ := liveRetryFor(vr)
-	return b.resolveLivePass(ctx, live, name, true)
+	return b.resolveLivePass(ctx, live, name, false)
 }
 
-// resolveLivePass is one resolveLive attempt. mayDrop permits the deletion of a
-// stale record; a snapshot pass runs with it false so the live retry still sees
-// the record it is meant to revalidate.
-func (b *Binder) resolveLivePass(ctx context.Context, vr viewReader, name SessionName, mayDrop bool) (Binding, bool, error) {
+// resolveLivePass is one resolveLive attempt. snapshot marks a pass over a
+// published document, which may predate a restart: such a pass writes nothing
+// (no stale-record drop, no adoption save) and does not settle an adoption, so
+// the live retry still sees the record it is meant to revalidate and the pane
+// that replaced it.
+func (b *Binder) resolveLivePass(ctx context.Context, vr viewReader, name SessionName, snapshot bool) (Binding, bool, error) {
+	mayWrite := !snapshot
 	cands, err := b.lookup(name)
 	if err != nil {
 		return Binding{}, false, err
 	}
 	if len(cands) == 0 {
 		// Nothing cached: fall back to the label scan a fresh resolve performs.
-		bd, ok, err := b.resolveFreshPass(ctx, vr, name, nil, mayDrop)
+		bd, ok, err := b.resolveFreshPass(ctx, vr, name, nil, snapshot)
 		if err != nil || !ok {
 			return Binding{}, false, err
 		}
@@ -331,12 +338,12 @@ func (b *Binder) resolveLivePass(ctx context.Context, vr viewReader, name Sessio
 		if !ok {
 			// The stored address is stale; rediscover the pane under the
 			// labels it had, so a recreated instance still counts as alive.
-			if got, ok, err = b.findLive(ctx, vr, bd.Name, scanPolicy{record: bd, save: true}); err != nil {
+			if got, ok, err = b.findLive(ctx, vr, bd.Name, scanPolicy{record: bd, save: mayWrite, snapshot: snapshot}); err != nil {
 				return Binding{}, false, err
 			}
 		}
 		if !ok {
-			if mayDrop {
+			if mayWrite {
 				b.dropStaleIfUnchanged(bd)
 			}
 			continue
@@ -409,8 +416,9 @@ func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Bin
 // and leaves the stored binding alone. A name with no pane is reported as false
 // with a nil error.
 func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string) (Binding, bool, error) {
-	got, ok, err := b.resolveFreshPass(ctx, vr, name, startEnv, !answersFromDocument(vr))
-	if ok || err != nil || !answersFromDocument(vr) {
+	snapshot := answersFromDocument(vr)
+	got, ok, err := b.resolveFreshPass(ctx, vr, name, startEnv, snapshot)
+	if ok || err != nil || !snapshot {
 		return got, ok, err
 	}
 	// The document does not hold the pane; only a live read may drop its
@@ -418,12 +426,13 @@ func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionNa
 	// the view read that follows the resolve (attach.go, IsAttached) sees the
 	// live session instead of the document's miss.
 	live, _ := liveRetryFor(vr)
-	return b.resolveFreshPass(ctx, live, name, startEnv, true)
+	return b.resolveFreshPass(ctx, live, name, startEnv, false)
 }
 
-// resolveFreshPass is one resolveFresh attempt. mayDrop has the meaning it has
+// resolveFreshPass is one resolveFresh attempt. snapshot has the meaning it has
 // in resolveLivePass.
-func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string, mayDrop bool) (Binding, bool, error) {
+func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string, snapshot bool) (Binding, bool, error) {
+	mayWrite := !snapshot
 	var stale []Binding
 	var hint Binding
 	cands, err := b.lookup(name)
@@ -433,8 +442,11 @@ func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name Sessi
 	for _, bd := range cands {
 		if !matchesName(bd, name) {
 			// The record stored under this key answers to a different name:
-			// drop the key, never the record's own name.
-			_ = b.store.Drop(name)
+			// drop the key, never the record's own name. A snapshot pass
+			// writes nothing, so the live retry performs this drop.
+			if mayWrite {
+				_ = b.store.Drop(name)
+			}
 			continue
 		}
 		got, ok, err := b.revalidate(ctx, vr, bd)
@@ -456,13 +468,13 @@ func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name Sessi
 	if startEnv == nil && hint.Name != "" {
 		scanName, record = hint.Name, hint
 	}
-	got, ok, err := b.findLive(ctx, vr, scanName, scanPolicy{record: record, startEnv: startEnv, save: true})
+	got, ok, err := b.findLive(ctx, vr, scanName, scanPolicy{record: record, startEnv: startEnv, save: mayWrite, snapshot: snapshot})
 	if err != nil {
 		// Rex could not answer the scan: keep the stale records so a retry
 		// still sees that a binding existed.
 		return Binding{}, false, err
 	}
-	if mayDrop {
+	if mayWrite {
 		for _, bd := range stale {
 			if !ok || bd.Name != got.Name { // scan already rewrote got.Name
 				b.dropStaleIfUnchanged(bd)
@@ -569,8 +581,15 @@ type scanPolicy struct {
 	// startEnv is the projected start env for a fresh Start. When it is set,
 	// it wins over the record labels and supplies the legacy labels.
 	startEnv map[string]string
-	// save records an adopted pane. A read op leaves it false.
+	// save records an adopted pane. A read op and a snapshot pass leave it
+	// false: a published document can predate a restart, and saving its stale
+	// pane would replace the committed record of the pane that replaced it.
 	save bool
+	// snapshot marks a traversal of a published document rather than a live
+	// view. A document that predates a restart still lists the retired pane,
+	// so a pane whose block is not the record's own is not found: only the
+	// live pass may settle (and save) an adoption.
+	snapshot bool
 }
 
 // resolvedLabels is the label candidate set one scan tries for a name.
@@ -748,6 +767,13 @@ func (b *Binder) findInView(name SessionName, lbl resolvedLabels, pol scanPolicy
 		return false
 	}
 	accept := func(tab string, w rex.Window, blk rex.Block) (Binding, bool) {
+		if pol.snapshot && pol.record.BlockID != "" && pol.record.BlockID != blk.ID {
+			// The document may predate a restart: this pane is either the
+			// retired one or its unrecorded replacement, and only a live read
+			// can tell. Report no pane so the resolve repeats live, where the
+			// adoption is settled and saved.
+			return Binding{}, false
+		}
 		bd := Binding{
 			Name:         name,
 			SessionID:    sid,
