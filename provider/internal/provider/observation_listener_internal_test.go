@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/docbobo/rex-gascity/internal/listenerstate"
 	"github.com/docbobo/rex-gascity/internal/rex"
@@ -145,4 +146,38 @@ func TestResolveFreshFallsBackWhenSnapshotPredatesThePane(t *testing.T) {
 		t.Fatalf("binding kept = %v, err = %v; want kept: a snapshot miss must not drop it", kept, err)
 	}
 	wantOpReads(t, "is-attached snapshot miss", client.counts(bd.SessionID), opReadCounts{views: 1})
+}
+
+// TestIsAttachedReadsTheLiveViewWhenTheSnapshotPredatesThePane is the CodeRabbit
+// follow-up on docbobo/rex-gascity#370: the resolve falls back to a live read
+// when the accepted document predates the pane, so IsAttached's own view read
+// must be live too. Replaying the document's rex.ErrNotFound answered an error
+// even though the live app owns the pane.
+func TestIsAttachedReadsTheLiveViewWhenTheSnapshotPredatesThePane(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	client, p, _ := listenerTestProvider(t, dir)
+	if err := p.StartNew(ctx, observationName, Config{Argv: []string{"claude"}}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	bd, ok := mustBinding(t)(p.Binding(observationName))
+	if !ok {
+		t.Fatal("no binding after Start")
+	}
+	observationAttachApp(t, client.Fake, bd)
+
+	// The listener has not ticked since the pane started: the document holds no
+	// session at all.
+	st := listenerStateFromViews(nil)
+	st.PublishedAt = time.Now().UTC()
+	writeListenerJSON(t, dir, st)
+	client.reset()
+
+	attached, err := p.IsAttached(ctx, string(observationName))
+	if err != nil {
+		t.Fatalf("IsAttached: %v", err)
+	}
+	if !attached {
+		t.Fatal("IsAttached = false, want true: the live app owns the block in the active window")
+	}
 }

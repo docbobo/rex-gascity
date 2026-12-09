@@ -66,6 +66,19 @@ func (v *opViews) SessionView(ctx context.Context, sid rex.SessionID) (rex.Sessi
 	return view, err
 }
 
+// snapshot reports whether this memo answers structure from a listener document,
+// which a live retry must replace.
+func (v *opViews) snapshot() bool { return v.snap != nil }
+
+// promote drops the listener document and every answer it cached, so the rest of
+// the observation reads the live client. A document can predate a pane
+// (ADR-0043 R7), so after a snapshot miss the later view read in the same
+// observation (IsAttached, attach.go) must not replay that miss.
+func (v *opViews) promote() {
+	v.snap = nil
+	clear(v.m)
+}
+
 // cachedRunningLife answers the pane's process state from the document when it
 // vouches for it. A live memo holds no snapshot and answers nothing, so every
 // mutating path reads live.
