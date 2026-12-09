@@ -73,3 +73,4 @@ live in the `AGENTS.md` files.
 | [0041](0041-the-rex-label-module-owns-every-grammar.md) | The Rex label module owns every grammar | Accepted |
 | [0042](0042-dedupe-session-views-per-observation.md) | One `SessionView` per addressed session id per observation | Accepted |
 | [0043](0043-a-per-city-listener-publishes-rex-state-to-a-file.md) | A per-city listener publishes Rex state to a file | Accepted |
+| [0044](0044-the-listener-document-answers-read-only-observations.md) | The listener document answers read-only observations, and only a running reading is reused | Accepted |

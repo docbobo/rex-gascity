@@ -21,7 +21,7 @@ import (
 // last-requested claim, not a heartbeat, so it errs toward true. A Rex transport
 // error is returned as is, so the op exits non-zero rather than answering false.
 func (p *Provider) IsAttached(ctx context.Context, name string) (bool, error) {
-	views := newOpViews(p.client)
+	views := p.readObservationViews()
 	binding, ok, err := p.binder.ResolveObserved(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh}, views)
 	if err != nil {
 		return false, err

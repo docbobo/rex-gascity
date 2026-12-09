@@ -113,6 +113,15 @@ func versionReportFrom(bi *debug.BuildInfo, override string) versionReport {
 	return rep
 }
 
+// listenerBuildIDFrom is the build identity the published listener document
+// must carry for this binary to trust it: <version>+<7-char revision>, empty
+// for a devel or dirty build. package main owns the version stamp, so the
+// provider takes the resolved id as an option (provider.ListenerBuildID keeps
+// the one format rule).
+func listenerBuildIDFrom(rep versionReport) string {
+	return provider.ListenerBuildID(rep.Version, rep.Revision, rep.Modified)
+}
+
 func main() {
 	// gc cancels a start by sending SIGTERM to the adapter's process group and
 	// force-kills the group after 2 s (gc internal/runtime/exec/exec.go;
@@ -358,7 +367,11 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 		t.record(stderr, line)
 		return exitFail
 	}
-	opts := append([]provider.Option{provider.WithNamespace(ns), provider.WithWarnings(stderr)}, d.providerOptions...)
+	opts := append([]provider.Option{
+		provider.WithNamespace(ns),
+		provider.WithWarnings(stderr),
+		provider.WithListenerBuildID(listenerBuildIDFrom(versionReportFrom(currentBuildInfo(), buildVersion))),
+	}, d.providerOptions...)
 	prov := provider.New(city, d.newClient(), opts...)
 
 	var out bytes.Buffer

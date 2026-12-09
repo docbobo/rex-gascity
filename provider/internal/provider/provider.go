@@ -213,6 +213,11 @@ type Provider struct {
 	// a refused copy_files destination). It is stderr in production; tests can
 	// capture it with WithWarnings.
 	warn io.Writer
+
+	// listenerBuildID is the identity the published listener document must
+	// carry to be trusted (WithListenerBuildID). Empty means "no identity":
+	// every observation reads live.
+	listenerBuildID string
 }
 
 // Option configures a Provider.
@@ -244,6 +249,15 @@ func WithNamespace(ns Namespace) Option {
 	return func(p *Provider) {
 		applyNamespace(ns)(p)
 	}
+}
+
+// WithListenerBuildID sets the build identity the published listener document
+// must carry to be trusted: <version>+<7-char revision> (see listenerBuildID).
+// An empty id means "no identity": every observation reads live. package main
+// resolves it from its own version report, so the provider never recomputes a
+// build identity it does not own (plan decision D2).
+func WithListenerBuildID(id string) Option {
+	return func(p *Provider) { p.listenerBuildID = id }
 }
 
 // applyNamespace installs ns's state dirs and labels on p. It is the single
@@ -404,7 +418,9 @@ func (p *Provider) StartNew(ctx context.Context, name string, cfg Config) error 
 				return fmt.Errorf("%w: %s", ErrFreshCollision, name)
 			}
 		}
-		running, err := p.IsRunning(ctx, name)
+		// Start is a mutating path, so its liveness pre-check reads live: a
+		// stale "not running" would launch a second process into the same name.
+		running, err := p.isRunningLive(ctx, name)
 		if err != nil {
 			return err
 		}
@@ -594,11 +610,24 @@ func (p *Provider) Stop(ctx context.Context, name string) error {
 // IsRunning reports whether the agent's program is still running. It is
 // alias-aware: a rig-qualified name is running while any instance bound to it
 // is alive. An agent with no pane is not running.
+//
+// It is a read-only observation, so it may answer from the listener document.
+// A mutating caller must use isRunningLive instead: its answer gates a launch or
+// a kill, where a stale reading is not a read cost but a wrong action.
 func (p *Provider) IsRunning(ctx context.Context, name string) (bool, error) {
 	// The memo spans the resolve only: the liveness read (BlockProcess) cannot
 	// be answered by a view, and a stale-record rescan reads the same session
 	// id twice.
-	views := newOpViews(p.client)
+	return p.isRunning(ctx, name, p.readObservationViews())
+}
+
+// isRunningLive is IsRunning with a live-only memo, for the mutating paths that
+// ask the same question before they act (Start's already-running check).
+func (p *Provider) isRunningLive(ctx context.Context, name string) (bool, error) {
+	return p.isRunning(ctx, name, newOpViews(p.client))
+}
+
+func (p *Provider) isRunning(ctx context.Context, name string, views *opViews) (bool, error) {
 	_, ok, err := p.binder.ResolveObserved(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveLive}, views)
 	return ok, err
 }

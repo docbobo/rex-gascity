@@ -264,22 +264,49 @@ func (b *Binder) ResolveObserved(ctx context.Context, req ResolveRequest, vr vie
 	}
 }
 
+// liveRetryFor returns a live-only memo to repeat a negative resolution with
+// when vr answered from a listener document, and false when vr is already live.
+// A published document can predate a pane (the listener has not ticked since a
+// start), so a miss in it is not evidence the pane is gone: only a live read may
+// report no pane and drop a binding (ADR-0043 R7).
+func (b *Binder) liveRetryFor(vr viewReader) (*opViews, bool) {
+	v, ok := vr.(*opViews)
+	if !ok || v.snap == nil {
+		return nil, false
+	}
+	return newOpViews(b.client), true
+}
+
 // resolveLive returns the first stored binding that answers to name whose pane
 // is alive. Each candidate is checked against the session view; a stale
 // address is re-scanned under the labels the record had (or the requested name
 // when nothing is cached), and a record whose pane cannot be found is deleted.
 func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionName) (Binding, bool, error) {
+	live, snapshot := b.liveRetryFor(vr)
+	got, ok, err := b.resolveLivePass(ctx, vr, name, !snapshot)
+	if ok || err != nil || !snapshot {
+		return got, ok, err
+	}
+	// The document said no pane; repeat live before that answer drops the
+	// binding or reports the session stopped.
+	return b.resolveLivePass(ctx, live, name, true)
+}
+
+// resolveLivePass is one resolveLive attempt. mayDrop permits the deletion of a
+// stale record; a snapshot pass runs with it false so the live retry still sees
+// the record it is meant to revalidate.
+func (b *Binder) resolveLivePass(ctx context.Context, vr viewReader, name SessionName, mayDrop bool) (Binding, bool, error) {
 	cands, err := b.lookup(name)
 	if err != nil {
 		return Binding{}, false, err
 	}
 	if len(cands) == 0 {
 		// Nothing cached: fall back to the label scan a fresh resolve performs.
-		bd, ok, err := b.resolveFresh(ctx, vr, name, nil)
+		bd, ok, err := b.resolveFreshPass(ctx, vr, name, nil, mayDrop)
 		if err != nil || !ok {
 			return Binding{}, false, err
 		}
-		return b.liveOnly(ctx, bd)
+		return b.liveOnly(ctx, vr, bd)
 	}
 	for _, bd := range cands {
 		if !matchesName(bd, name) {
@@ -297,10 +324,12 @@ func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionNam
 			}
 		}
 		if !ok {
-			b.dropStaleIfUnchanged(bd)
+			if mayDrop {
+				b.dropStaleIfUnchanged(bd)
+			}
 			continue
 		}
-		if got, ok, err = b.liveOnly(ctx, got); err != nil || ok {
+		if got, ok, err = b.liveOnly(ctx, vr, got); err != nil || ok {
 			return got, ok, err
 		}
 	}
@@ -309,8 +338,20 @@ func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionNam
 
 // liveOnly reports bd with true when its pane still has a live terminal. A pane
 // Rex no longer knows has exited and closed its block, so it is not alive. The
-// read and its error policy are readPaneLife's (panelive.go).
-func (b *Binder) liveOnly(ctx context.Context, bd Binding) (Binding, bool, error) {
+// read and its error policy are readPaneLife's (panelive.go), except that a
+// read-only observation may answer from its accepted snapshot first. Only a
+// cached "running" is used (D1): a missing or dead cached reading is not a
+// liveness decision, so the live read still happens.
+func (b *Binder) liveOnly(ctx context.Context, vr viewReader, bd Binding) (Binding, bool, error) {
+	if src, ok := vr.(paneLifeSource); ok {
+		if life, ok := src.cachedRunningLife(bd.SessionID, bd.BlockID); ok {
+			alive, err := life.alive()
+			if err != nil || !alive {
+				return Binding{}, false, err
+			}
+			return bd, true, nil
+		}
+	}
 	alive, err := readPaneLife(ctx, b.client, bd.SessionID, bd.BlockID).alive()
 	if err != nil || !alive {
 		return Binding{}, false, err
@@ -356,6 +397,19 @@ func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Bin
 // and leaves the stored binding alone. A name with no pane is reported as false
 // with a nil error.
 func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string) (Binding, bool, error) {
+	live, snapshot := b.liveRetryFor(vr)
+	got, ok, err := b.resolveFreshPass(ctx, vr, name, startEnv, !snapshot)
+	if ok || err != nil || !snapshot {
+		return got, ok, err
+	}
+	// The document does not hold the pane; only a live read may drop its
+	// binding or answer that the session is absent.
+	return b.resolveFreshPass(ctx, live, name, startEnv, true)
+}
+
+// resolveFreshPass is one resolveFresh attempt. mayDrop has the meaning it has
+// in resolveLivePass.
+func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string, mayDrop bool) (Binding, bool, error) {
 	var stale []Binding
 	var hint Binding
 	cands, err := b.lookup(name)
@@ -394,9 +448,11 @@ func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionNa
 		// still sees that a binding existed.
 		return Binding{}, false, err
 	}
-	for _, bd := range stale {
-		if !ok || bd.Name != got.Name { // scan already rewrote got.Name
-			b.dropStaleIfUnchanged(bd)
+	if mayDrop {
+		for _, bd := range stale {
+			if !ok || bd.Name != got.Name { // scan already rewrote got.Name
+				b.dropStaleIfUnchanged(bd)
+			}
 		}
 	}
 	return got, ok, nil

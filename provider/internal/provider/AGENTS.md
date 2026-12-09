@@ -33,6 +33,10 @@ parity docs were retired.
   edit one without Boris's written approval.
 - The provider answers `unknown`, never `dead`, when it cannot be sure of agent
   liveness (`agentsnapshot.go`).
+- `readObservationViews` is the one constructor a read-only observation calls
+  (`listenerviews.go`); a mutating path constructs `newOpViews(p.client)` so its
+  reads stay live (ADR-0044). A new read op picks its memo deliberately, and a
+  new mutating caller of `is-running` uses `isRunningLive`.
 
 ## Tests
 

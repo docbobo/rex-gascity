@@ -63,7 +63,7 @@ func (p *Provider) GetLastActivity(ctx context.Context, name string) (LastActivi
 	// The memo spans the resolve only: the program status (BlockProgramStatus)
 	// is a separate record, and a stale-record rescan reads the same session id
 	// twice.
-	views := newOpViews(p.client)
+	views := p.readObservationViews()
 	binding, ok, err := p.binder.ResolveObserved(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh}, views)
 	if err != nil {
 		return LastActivity{}, err
