@@ -361,10 +361,9 @@ function M.run(config)
 	rex.on("terminal.child_exited", mark_blocks)
 
 	-- Heartbeat: the provider touches the file; the listener exits when it stops
-	-- being touched. An unreadable stat is not evidence of death, so the run
-	-- continues and publishes, which still proves it is alive.
-	local heartbeat_warned = false
-
+	-- being touched. A missing or unreadable file is stale by contract
+	-- (`docs/listener.md`, "How it ends"), so the run ends instead of
+	-- watching forever.
 	local function heartbeat_mtime()
 		local result = rex.exec({ "stat", "-c", "%Y", config.heartbeat })
 		if result == nil or result.code ~= 0 then
@@ -384,19 +383,23 @@ function M.run(config)
 	rex.every(config.tick_ms / 1000, function()
 		local mtime = heartbeat_mtime()
 		if mtime == nil then
-			if not heartbeat_warned then
-				heartbeat_warned = true
-				rex.log("warn", "listener: the provider heartbeat could not be read; keeping the listener up")
-			end
-		elseif os.time() - mtime > config.stale_after then
+			rex.log("warn", "listener: the provider heartbeat is missing or unreadable; exiting")
+			rex.stop(0)
+			return
+		end
+		if os.time() - mtime > config.stale_after then
 			rex.log("warn", "listener: the provider heartbeat is stale; exiting")
-			rex.stop(3)
+			rex.stop(0)
 			return
 		end
 		if not seeded then
 			seeded = seed()
 		end
-		publish()
+		-- A failed seed retries on the next tick; an empty document is never
+		-- published, because it would claim a city with no sessions.
+		if seeded then
+			publish()
+		end
 	end)
 end
 

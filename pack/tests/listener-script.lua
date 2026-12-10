@@ -588,35 +588,44 @@ do
 	pass("tick: republishes unchanged state and advances published_at")
 end
 
--- (i) A stale heartbeat ends the run with exit 3 and does not publish again.
+-- (i) A stale heartbeat ends the run with exit 0 and does not publish again.
 do
 	local tick_host = heartbeat_host({ heartbeat_mtime = clock - 31 })
 	snapshot(tick_host, config)
 	local before = snapshot(tick_host, config).published_at
 	tick_host.publishes = 0
 	advance(tick_host, 1.5)
-	expect("stale heartbeat stop", tick_host.stopped, 3)
+	expect("stale heartbeat stop", tick_host.stopped, 0)
 	expect("stale heartbeat publish", tick_host.publishes, 0)
 	expect("stale heartbeat published_at", snapshot(tick_host, config).published_at, before)
-	pass("heartbeat: staleness exits 3 without publishing")
-end
-
--- (j) A heartbeat the host cannot read never ends the run: three ticks, one
--- warning, and no stop.
-do
-	local tick_host = heartbeat_host({})
-	tick_host.publishes = 0
-	advance(tick_host, 4.5)
-	expect("unreadable heartbeat stop", tick_host.stopped, nil)
-	expect("unreadable heartbeat publishes", tick_host.publishes, 3)
-	local warned = false
+	local warnings = 0
 	for _, line in ipairs(tick_host.logs) do
 		if line:find("heartbeat", 1, true) then
-			warned = true
+			warnings = warnings + 1
 		end
 	end
-	expect("unreadable heartbeat warned", warned, true)
-	pass("heartbeat: unreadable stat keeps the listener up")
+	expect("stale heartbeat warnings", warnings, 1)
+	pass("heartbeat: staleness exits 0 without publishing")
+end
+
+-- (j) A heartbeat the host cannot read is stale by contract: one warning line,
+-- exit 0, and no publish after it.
+do
+	local tick_host = heartbeat_host({})
+	local before = snapshot(tick_host, config).published_at
+	tick_host.publishes = 0
+	advance(tick_host, 3)
+	expect("missing heartbeat stop", tick_host.stopped, 0)
+	expect("missing heartbeat publish", tick_host.publishes, 0)
+	expect("missing heartbeat published_at", snapshot(tick_host, config).published_at, before)
+	local warnings = 0
+	for _, line in ipairs(tick_host.logs) do
+		if line:find("heartbeat", 1, true) then
+			warnings = warnings + 1
+		end
+	end
+	expect("missing heartbeat warnings", warnings, 1)
+	pass("heartbeat: a missing heartbeat exits 0 after one warning")
 end
 
 -- (l) BSD stat spells mtime differently; the fallback must read it.
@@ -647,23 +656,158 @@ do
 	pass("tick: event publishes do not move the tick")
 end
 
--- (o) A failed seed leaves the file absent, then the next tick publishes an
--- empty document rather than exiting.
+-- (o) A failed seed publishes nothing; the next tick retries and publishes the
+-- complete document once the view is available.
 do
 	os.remove(state_path(config))
-	local tick_host = start(config, { views = {}, dirs = { [tmp] = true } })
+	local retry_host = start(config, {
+		views = {},
+		heartbeat_mtime = clock,
+		dirs = { [tmp] = true },
+	})
+	retry_host.publishes = 0
+	advance(retry_host, 1.5)
 	local missing = io.open(state_path(config), "rb")
 	if missing ~= nil then
 		missing:close()
-		fail("a failed seed still wrote a state file")
+		fail("a failed seed published an empty document")
 	end
-	tick_host.publishes = 0
-	advance(tick_host, 1.5)
-	expect("failed seed tick publishes", tick_host.publishes, 1)
-	local document = snapshot(tick_host, config)
-	expect("failed seed sessions", keys(document.sessions), "")
-	expect("failed seed stopped", tick_host.stopped, nil)
-	pass("seed: a failed seed retries on the next tick")
+	expect("failed seed publishes nothing", retry_host.publishes, 0)
+	retry_host.views["rex-s-0001"] = make_view(4, { seed_windows[1] })
+	advance(retry_host, 1.5)
+	expect("recovered seed publishes", retry_host.publishes, 1)
+	local document = snapshot(retry_host, config)
+	expect("recovered seed session keys", keys(document.sessions), "rex-s-0001")
+	expect("recovered seed stopped", retry_host.stopped, nil)
+	pass("seed: a failed seed retries without publishing an empty document")
+end
+
+-- (m) A publish that cannot write its temporary file leaves no file behind,
+-- logs a warning and keeps the run alive.
+do
+	local frozen = tmp .. "/frozen"
+	local frozen_config = {
+		session = config.session,
+		state_dir = frozen,
+		heartbeat = frozen .. "/heartbeat",
+		build_id = config.build_id,
+		tick_ms = config.tick_ms,
+		stale_after = config.stale_after,
+	}
+	local frozen_host = start(frozen_config, {
+		views = { ["rex-s-0001"] = make_view(1, { seed_windows[1] }) },
+		processes = seed_processes,
+		heartbeat_mtime = clock,
+		dirs = { [frozen] = true },
+	})
+	frozen_host.fire("session_view_changed", { session_id = "rex-s-0001", revision = 2 })
+	advance(frozen_host, 3)
+	expect("blocked publish stops", frozen_host.stopped, nil)
+	local exists = io.open(frozen .. "/listener/state.json", "rb")
+	if exists ~= nil then
+		exists:close()
+		fail("a blocked publish created a state file")
+	end
+	local warned = false
+	for _, line in ipairs(frozen_host.logs) do
+		if line:find("publish failed", 1, true) then
+			warned = true
+		end
+	end
+	expect("blocked publish warned", warned, true)
+	pass("publish: a failed publish warns and keeps the run alive")
+end
+
+-- (k) The document the listener writes has the same key sets as the committed
+-- fixture: a schema change in either one has to change this case.
+local function first_entry(t)
+	local names = {}
+	for name in pairs(t) do
+		names[#names + 1] = name
+	end
+	table.sort(names)
+	return t[names[1]]
+end
+
+-- A view and process set that earlier cases have not rewritten.
+local function fresh_options()
+	return {
+		views = {
+			["rex-s-0001"] = make_view(7, {
+				make_window("win-1", "main", { make_block("b1", "shell"), make_block("b2", "logs") }),
+			}),
+		},
+		processes = { b1 = make_process(), b2 = make_process() },
+		heartbeat_mtime = clock,
+		dirs = { [tmp] = true },
+	}
+end
+
+do
+	local fixture = assert(state.decode(read(repo .. "/testdata/listener-state/state.v1.json")))
+	local shape_host = start(config, fresh_options())
+	local doc = snapshot(shape_host, config)
+	expect("fixture envelope keys", keys(doc), keys(fixture))
+	local session = doc.sessions["rex-s-0001"]
+	local fixture_session = fixture.sessions["rex-s-0001"]
+	if session == nil or fixture_session == nil then
+		fail("fixture comparison: the configured session is missing on one side")
+	end
+	expect("fixture session keys", keys(session), keys(fixture_session))
+	expect("fixture window keys", keys(session.windows[1]), keys(fixture_session.windows[1]))
+	expect("fixture layer keys", keys(session.windows[1].layers[1]), keys(fixture_session.windows[1].layers[1]))
+	expect("fixture block ref keys", keys(session.windows[1].layers[1].blocks[1]), keys(fixture_session.windows[1].layers[1].blocks[1]))
+	local entry = first_entry(doc.blocks)
+	local fixture_entry = first_entry(fixture.blocks)
+	expect("fixture block keys", keys(entry), keys(fixture_entry))
+	expect("fixture process keys", keys(entry.process), keys(fixture_entry.process))
+	pass("fixture: envelope, session and block key sets match state.v1.json")
+end
+
+-- (p) A publish is a rename: the temporary file is gone afterwards, after the
+-- seed publish and after a tick publish.
+do
+	local tmp_path = config.state_dir .. "/listener/state.json.tmp"
+	local shape_host = start(config, fresh_options())
+	local function no_temp(label)
+		local leftover = io.open(tmp_path, "rb")
+		if leftover ~= nil then
+			leftover:close()
+			fail(label .. " left state.json.tmp behind")
+		end
+	end
+	no_temp("the seed publish")
+	shape_host.heartbeat_mtime = clock
+	advance(shape_host, 1.5)
+	no_temp("a tick publish")
+	pass("publish: no state.json.tmp survives a publish")
+end
+
+-- (q) Once the run ends the last document stays as it was: it still decodes
+-- and published_at does not move, even though the wall clock moves on.
+do
+	local frozen_config = {
+		session = config.session,
+		state_dir = config.state_dir,
+		heartbeat = config.heartbeat,
+		build_id = config.build_id,
+		tick_ms = config.tick_ms,
+		stale_after = config.stale_after,
+	}
+	local stop_host = start(frozen_config, fresh_options())
+	local before_text = read(state_path(frozen_config))
+	local before = snapshot(stop_host, frozen_config).published_at
+	-- The provider stops touching the heartbeat, so the next tick ends the run.
+	stop_host.heartbeat_mtime = clock - 31
+	advance(stop_host, 1.5)
+	expect("stopped exit code", stop_host.stopped, 0)
+	advance(stop_host, 60)
+	local after, after_text = snapshot(stop_host, frozen_config)
+	expect("stopped published_at", after.published_at, before)
+	if after_text ~= before_text then
+		fail("a stopped listener rewrote the document")
+	end
+	pass("stop: a stopped listener leaves the last document untouched")
 end
 
 os.time = real_time
