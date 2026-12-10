@@ -145,21 +145,26 @@ provider is gone", not to "this document is old" (that is `GC_REX_LISTENER_MAX_A
 
 ## The heartbeat
 
-The heartbeat file's body is the provider's build id, one line
-(`<build_id>\n`, the value of `GC_REX_LISTENER_BUILD_ID`). Every read-only
-observation touches the file — refreshing both the body and the mtime — before
-it answers. That is the touch loop that keeps the script alive: the script exits
-when the heartbeat is older than its idle window, and the provider refreshes it
-on every read. With the spawn switch off nothing is touched, so a city that
-opted out leaves no sidecars behind.
+The heartbeat file's mtime is the script's liveness input: every read-only
+observation touches the file before it answers, creating it when it is missing.
+That is the touch loop that keeps the script alive: the script exits when the
+heartbeat is older than its idle window, and the provider refreshes it on every
+read. With the spawn switch off nothing is touched, so a city that opted out
+leaves no sidecars behind.
 
-The body tells the script whether it is still the right writer. A body that
-names a different build id makes the script log one warning naming that build,
-exit with status 0, and publish nothing further, so the last document stays
-frozen. An empty body, or one that is not a build id, is not a claim: a provider
-from before this contract only touches the mtime, so the script keeps running
-while the mtime is fresh. The mtime staleness rule keeps its current meaning and
-priority — a stale heartbeat still wins, whatever the body says.
+The file's body, when it carries one, is the build id of the provider that
+claimed the city: one line, `<build_id>\n` (the value of
+`GC_REX_LISTENER_BUILD_ID`). The script reads the body as a claim, separately
+from the mtime:
+
+- A body naming a different build id makes the script log one warning naming
+  that build, exit with status 0, and publish nothing further, so the last
+  document stays frozen.
+- An empty body, or one that is not a build id, is not a claim: a provider that
+  only touches the mtime leaves the script running while the mtime is fresh.
+
+The mtime staleness rule keeps its current meaning and priority — a stale
+heartbeat still wins, whatever the body says.
 
 ## What lives beside the document
 
@@ -168,7 +173,7 @@ Everything is under `D/listener/`; nothing is written anywhere else.
 | File | Owner | Purpose |
 | --- | --- | --- |
 | `state.json` | the script | the published document (contract R8) |
-| `heartbeat` | the provider | mtime is the script's liveness input |
+| `heartbeat` | the provider | mtime is the script's liveness input; the body, when present, names the claiming build |
 | `listener.pid` | the provider | `pid`, `build_id`, `start_ticks` of the script it started |
 | `listener.log` | the script | stdout and stderr, appended |
 | `spawn.lock` | the provider | the election lock; empty |
