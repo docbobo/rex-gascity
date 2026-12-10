@@ -189,6 +189,134 @@ func TestListenerDoctorWedgeFault(t *testing.T) {
 	}
 }
 
+// TestListenerDoctorInvalidMaxAgeDisablesWedge is the spawner's rule on the
+// doctor side: an unparseable GC_REX_LISTENER_MAX_AGE disables age-based
+// retirement (ListenerWithinFirstPublishGrace), so a live listener of this
+// build must not become wedged on a substituted bound. The invalid setting is
+// still reported, as a note rather than a fault.
+func TestListenerDoctorInvalidMaxAgeDisablesWedge(t *testing.T) {
+	base := migrateBase(t)
+	dir := filepath.Join(base, "garbage-bound")
+	if err := writeCityVersion(dir, StateVersion); err != nil {
+		t.Fatal(err)
+	}
+	pid := startListenerStandIn(t, dir, "doctor-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(listenerMaxAgeEnv, "garbage")
+
+	rep, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
+	if err != nil {
+		t.Fatalf("ListenerDoctor: %v", err)
+	}
+	if rep.Faults() != 0 {
+		t.Fatalf("faults = %d (%+v), want 0: an invalid bound disables age-based retirement",
+			rep.Faults(), rep.Cities)
+	}
+	if len(rep.Cities) != 1 {
+		t.Fatalf("cities = %+v, want one", rep.Cities)
+	}
+	if !strings.Contains(rep.Cities[0].Note, listenerMaxAgeEnv) {
+		t.Errorf("note = %q, want the invalid %s reported", rep.Cities[0].Note, listenerMaxAgeEnv)
+	}
+}
+
+// TestListenerDoctorSameBuildReplacementGrace is the replacement case: retiring
+// a wedged same-build listener leaves its old document on disk while the new
+// pid record is fresh (retireListenerLocked, listener_spawn.go). The doctor must
+// let the new record's grace run out before it calls the replacement wedged.
+func TestListenerDoctorSameBuildReplacementGrace(t *testing.T) {
+	base := migrateBase(t)
+	dir := filepath.Join(base, "replaced")
+	if err := writeCityVersion(dir, StateVersion); err != nil {
+		t.Fatal(err)
+	}
+	pid := startListenerStandIn(t, dir, "doctor-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	// The retired listener's last publication is still the document on disk.
+	document := listenerstate.State{
+		Schema:      listenerstate.SchemaV1,
+		BuildID:     testListenerBuildID,
+		PublishedAt: time.Now().Add(-time.Minute).UTC(),
+		Sessions:    map[string]listenerstate.Session{},
+		Blocks:      map[string]listenerstate.Block{},
+	}
+	raw, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(listenerstate.Path(dir), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
+	if err != nil {
+		t.Fatalf("doctor inside the replacement grace: %v", err)
+	}
+	if fresh.Faults() != 0 {
+		t.Fatalf("faults = %d (%+v), want 0: a fresh pid record is a replacement, not a wedge",
+			fresh.Faults(), fresh.Cities)
+	}
+
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+	wedged, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
+	if err != nil {
+		t.Fatalf("doctor past the replacement grace: %v", err)
+	}
+	if wedged.Faults() != 1 || !strings.Contains(wedged.Cities[0].Fault, "wedged") {
+		t.Errorf("past the grace = %+v, want one wedge fault", wedged.Cities)
+	}
+}
+
+// TestListenerDoctorHugeMaxAgeDoesNotWedge is the overflow case: ResolveMaxAge
+// accepts 1752000h, and maxAge+grace for it wraps negative, which would report
+// a one-second-old document as wedged. The combined bound must saturate.
+func TestListenerDoctorHugeMaxAgeDoesNotWedge(t *testing.T) {
+	for _, raw := range []string{"1752000h", "2562047h47m16.854775807s"} {
+		t.Run(raw, func(t *testing.T) {
+			base := migrateBase(t)
+			dir := filepath.Join(base, "huge-bound")
+			startListenerFixture(t, dir)
+			// The document is a second old: past the default bound, but nowhere
+			// near this one.
+			document := listenerstate.State{
+				Schema:      listenerstate.SchemaV1,
+				BuildID:     testListenerBuildID,
+				PublishedAt: time.Now().Add(-time.Second).UTC(),
+				Sessions:    map[string]listenerstate.Session{},
+				Blocks:      map[string]listenerstate.Block{},
+			}
+			rawDoc, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(listenerstate.Path(dir), rawDoc, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(listenerMaxAgeEnv, raw)
+
+			rep, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
+			if err != nil {
+				t.Fatalf("ListenerDoctor: %v", err)
+			}
+			if rep.Faults() != 0 {
+				t.Fatalf("faults = %d (%+v), want 0: a huge accepted bound must not wrap",
+					rep.Faults(), rep.Cities)
+			}
+		})
+	}
+}
+
 // startListenerFixture seeds one healthy city: a live script, its pid file, a
 // fresh document and a heartbeat.
 func startListenerFixture(t *testing.T, dir string) {

@@ -3,7 +3,9 @@ package provider
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -835,6 +837,42 @@ func TestListenerGraceDisabledBoundNeverRetires(t *testing.T) {
 	}
 }
 
+// TestListenerWithinFirstPublishGraceSaturates is the spawner half of the
+// overflow finding: an enormous accepted GC_REX_LISTENER_MAX_AGE must keep a
+// listener that published a second ago, even when its pid record is old.
+// Without saturating arithmetic maxAge+grace wraps negative, the document check
+// fails, and the pid record alone decides.
+func TestListenerWithinFirstPublishGraceSaturates(t *testing.T) {
+	t.Setenv(listenerMaxAgeEnv, "2562047h47m16.854775807s")
+	dir := t.TempDir()
+	stub, _ := listenerStubScript(t, dir, "exit 0\n")
+	pid := startListenerStandIn(t, dir, "saturating-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+	document := listenerstate.State{
+		Schema:      listenerstate.SchemaV1,
+		BuildID:     testListenerBuildID,
+		PublishedAt: time.Now().Add(-time.Second).UTC(),
+		Sessions:    map[string]listenerstate.Session{},
+		Blocks:      map[string]listenerstate.Block{},
+	}
+	raw, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(listenerstate.Path(dir), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !listenerWithinFirstPublishGrace(listenerSpawnSpecFor(dir, stub, testListenerBuildID)) {
+		t.Fatal("a document published a second ago must stay inside a saturated bound")
+	}
+}
+
 // TestListenerFirstPublishGrace is the D2 arithmetic: a 5 s floor, the reader
 // bound plus a 2 s margin above it, and 0 when the bound is disabled.
 func TestListenerFirstPublishGrace(t *testing.T) {
@@ -847,6 +885,9 @@ func TestListenerFirstPublishGrace(t *testing.T) {
 		{2 * time.Second, 5 * time.Second},
 		{10 * time.Second, 12 * time.Second},
 		{time.Minute, 62 * time.Second},
+		// The largest duration time.ParseDuration accepts must widen the bound,
+		// not wrap maxAge+2s negative and fall back to the floor.
+		{time.Duration(math.MaxInt64), time.Duration(math.MaxInt64)},
 		{0, 0},
 	}
 	for _, tt := range tests {

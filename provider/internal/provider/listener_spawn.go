@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -490,6 +491,18 @@ func procCmdline(pid int) (string, bool) {
 // (listenerstate.DefaultMaxAge), so 5 s is the bound plus a 2 s margin.
 const listenerFirstPublishGraceFloor = 5 * time.Second
 
+// listenerBoundAdd adds two non-negative durations, saturating at the largest
+// representable duration instead of wrapping negative. ResolveMaxAge accepts
+// values up to time.Duration's maximum ("2562047h47m16.854775807s"), and a
+// bound that wraps would call every document wedged, and retire a listener that
+// published a second ago.
+func listenerBoundAdd(a, b time.Duration) time.Duration {
+	if b > 0 && a > time.Duration(math.MaxInt64)-b {
+		return time.Duration(math.MaxInt64)
+	}
+	return a + b
+}
+
 // listenerFirstPublishGrace returns the window a same-build listener may spend
 // without a fresh document before it counts as wedged. 0 means "no age-based
 // retirement": GC_REX_LISTENER_MAX_AGE=0 disables the reader bound, so it
@@ -498,7 +511,7 @@ func listenerFirstPublishGrace(maxAge time.Duration) time.Duration {
 	if maxAge <= 0 {
 		return 0
 	}
-	grace := maxAge + 2*time.Second
+	grace := listenerBoundAdd(maxAge, 2*time.Second)
 	if grace < listenerFirstPublishGraceFloor {
 		return listenerFirstPublishGraceFloor
 	}
@@ -563,7 +576,7 @@ func listenerWithinFirstPublishGrace(spec listenerSpawnSpec) bool {
 		return true
 	}
 	if st, ok, err := listenerstate.ReadFile(spec.StateDir); err == nil && ok && st.BuildID == spec.BuildID {
-		if time.Since(st.PublishedAt) <= maxAge+grace {
+		if time.Since(st.PublishedAt) <= listenerBoundAdd(maxAge, grace) {
 			return true
 		}
 	}
