@@ -32,15 +32,15 @@ No pack registry is involved. The import clones the git repository and uses
 the `pack/` subdirectory as the pack root:
 
 ```sh
-gc import add https://github.com/docbobo/rex-gascity/tree/main/pack --name rex --version 2026.12.02
+gc import add https://github.com/docbobo/rex-gascity/tree/main/pack --name rex --version 2026.12.03
 gc import install
 gc doctor --check rex-gascity-runtime:rex-binary --fix
 gc doctor --check rex-gascity-runtime:rex-binary
 gc import check
 ```
 
-The tag `v2026.12.02` must exist before the import, and it comes from
-`pack/release.sh v2026.12.02` (see [Cut a release](#cut-a-release)). `--version`
+The tag `v2026.12.03` must exist before the import, and it comes from
+`pack/release.sh v2026.12.03` (see [Cut a release](#cut-a-release)). `--version`
 takes the bare version. A public repository needs no git credentials. A private
 repository needs them for `git ls-remote` and the fetch.
 
@@ -194,7 +194,7 @@ To upgrade, re-pin the import and reinstall:
 
 ```sh
 gc import remove rex
-gc import add https://github.com/docbobo/rex-gascity/tree/main/pack --name rex --version 2026.12.02
+gc import add https://github.com/docbobo/rex-gascity/tree/main/pack --name rex --version 2026.12.03
 gc import install
 gc doctor --check rex-gascity-runtime:rex-binary --fix
 gc doctor --check rex-gascity-runtime:rex-binary
@@ -217,11 +217,11 @@ a tag set made only of prerelease tags. To cut a candidate, pass `--prerelease`.
 It creates the draft as a GitHub prerelease under the same stable-form tag, and
 `pack/mark-released.sh` refuses to mark a prerelease.
 
-Run `sh pack/release.sh v2026.12.02 --dry-run` to print the resolved commit and
-asset names without changing remote state. Run `sh pack/release.sh v2026.12.02`
+Run `sh pack/release.sh v2026.12.03 --dry-run` to print the resolved commit and
+asset names without changing remote state. Run `sh pack/release.sh v2026.12.03`
 to cut the release, or add `--prerelease` to cut it as a prerelease.
 
-The release branch is `main`, and `[pack].version` must be `2026.12.02` in a
+The release branch is `main`, and `[pack].version` must be `2026.12.03` in a
 committed tree. `--dry-run` prints the resolved commit and asset names and
 changes no remote state. `--resume` continues an existing draft.
 

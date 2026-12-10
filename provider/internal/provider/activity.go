@@ -71,6 +71,9 @@ func (p *Provider) GetLastActivity(ctx context.Context, name string) (LastActivi
 	if !ok {
 		return LastActivity{Source: ActivityNone}, nil
 	}
+	// The read resolved the session this city holds: if no fresh document
+	// answers it, start the listener for exactly that session (D7, REQ-001).
+	p.maybeSpawnListener(ctx, binding.SessionID)
 
 	at, ok, err := p.statusActivity(ctx, binding)
 	if err != nil {

@@ -168,6 +168,10 @@ func (p *Provider) logListenerOnce(reason string, err error) {
 // binary published it, and the live client memo otherwise. A mutating path
 // never calls it.
 func (p *Provider) readObservationViews() *opViews {
+	// Every read-only observation says the provider is still reading this
+	// city (REQ-004), whether the document is fresh, stale, missing or
+	// rejected. The touch is best effort and never gates the answer.
+	p.touchListenerHeartbeat()
 	if st, ok := p.listenerState(); ok {
 		return newSnapshotViews(p.client, st)
 	}
