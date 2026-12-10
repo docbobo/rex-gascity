@@ -2,9 +2,11 @@ package provider
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,6 +132,60 @@ func TestListenerDoctorFixRemovesOnlyStaleSidecars(t *testing.T) {
 	}
 	if _, err := os.Stat(listenerstate.Path(dir)); err != nil {
 		t.Errorf("--fix must never remove the document: %v", err)
+	}
+}
+
+// TestListenerDoctorWedgeFault is AC-7/BR-11/D6: a listener of this build that
+// is alive but has published nothing past the first-publish grace is a fault
+// naming the pid and the wedge; inside the grace it is a cold start, not a
+// fault, and --fix never clears it (Identity is true, so --fix never signals).
+func TestListenerDoctorWedgeFault(t *testing.T) {
+	base := migrateBase(t)
+	dir := filepath.Join(base, "wedged")
+	if err := writeCityVersion(dir, StateVersion); err != nil {
+		t.Fatal(err)
+	}
+	pid := startListenerStandIn(t, dir, "doctor-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+
+	inside, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
+	if err != nil {
+		t.Fatalf("doctor inside the grace: %v", err)
+	}
+	if inside.Faults() != 0 {
+		t.Fatalf("faults inside the grace = %d (%+v), want 0", inside.Faults(), inside.Cities)
+	}
+
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+	wedged, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
+	if err != nil {
+		t.Fatalf("doctor past the grace: %v", err)
+	}
+	if wedged.Faults() != 1 {
+		t.Fatalf("faults past the grace = %d (%+v), want 1", wedged.Faults(), wedged.Cities)
+	}
+	got := wedged.Cities[0].Fault
+	if !strings.Contains(got, "wedged") || !strings.Contains(got, fmt.Sprintf("pid %d", pid)) {
+		t.Errorf("fault = %q, want the pid and \"wedged\"", got)
+	}
+
+	fixed, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID, Fix: true})
+	if err != nil {
+		t.Fatalf("fix: %v", err)
+	}
+	if fixed.Faults() != 1 || fixed.Cleared() != 0 {
+		t.Errorf("fix left faults=%d cleared=%d, want 1 and 0: a wedge is a live identity", fixed.Faults(), fixed.Cleared())
+	}
+	if _, err := os.Stat(listenerPidPath(dir)); err != nil {
+		t.Errorf("--fix removed the pid record of a live listener: %v", err)
+	}
+	if !listenerPidAlive(pid) {
+		t.Error("--fix signalled the live listener")
 	}
 }
 

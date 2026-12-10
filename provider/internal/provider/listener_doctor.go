@@ -24,6 +24,10 @@ type ListenerDoctorOptions struct {
 	Fix bool
 	// DryRun reports what Fix would remove without removing it.
 	DryRun bool
+	// BuildID is the running provider's listener build identity
+	// (ListenerBuildID). Empty for a devel build, which can never match a
+	// recorded pid and therefore has no wedge to name.
+	BuildID string
 }
 
 // ListenerCityDoctor is one city's listener row.
@@ -128,19 +132,32 @@ func listenerDoctorCity(dir string, now time.Time, opts ListenerDoctorOptions) L
 		c.Identity = listenerIdentity(rec)
 	}
 
+	// The doctor asks the same reader the provider uses, so its answer is the
+	// provider's answer.
+	maxAge, ageErr := listenerstate.ResolveMaxAge(os.Getenv(listenerMaxAgeEnv))
+	if ageErr != nil {
+		maxAge = listenerstate.DefaultMaxAge
+	}
+	grace := listenerFirstPublishGrace(maxAge)
+
 	if st, ok, err := listenerstate.ReadFile(dir); err != nil {
 		c.Err = err.Error()
 	} else if ok {
 		c.Document = true
 		c.DocumentBuild = st.BuildID
 		c.DocumentAge = now.Sub(st.PublishedAt)
-		// The doctor asks the same reader the provider uses, so its answer is
-		// the provider's answer.
-		maxAge, ageErr := listenerstate.ResolveMaxAge(os.Getenv(listenerMaxAgeEnv))
-		if ageErr != nil {
-			maxAge = listenerstate.DefaultMaxAge
-		}
 		c.DocumentFresh = st.Fresh(now, maxAge)
+	}
+
+	// wedgeAge is how long this build's listener has gone without publishing:
+	// the document's age, or the time since the pid record was written when it
+	// never published one (D7). A missing record leaves 0, so a cold start
+	// inside the grace never faults.
+	wedgeAge := c.DocumentAge
+	if !c.Document {
+		if info, err := os.Stat(listenerPidPath(dir)); err == nil {
+			wedgeAge = now.Sub(info.ModTime())
+		}
 	}
 
 	heartbeat := filepath.Join(listenerDir, "heartbeat")
@@ -153,7 +170,7 @@ func listenerDoctorCity(dir string, now time.Time, opts ListenerDoctorOptions) L
 		c.LastLog = lastLogLine(filepath.Join(listenerDir, "listener.log"))
 	}
 
-	c.Fault = listenerDoctorFault(c)
+	c.Fault = listenerDoctorFault(c, opts, maxAge, grace, wedgeAge)
 	if c.Pid == 0 && !c.Document && !c.HasHeartbeat {
 		c.Note = "no document, no heartbeat: listener not needed yet"
 	}
@@ -185,19 +202,28 @@ func listenerDoctorCity(dir string, now time.Time, opts ListenerDoctorOptions) L
 			cleared.Pid = 0
 			cleared.PidBuildID = ""
 			cleared.HasHeartbeat = false
-			c.Fault = listenerDoctorFault(cleared)
+			c.Fault = listenerDoctorFault(cleared, opts, maxAge, grace, 0)
 		}
 	}
 	return c
 }
 
-// listenerDoctorFault names the one thing that is wrong for a city, or "".
-func listenerDoctorFault(c ListenerCityDoctor) string {
+// listenerDoctorFault names the one thing that is wrong for a city, or "". It
+// stays pure: the two bounds and the wedge age are resolved by the caller.
+func listenerDoctorFault(c ListenerCityDoctor, opts ListenerDoctorOptions, maxAge, grace, wedgeAge time.Duration) string {
 	switch {
 	case c.Pid != 0 && !c.Identity:
 		return fmt.Sprintf("pid file names pid %d, which is not a live listener of this build", c.Pid)
 	case c.HasHeartbeat && c.Pid == 0:
 		return "heartbeat exists but no listener pid is recorded"
+	case c.Identity && opts.BuildID != "" && c.PidBuildID == opts.BuildID &&
+		grace > 0 && wedgeAge > maxAge+grace:
+		// This build's own listener, alive, past its first-publish grace and
+		// still without an acceptable document: it is wedged (D6). With the
+		// reader bound disabled (grace 0) the reader never asks, so there is no
+		// wedge to name.
+		return fmt.Sprintf("pid %d is this build's listener but has published no document for %s (wedged)",
+			c.Pid, wedgeAge.Round(time.Second))
 	case c.Document && c.PidBuildID != "" && c.DocumentBuild != c.PidBuildID && c.DocumentFresh:
 		return fmt.Sprintf("document build %s does not match listener build %s", c.DocumentBuild, c.PidBuildID)
 	}

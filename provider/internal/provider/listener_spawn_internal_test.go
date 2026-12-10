@@ -13,6 +13,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/docbobo/rex-gascity/internal/listenerstate"
+	"github.com/docbobo/rex-gascity/internal/rex"
 )
 
 func TestListenerSpawnSwitch(t *testing.T) {
@@ -330,13 +333,15 @@ func TestListenerSpawnSpecCarriesTheResolvedSession(t *testing.T) {
 	}
 }
 
-// TestListenerSpawnFailsOpen is REQ-009: a spawn failure changes no answer.
+// TestListenerSpawnFailsOpen is REQ-009/AC-5: a spawn failure changes no
+// answer.
 func TestListenerSpawnFailsOpen(t *testing.T) {
 	resetListenerLog()
 	dir := t.TempDir()
 	t.Setenv(listenerScriptEnv, writeListenerScript(t, dir))
 	var log bytes.Buffer
-	p := New("acme", nil,
+	client := newObservationClient()
+	p := New("acme", client,
 		WithNamespace(NewNamespaceForDirs(dir)),
 		WithListenerBuildID(testListenerBuildID),
 		WithWarnings(&log),
@@ -348,6 +353,13 @@ func TestListenerSpawnFailsOpen(t *testing.T) {
 	if !strings.Contains(log.String(), "listener: spawn: boom") {
 		t.Errorf("log = %q, want one spawn warning", log.String())
 	}
+	// AC-5: the read that triggered the failed spawn still answers live, with
+	// no op error.
+	const sid = rex.SessionID("rex-s-0001")
+	if _, err := p.readObservationViews().SessionView(context.Background(), sid); err != nil {
+		t.Fatalf("read after a failed spawn: %v", err)
+	}
+	wantOpReads(t, "failed spawn", client.counts(sid), opReadCounts{views: 1})
 }
 
 // TestListenerHeartbeatTouched is REQ-004: every read-only observation touches
@@ -514,4 +526,334 @@ func waitFor(t *testing.T, bound time.Duration, cond func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("condition not met within " + bound.String())
+}
+
+// startListenerStandIn starts a live process whose command line names
+// listener.lua, so listenerIdentity accepts it as this city's listener.
+func startListenerStandIn(t *testing.T, dir, name, body string) int {
+	t.Helper()
+	script := filepath.Join(dir, "listener", "listener.lua")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("-- stand-in\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(path, script)
+	if err := child.Start(); err != nil {
+		t.Fatalf("start listener stand-in: %v", err)
+	}
+	// Reap the child as soon as it exits: a zombie still answers kill(pid, 0),
+	// so an unreaped kill would read as "alive" forever.
+	done := make(chan struct{})
+	go func() {
+		_ = child.Wait()
+		close(done)
+	}()
+	t.Cleanup(func() {
+		_ = child.Process.Kill()
+		<-done
+	})
+	pid := child.Process.Pid
+	waitFor(t, time.Second, func() bool { return listenerIdentity(listenerPidRecord{Pid: pid}) })
+	return pid
+}
+
+// listenerSpawnSpecFor is the one spec shape the wedge tests drive.
+func listenerSpawnSpecFor(dir, stub, buildID string) listenerSpawnSpec {
+	return listenerSpawnSpec{
+		Session:    "rex-s-0001",
+		StateDir:   dir,
+		Script:     filepath.Join(dir, "listener", "listener.lua"),
+		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
+		BuildID:    buildID,
+		StaleAfter: 600 * time.Second,
+		Bin:        stub,
+	}
+}
+
+// TestListenerHeartbeatNamesTheBuild is AC-6/BR-1/D4: the heartbeat body is
+// this build's id, one line, refreshed in place with no temporary left behind.
+func TestListenerHeartbeatNamesTheBuild(t *testing.T) {
+	resetListenerLog()
+	dir := t.TempDir()
+	_, p, _ := listenerTestProvider(t, dir)
+	p.readObservationViews()
+
+	heartbeat := filepath.Join(dir, "listener", "heartbeat")
+	body, err := os.ReadFile(heartbeat)
+	if err != nil {
+		t.Fatalf("read heartbeat: %v", err)
+	}
+	if want := testListenerBuildID + "\n"; string(body) != want {
+		t.Fatalf("heartbeat body = %q, want exactly %q", body, want)
+	}
+
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(heartbeat, past, past); err != nil {
+		t.Fatal(err)
+	}
+	p.readObservationViews()
+	info, err := os.Stat(heartbeat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if age := time.Since(info.ModTime()); age > 5*time.Second {
+		t.Errorf("heartbeat age = %v after a read, want a refreshed mtime", age)
+	}
+	body, err = os.ReadFile(heartbeat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := testListenerBuildID + "\n"; string(body) != want {
+		t.Errorf("heartbeat body after refresh = %q, want %q", body, want)
+	}
+	if strings.Count(string(body), "\n") != 1 {
+		t.Errorf("heartbeat body = %q, want one line", body)
+	}
+
+	entries, err := os.ReadDir(filepath.Join(dir, "listener"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "heartbeat.") && strings.HasSuffix(e.Name(), ".tmp") {
+			t.Errorf("temporary %s survived the write", e.Name())
+		}
+	}
+}
+
+// TestListenerHeartbeatOverwriteWarns is D1: a body naming another build is
+// overwritten (last writer wins) and the overwrite is logged once.
+func TestListenerHeartbeatOverwriteWarns(t *testing.T) {
+	resetListenerLog()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "listener"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	heartbeat := filepath.Join(dir, "listener", "heartbeat")
+	if err := os.WriteFile(heartbeat, []byte("other-build\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, p, log := listenerTestProvider(t, dir)
+	p.readObservationViews()
+
+	body, err := os.ReadFile(heartbeat)
+	if err != nil {
+		t.Fatalf("read heartbeat: %v", err)
+	}
+	if want := testListenerBuildID + "\n"; string(body) != want {
+		t.Errorf("heartbeat body = %q, want the reader's own build %q", body, want)
+	}
+	if !strings.Contains(log.String(), "listener: heartbeat:") {
+		t.Errorf("log = %q, want one heartbeat overwrite warning", log.String())
+	}
+}
+
+// TestListenerWedgeRetiredAfterGrace is AC-1/AC-3/BR-5: a same-build listener
+// that is alive but published nothing past the first-publish grace is retired
+// through the shared identity-checked sequence.
+func TestListenerWedgeRetiredAfterGrace(t *testing.T) {
+	dir := t.TempDir()
+	pid := startListenerStandIn(t, dir, "wedged-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+	stub, counter := listenerStubScript(t, dir, "exit 0\n")
+
+	if err := spawnListenerProcess(context.Background(), listenerSpawnSpecFor(dir, stub, testListenerBuildID)); err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	waitFor(t, 3*time.Second, func() bool { return !listenerPidAlive(pid) })
+	waitFor(t, 3*time.Second, func() bool { return strings.Count(readFileOrEmpty(counter), "\n") >= 1 })
+
+	rec, ok := readListenerPid(dir)
+	if !ok {
+		t.Fatal("no pid record after the wedge was retired")
+	}
+	if rec.BuildID != testListenerBuildID || rec.Pid == pid {
+		t.Errorf("record = %+v, want a fresh pid of this build", rec)
+	}
+}
+
+// TestListenerFreshDocumentOutlivesPidAge: the wedge age is the document's, so a
+// listener that started long ago and published a moment ago is not replaced.
+func TestListenerFreshDocumentOutlivesPidAge(t *testing.T) {
+	dir := t.TempDir()
+	pid := startListenerStandIn(t, dir, "publishing-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	doc := listenerFixtureAtNow(t)
+	doc["build_id"] = testListenerBuildID
+	writeListenerJSON(t, dir, doc)
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+	stub, counter := listenerStubScript(t, dir, "exit 0\n")
+
+	if retireListenerLocked(listenerSpawnSpecFor(dir, stub, testListenerBuildID)) {
+		t.Fatal("retireListenerLocked replaced a listener that published moments ago")
+	}
+	if !listenerPidAlive(pid) {
+		t.Fatal("a listener with a fresh document was killed because it started long ago")
+	}
+	if starts := readFileOrEmpty(counter); starts != "" {
+		t.Errorf("stub started over a fresh document: %q", starts)
+	}
+}
+
+// TestListenerFreshPidInsideGraceNotRetired is AC-4/BR-6: a listener this build
+// started is not replaced before its first-publish grace, and is replaced once
+// the record is older than it.
+func TestListenerFreshPidInsideGraceNotRetired(t *testing.T) {
+	dir := t.TempDir()
+	pid := startListenerStandIn(t, dir, "cold-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	stub, counter := listenerStubScript(t, dir, "exit 0\n")
+	spec := listenerSpawnSpecFor(dir, stub, testListenerBuildID)
+
+	if retireListenerLocked(spec) {
+		t.Fatal("retireListenerLocked replaced a listener inside the first-publish grace")
+	}
+	if !listenerPidAlive(pid) {
+		t.Fatal("the fresh listener was killed inside the grace")
+	}
+	if starts := readFileOrEmpty(counter); starts != "" {
+		t.Errorf("stub started inside the grace: %q", starts)
+	}
+	if body := readFileOrEmpty(spec.Heartbeat); body != testListenerBuildID+"\n" {
+		t.Errorf("heartbeat = %q inside the grace, want this build's id", body)
+	}
+
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+	if !retireListenerLocked(spec) {
+		t.Fatal("retireListenerLocked left a wedge past the first-publish grace")
+	}
+	waitFor(t, 3*time.Second, func() bool { return !listenerPidAlive(pid) })
+}
+
+// TestListenerKilledPidStarts is AC-2/TS-5: a killed listener leaves a record
+// with no identity, so the record is dropped and a replacement starts; the
+// frozen document is still rejected, so reads answered live in between.
+func TestListenerKilledPidStarts(t *testing.T) {
+	resetListenerLog()
+	dir := t.TempDir()
+	pid := startListenerStandIn(t, dir, "killed-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 3*time.Second, func() bool { return !listenerPidAlive(pid) })
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	// The last document this listener published is frozen at another build, so
+	// the reader rejects it and a read in between answers live.
+	doc := listenerFixtureAtNow(t)
+	doc["build_id"] = "2026.12.02+deadbee"
+	writeListenerJSON(t, dir, doc)
+	_, p, _ := listenerTestProvider(t, dir)
+	if _, ok := p.listenerState(); ok {
+		t.Fatal("a frozen document of another build was accepted")
+	}
+
+	stub, counter := listenerStubScript(t, dir, "exit 0\n")
+	if err := spawnListenerProcess(context.Background(), listenerSpawnSpecFor(dir, stub, testListenerBuildID)); err != nil {
+		t.Fatalf("spawn: %v", err)
+	}
+	waitFor(t, 3*time.Second, func() bool { return strings.Count(readFileOrEmpty(counter), "\n") >= 1 })
+	rec, ok := readListenerPid(dir)
+	if !ok {
+		t.Fatal("no pid record after the replacement started")
+	}
+	if rec.Pid == pid || rec.BuildID != testListenerBuildID {
+		t.Errorf("record = %+v, want the replacement pid of this build", rec)
+	}
+}
+
+// TestListenerHeartbeatDisabledByDevelAndSwitch is BR-10/BR-1: no build id and
+// GC_REX_LISTENER_SPAWN=0 each leave the heartbeat absent.
+func TestListenerHeartbeatDisabledByDevelAndSwitch(t *testing.T) {
+	resetListenerLog()
+	devel := t.TempDir()
+	pDevel := New("acme", nil,
+		WithNamespace(NewNamespaceForDirs(devel)),
+		WithWarnings(new(bytes.Buffer)),
+	)
+	pDevel.readObservationViews()
+	if _, err := os.Stat(filepath.Join(devel, "listener", "heartbeat")); err == nil {
+		t.Error("a devel build must not write the heartbeat")
+	}
+
+	off := t.TempDir()
+	_, pOff, _ := listenerTestProvider(t, off)
+	t.Setenv(listenerSpawnEnv, "0")
+	pOff.readObservationViews()
+	if _, err := os.Stat(filepath.Join(off, "listener", "heartbeat")); err == nil {
+		t.Error("switch off must not write the heartbeat")
+	}
+}
+
+// TestListenerGraceDisabledBoundNeverRetires is D3: GC_REX_LISTENER_MAX_AGE=0
+// disables the reader bound, so it disables age-based retirement too.
+func TestListenerGraceDisabledBoundNeverRetires(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(listenerMaxAgeEnv, "0")
+	pid := startListenerStandIn(t, dir, "unbounded-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+	stub, _ := listenerStubScript(t, dir, "exit 0\n")
+	if retireListenerLocked(listenerSpawnSpecFor(dir, stub, testListenerBuildID)) {
+		t.Fatal("a disabled reader bound must never retire on age (D3)")
+	}
+	if !listenerPidAlive(pid) {
+		t.Fatal("the listener was killed with the reader bound disabled")
+	}
+}
+
+// TestListenerFirstPublishGrace is the D2 arithmetic: a 5 s floor, the reader
+// bound plus a 2 s margin above it, and 0 when the bound is disabled.
+func TestListenerFirstPublishGrace(t *testing.T) {
+	tests := []struct {
+		maxAge time.Duration
+		want   time.Duration
+	}{
+		{listenerstate.DefaultMaxAge, 5 * time.Second},
+		{time.Second, 5 * time.Second},
+		{2 * time.Second, 5 * time.Second},
+		{10 * time.Second, 12 * time.Second},
+		{time.Minute, 62 * time.Second},
+		{0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.maxAge.String(), func(t *testing.T) {
+			if got := listenerFirstPublishGrace(tt.maxAge); got != tt.want {
+				t.Errorf("listenerFirstPublishGrace(%v) = %v, want %v", tt.maxAge, got, tt.want)
+			}
+		})
+	}
 }
