@@ -273,9 +273,30 @@ function M.run(config)
 		}
 	end
 
+	-- block_gone reports whether a block.method process error is the server's
+	-- definitive not_found for the block. The host returns an error message
+	-- string; a session_not_found or any unrecognized message is transient, and
+	-- a transient failure must never drop a block entry (docs/listener.md).
+	local function block_gone(err)
+		if type(err) ~= "string" then
+			return false
+		end
+		if err:find("session_not_found", 1, true) then
+			return false
+		end
+		return err == "not_found" or err:find("code=not_found", 1, true) ~= nil
+	end
+
 	local function read_block(block_id)
 		local process, err = rex.block.call("com.superlogical.terminal", "process", { block_id = block_id })
 		if process == nil then
+			if block_gone(err) then
+				-- The pane is definitively gone: drop the entry so this batch
+				-- publishes the removal. The session view stays the structure
+				-- authority; this is only the early signal.
+				document.blocks[block_id] = nil
+				return true
+			end
 			rex.log("warn", "listener: block process " .. block_id .. " failed: " .. tostring(err))
 			return false
 		end

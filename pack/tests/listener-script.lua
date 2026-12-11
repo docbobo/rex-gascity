@@ -112,6 +112,7 @@ local function new_host(options)
 		dirs = options.dirs or {},
 		heartbeat_mtime = options.heartbeat_mtime,
 		stat_style = options.stat_style,
+		block_errors = options.block_errors or {},
 	}
 	local real_exec = options.exec
 
@@ -159,6 +160,10 @@ local function new_host(options)
 		}
 		if method ~= "process" then
 			return nil, "unknown block method " .. tostring(method)
+		end
+		local injected = host.block_errors[args and args.block_id]
+		if injected ~= nil then
+			return nil, injected
 		end
 		local snapshot = host.processes[args and args.block_id]
 		if snapshot == nil then
@@ -938,6 +943,230 @@ do
 	expect("stale foreign body warning", count_logs(tick_host, "names build"), 0)
 	os.remove(config.heartbeat)
 	pass("heartbeat: staleness still wins over a foreign body")
+end
+
+-- ---------------------------------------------------------------------------
+-- Writer publishes a definitively gone block (AC-1, AC-3): a storm in one
+-- coalesced batch, a definitive not_found, and a transient failure.
+
+-- expect_process_info compares one projected process object with the fake live
+-- snapshot. The writer projects exactly pid, name, argv0 and path; an absent
+-- object is state.null.
+local function expect_process_info(label, got, want)
+	if want == nil then
+		expect(label, got, state.null)
+		return
+	end
+	if got == state.null or type(got) ~= "table" then
+		fail(label .. ": got no process object, want one")
+	end
+	for _, field in ipairs({ "pid", "name", "argv0", "path" }) do
+		local value = want[field]
+		if value == nil then
+			value = ({ pid = 0, name = "", argv0 = "", path = "" })[field]
+		end
+		expect(label .. "." .. field, got[field], value)
+	end
+end
+
+-- expect_block compares a published block entry with the fake live process for
+-- that block. A nil fake process means the block is definitively gone and the
+-- document must have no entry.
+local function expect_block(label, entry, live)
+	if live == nil then
+		if entry ~= nil then
+			fail(label .. ": the document still lists a gone block")
+		end
+		return
+	end
+	if entry == nil then
+		fail(label .. ": the document lost a live block")
+	end
+	local process = entry.process
+	if process == state.null or type(process) ~= "table" then
+		fail(label .. ": the published process is not an object")
+	end
+	expect_process_info(label .. " child", process.child, live.child)
+	expect_process_info(label .. " foreground", process.foreground, live.foreground)
+	local ancestors = live.ancestors or {}
+	expect(label .. " ancestors", #process.ancestors, #ancestors)
+	for index = 1, #ancestors do
+		expect_process_info(label .. " ancestor " .. index, process.ancestors[index], ancestors[index])
+	end
+	if live.last_exit == nil then
+		expect(label .. " last_exit", process.last_exit, state.null)
+	else
+		expect(label .. " last_exit code", process.last_exit.exit_code, live.last_exit.exit_code)
+	end
+end
+
+-- (g2) A 50-block storm: every dirty block is re-read once in one batch and the
+-- published document equals the fake live state. A subset carries last_exit and
+-- another subset is gone from the process answer while its block stays in the
+-- view, so the entry is removed without the session view changing.
+do
+	local storm_refs = {}
+	local storm_processes = {}
+	for index = 1, 50 do
+		local block_id = string.format("s%02d", index)
+		storm_refs[index] = make_block(block_id, "storm-" .. index)
+		storm_processes[block_id] = make_process({
+			child = { pid = 1000 + index, name = "bash", argv0 = "bash", path = "/bin/bash" },
+			foreground = { pid = 2000 + index, name = "agent", argv0 = "claude", path = "/usr/bin/claude" },
+			ancestors = { { pid = 900, name = "rex", argv0 = "rex", path = "/usr/bin/rex" } },
+		})
+	end
+	local storm_views = {
+		["rex-s-0001"] = make_view(21, { make_window("win-storm", "storm", storm_refs) }),
+	}
+	local storm_host = start(config, {
+		views = storm_views,
+		processes = storm_processes,
+		heartbeat_mtime = os.time(),
+		dirs = { [tmp] = true },
+	})
+	expect("storm seed block reads", counts(storm_host, "block.process"), 50)
+	clear_calls(storm_host)
+	storm_host.publishes = 0
+	for index = 1, 50 do
+		local block_id = string.format("s%02d", index)
+		if index <= 10 then
+			storm_processes[block_id] = make_process({
+				child = { pid = 1100 + index, name = "bash", argv0 = "bash", path = "/bin/bash" },
+				foreground = { pid = 2100 + index, name = "agent", argv0 = "claude", path = "/usr/bin/claude" },
+				ancestors = { { pid = 900, name = "rex", argv0 = "rex", path = "/usr/bin/rex" } },
+				last_exit = { exit_code = index, error = "exit status " .. index },
+			})
+			storm_host.fire("terminal.process_changed", { block_id = block_id })
+		elseif index <= 15 then
+			storm_processes[block_id] = nil
+			storm_host.fire("terminal.child_exited", { block_id = block_id })
+		else
+			storm_processes[block_id] = make_process({
+				child = { pid = 1100 + index, name = "bash", argv0 = "bash", path = "/bin/bash" },
+				foreground = { pid = 3100 + index, name = "tail", argv0 = "tail", path = "/usr/bin/tail" },
+				ancestors = { { pid = 901, name = "rex", argv0 = "rex", path = "/usr/bin/rex" } },
+			})
+			storm_host.fire("terminal.process_changed", { block_id = block_id })
+		end
+	end
+	advance(storm_host, 0.05)
+	expect("storm publishes", storm_host.publishes, 1)
+	expect("storm block reads", counts(storm_host, "block.process"), 50)
+	local storm_document = snapshot(storm_host, config)
+	expect("storm session views", counts(storm_host, "session.view"), 0)
+	local storm_view_blocks = storm_document.sessions["rex-s-0001"].windows[1].layers[1].blocks
+	expect("storm view block count", #storm_view_blocks, 50)
+	for index = 1, 50 do
+		local block_id = string.format("s%02d", index)
+		expect_block("storm " .. block_id, storm_document.blocks[block_id], storm_processes[block_id])
+	end
+	-- A quiet tick republishes without another block read; only published_at
+	-- may move.
+	clear_calls(storm_host)
+	advance(storm_host, 1.5)
+	expect("storm quiet tick block reads", counts(storm_host, "block.process"), 0)
+	expect("storm quiet tick publishes", storm_host.publishes, 2)
+	local quiet_document = snapshot(storm_host, config)
+	expect("storm quiet tick block ids", keys(quiet_document.blocks), keys(storm_document.blocks))
+	for index = 1, 50 do
+		local block_id = string.format("s%02d", index)
+		expect_block("storm quiet " .. block_id, quiet_document.blocks[block_id], storm_processes[block_id])
+	end
+	pass("storm: 50 blocks, one batch, one publish, document equals the fake live state")
+end
+
+-- (g3) A definitive not_found removes the block entry in the same batch, while
+-- the block stays in the session view, so the removal came from the process
+-- answer and not from read_session.
+do
+	local gone_views = {
+		["rex-s-0001"] = make_view(31, {
+			make_window("win-gone", "gone", { make_block("g1", "gone") }),
+		}),
+	}
+	local gone_processes = {
+		g1 = make_process({
+			child = { pid = 7001, name = "bash", argv0 = "bash", path = "/bin/bash" },
+		}),
+	}
+	local gone_host = start(config, {
+		views = gone_views,
+		processes = gone_processes,
+		heartbeat_mtime = os.time(),
+		dirs = { [tmp] = true },
+	})
+	local seeded = snapshot(gone_host, config)
+	if seeded.blocks.g1 == nil then
+		fail("gone: the seed did not store the block entry")
+	end
+	gone_processes.g1 = nil
+	clear_calls(gone_host)
+	gone_host.publishes = 0
+	gone_host.fire("terminal.child_exited", { block_id = "g1" })
+	advance(gone_host, 0.05)
+	local gone_document = snapshot(gone_host, config)
+	expect("gone entry", gone_document.blocks.g1, nil)
+	expect("gone publishes", gone_host.publishes, 1)
+	expect("gone block reads", counts(gone_host, "block.process"), 1)
+	expect("gone session reads", counts(gone_host, "session.view"), 0)
+	local view_blocks = gone_document.sessions["rex-s-0001"].windows[1].layers[1].blocks
+	expect("gone view count", #view_blocks, 1)
+	expect("gone view block", view_blocks[1].block_id, "g1")
+	pass("gone: a definitive not_found removes the entry and publishes in the same batch")
+end
+
+-- (g4) A transport-like failure is transient: the previous entry and its
+-- read_at survive, exactly one warn is logged, and nothing is published. Once
+-- the read works again, the next event updates and publishes.
+do
+	local transient_views = {
+		["rex-s-0001"] = make_view(41, {
+			make_window("win-transient", "transient", { make_block("t1", "transient") }),
+		}),
+	}
+	local transient_processes = {
+		t1 = make_process({
+			foreground = { pid = 8001, name = "bash", argv0 = "bash", path = "/bin/bash" },
+		}),
+	}
+	local transient_host = start(config, {
+		views = transient_views,
+		processes = transient_processes,
+		heartbeat_mtime = os.time(),
+		dirs = { [tmp] = true },
+	})
+	local seeded = snapshot(transient_host, config)
+	if seeded.blocks.t1 == nil then
+		fail("transient: the seed did not store the block entry")
+	end
+	local before_read_at = seeded.blocks.t1.read_at
+	transient_host.block_errors.t1 = "connection refused: transport failure"
+	clear_calls(transient_host)
+	transient_host.publishes = 0
+	transient_host.logs = {}
+	transient_host.fire("terminal.process_changed", { block_id = "t1" })
+	advance(transient_host, 0.05)
+	local transient_document = snapshot(transient_host, config)
+	if transient_document.blocks.t1 == nil then
+		fail("transient: the previous entry was dropped")
+	end
+	expect("transient read_at", transient_document.blocks.t1.read_at, before_read_at)
+	expect("transient process", transient_document.blocks.t1.process.foreground.pid, 8001)
+	expect("transient publishes", transient_host.publishes, 0)
+	expect("transient warns", count_logs(transient_host, "block process t1 failed"), 1)
+	transient_host.block_errors.t1 = nil
+	transient_processes.t1 = make_process({
+		foreground = { pid = 8002, name = "tail", argv0 = "tail", path = "/usr/bin/tail" },
+	})
+	transient_host.logs = {}
+	transient_host.fire("terminal.process_changed", { block_id = "t1" })
+	advance(transient_host, 0.05)
+	transient_document = snapshot(transient_host, config)
+	expect("transient recovered publishes", transient_host.publishes, 1)
+	expect("transient recovered pid", transient_document.blocks.t1.process.foreground.pid, 8002)
+	expect("transient recovered warns", count_logs(transient_host, "block process t1 failed"), 0)
+	pass("transient: a non-not_found error keeps the entry, warns once, and retries")
 end
 
 os.time = real_time
