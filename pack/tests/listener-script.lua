@@ -877,7 +877,7 @@ end
 -- (u) A body naming this build keeps the listener running and publishing.
 do
 	write_heartbeat(config.build_id .. "\n")
-	local tick_host = heartbeat_host({ heartbeat_mtime = clock })
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
 	tick_host.publishes = 0
 	advance(tick_host, 1.5)
 	expect("same-id body stop", tick_host.stopped, nil)
@@ -890,7 +890,7 @@ end
 -- last document (BR-2).
 do
 	write_heartbeat("2026.12.09+foreign\n")
-	local tick_host = heartbeat_host({ heartbeat_mtime = clock })
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
 	local before = snapshot(tick_host, config).published_at
 	tick_host.publishes = 0
 	advance(tick_host, 1.5)
@@ -905,7 +905,7 @@ end
 -- (w) An empty body is not an identity claim (BR-3).
 do
 	write_heartbeat("\n")
-	local tick_host = heartbeat_host({ heartbeat_mtime = clock })
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
 	tick_host.publishes = 0
 	advance(tick_host, 1.5)
 	expect("empty body stop", tick_host.stopped, nil)
@@ -917,7 +917,7 @@ end
 -- (x) A body that is not a build id is not an identity claim (BR-3).
 do
 	write_heartbeat("garbage\n")
-	local tick_host = heartbeat_host({ heartbeat_mtime = clock })
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
 	tick_host.publishes = 0
 	advance(tick_host, 1.5)
 	expect("unparseable body stop", tick_host.stopped, nil)
@@ -929,11 +929,13 @@ end
 -- (y) The mtime staleness rule keeps its priority over a foreign body.
 do
 	write_heartbeat("2026.12.09+foreign\n")
-	local tick_host = heartbeat_host({ heartbeat_mtime = clock - 31 })
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() - 31 })
 	tick_host.publishes = 0
 	advance(tick_host, 1.5)
 	expect("stale foreign stop", tick_host.stopped, 0)
 	expect("stale foreign publishes", tick_host.publishes, 0)
+	expect("stale foreign stale warning", count_logs(tick_host, "stale"), 1)
+	expect("stale foreign body warning", count_logs(tick_host, "names build"), 0)
 	os.remove(config.heartbeat)
 	pass("heartbeat: staleness still wins over a foreign body")
 end
