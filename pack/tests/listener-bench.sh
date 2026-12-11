@@ -231,14 +231,19 @@ population_json() {
 # --- the latency distribution ----------------------------------------------
 
 # measure <disabled|enabled>: run `gc session list` once and print ms.
+#
+# GC_NO_API=1 makes gc answer locally, so the provider it spawns inherits this
+# process's environment. Without it a long-lived `gc supervisor` answers the
+# read and the two GC_REX_LISTENER_* switches never reach the provider, which
+# would measure the supervisor's provider in both conditions.
 measure() {
 	start=$(now_ns)
 	case $1 in
 	disabled)
-		GC_REX_LISTENER_SPAWN=0 GC_REX_LISTENER_MAX_AGE=0 gc session list >/dev/null 2>&1 || return 1
+		GC_NO_API=1 GC_REX_LISTENER_SPAWN=0 GC_REX_LISTENER_MAX_AGE=0 gc session list >/dev/null 2>&1 || return 1
 		;;
 	enabled)
-		GC_REX_LISTENER_SPAWN=1 GC_REX_LISTENER_MAX_AGE="${max_age}s" gc session list >/dev/null 2>&1 || return 1
+		GC_NO_API=1 GC_REX_LISTENER_SPAWN=1 GC_REX_LISTENER_MAX_AGE="${max_age}s" gc session list >/dev/null 2>&1 || return 1
 		;;
 	*) return 1 ;;
 	esac

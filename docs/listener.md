@@ -241,19 +241,30 @@ reads anything. `pack/tests/check-listener-bench.sh` proves the deterministic
 half (the arithmetic and the preconditions) and is the part CI runs.
 
 The measured binary must be the one under test. Build it from a **clean
-committed** worktree into an isolated cache that the pack entry point honours
-(`pack/bin/_lib.sh:11-18`):
+committed** worktree. The provider is the script the pack's `gc-runtime-rex`
+entry point execs, and that entry point caches under **its own** pack version,
+so build into the version dir of the pack the target city resolves into an
+isolated cache (`pack/bin/_lib.sh:11-18`):
 
 ```sh
+# <pack> is the pack the target city resolves (for a city that imports this
+# repo, the cached checkout of the imported pack), not necessarily this
+# worktree. The shim there reads its own pack.toml version.
 export GC_RUNTIME_CACHE_DIR=${TMPDIR:-/tmp}/listener-bench-cache
-. pack/bin/_lib.sh
-ver=$(sed -n 's/^version = "\(.*\)"/\1/p' pack/pack.toml)
-bin=$(gc_runtime_bin_dir "$ver")   # <version>/<os>-<arch> under the cache above
+pack=<abs path to the pack the city resolves>
+ver=$(. "$pack/bin/_lib.sh"; gc_pack_version "$pack")
+bin=$(. "$pack/bin/_lib.sh"; gc_runtime_bin_dir "$ver")
 mkdir -p "$bin"
 go -C provider build -ldflags "-X main.buildVersion=$ver" \
 	-o "$bin/gc-runtime-rex" ./cmd/gc-runtime-rex
 "$bin/gc-runtime-rex" version   # expect "version":"$ver" and a 7-char revision
 ```
+
+Building only under *this* worktree's version is not enough when the city
+imports the pack from elsewhere: the shim never looks there. Confirm the
+identity before measuring; a devel or dirty build gets no identity, so it never
+starts a listener and cannot produce the enabled condition. Record the commit,
+the binary's `sha256sum`, the identity string and `uname -a` with the results.
 
 Assert the identity is non-empty before measuring: a devel or dirty build gets
 no identity, so it never starts a listener and cannot produce the enabled
@@ -271,6 +282,13 @@ Both switches are needed for the disabled condition: `SPAWN=0` keeps a writer
 from starting, and `MAX_AGE=0` makes the reader treat any document as stale
 (`provider/internal/provider/listenerviews.go:202-214`). `--print-condition
 disabled|enabled` prints the exact environment for either condition.
+
+The switches only matter if they reach the provider. The driver sets
+`GC_NO_API=1` on every measured run so `gc` answers locally and spawns the
+provider itself, inheriting the two variables. Without it a long-lived
+`gc supervisor` answers `gc session list` and the switches never leave the
+calling shell. If you run `gc session list` by hand for a cross-check, set
+`GC_NO_API=1` for the same reason.
 
 ### The run
 
