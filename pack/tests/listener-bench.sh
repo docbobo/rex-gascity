@@ -503,7 +503,7 @@ mode_event_latency() {
 	if [ ! -s "$work/event-latency.tsv" ]; then
 		fail "no event-latency samples were collected"
 	fi
-	cp "$work/event-latency.tsv" "$outdir/event-latency.tsv"
+	[ "$work/event-latency.tsv" = "$outdir/event-latency.tsv" ] || cp "$work/event-latency.tsv" "$outdir/event-latency.tsv"
 	GC_REX_LISTENER_BENCH_POPULATION=$(population_json) summary_from_tsv <"$work/event-latency.tsv"
 }
 
@@ -515,6 +515,7 @@ mode_rate() {
 	cap=$work/events-rate.tsv
 	: >"$cap"
 	start=$(date +%s)
+	startns=$(now_ns)
 	echo "listener-bench: capturing rex events for ${rate_seconds}s" >&2
 	epipe=$(start_events "$cap")
 	# Idle fallback: after the first minute, if the stream is quiet, drive a
@@ -551,9 +552,9 @@ mode_rate() {
 		rex kill "$(cat "$work/scratch.session")" >/dev/null 2>&1 || true
 	fi
 	trap 'rm -rf "$work"' EXIT HUP INT TERM
-	cp "$cap" "$outdir/events-rate.tsv"
+	[ "$cap" = "$outdir/events-rate.tsv" ] || cp "$cap" "$outdir/events-rate.tsv"
 	echo "listener-bench: per-minute event counts (minute<TAB>kind<TAB>count), window ${rate_seconds}s, fallback $( [ -s "$work/scratch.session" ] && echo yes || echo no )" >&2
-	awk -F'\t' -v start="$start" '
+	awk -F'\t' -v start="$startns" '
 		{
 			ts = $1
 			line = $2
@@ -562,7 +563,7 @@ mode_rate() {
 			else if (index(line, "\"name\":\"progress_report\"")) k = "progress_report"
 			else if (index(line, "\"type\":\"session_view_changed\"")) k = "session_view_changed"
 			else next
-			b = int((ts - start) / 60)
+			b = int((ts - start) / 60000000000)
 			c[b"\t"k]++
 			tot[b]++
 		}
