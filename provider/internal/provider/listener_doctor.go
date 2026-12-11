@@ -13,9 +13,19 @@ import (
 
 // The listener doctor is read-only evidence about the spawn path (REQ-010). It
 // walks every city state dir the runtime already owns and reports, per city,
-// the listener process, the published document, the heartbeat and the log. It
+// exactly one of the four contract states -- running, stopped, wedged or
+// wrong-build -- with the process, document, heartbeat and log it inspected. It
 // never signals a process; --fix only drops sidecars of a city that has no live
 // listener and no fresh document.
+
+// The four listener states (REQ-001). They are the only classification tokens;
+// an inspection failure (ListenerCityDoctor.Err) is not a listener state.
+const (
+	ListenerStateRunning    = "running"
+	ListenerStateStopped    = "stopped"
+	ListenerStateWedged     = "wedged"
+	ListenerStateWrongBuild = "wrong-build"
+)
 
 // ListenerDoctorOptions are the one switch set of the listener doctor row.
 type ListenerDoctorOptions struct {
@@ -24,41 +34,67 @@ type ListenerDoctorOptions struct {
 	Fix bool
 	// DryRun reports what Fix would remove without removing it.
 	DryRun bool
-	// BuildID is the running provider's listener build identity
-	// (ListenerBuildID). Empty for a devel build, which can never match a
-	// recorded pid and therefore has no wedge to name.
-	BuildID string
+	// CurrentBuildID is the running provider's listener build identity
+	// (ListenerBuildID). It is injected by cmd/gc-runtime-rex from the same
+	// helper the spawn path uses, so the doctor never defines an identity
+	// rule of its own. Empty means a devel or unidentified build: no listener
+	// is trusted and every city is stopped/not-applicable (REQ-012).
+	CurrentBuildID string
+	// StaleAfter is the spawner's idle window (listenerStaleAfter,
+	// GC_REX_LISTENER_STALE_AFTER, default 600 s, clamped [60 s, 24 h]). Zero
+	// means "resolve it from the environment".
+	StaleAfter time.Duration
+	// Now is the clock. Zero means time.Now(); tests inject a fixed clock.
+	Now time.Time
 }
 
-// ListenerCityDoctor is one city's listener row.
+// ListenerCityDoctor is one city's listener row. The evidence fields are the
+// absolute files and the ages the classifier decides from; State is the one of
+// the four tokens (empty only for an inspection failure, which is not a state).
 type ListenerCityDoctor struct {
-	City string
-	Dir  string
+	City  string
+	Dir   string
+	State string
 
 	Pid          int
 	PidBuildID   string
 	ProcessAlive bool
 	Identity     bool
 
+	CurrentBuildID  string
+	ObservedBuildID string
+
+	PidPath       string
+	DocumentPath  string
+	HeartbeatPath string
+	LogPath       string
+
 	Document      bool
 	DocumentBuild string
+	DocumentErr   string
 	DocumentAge   time.Duration
 	DocumentFresh bool
+	FutureDated   bool
 	HeartbeatAge  time.Duration
 	HasHeartbeat  bool
 	LogBytes      int64
 	LastLog       string
-	Cleared       []string
-	Fault         string
-	Note          string
-	Err           string
+
+	ThresholdMaxAge     time.Duration
+	ThresholdStaleAfter time.Duration
+
+	Cleared []string
+	Fault   string
+	Note    string
+	Err     string
 }
 
 // ListenerDoctorReport is every city's row plus whether anything was fixed.
 type ListenerDoctorReport struct {
-	Fix    bool
-	DryRun bool
-	Cities []ListenerCityDoctor
+	Fix            bool
+	DryRun         bool
+	CurrentBuildID string
+	Cities         []ListenerCityDoctor
 }
 
 // Failed reports a state dir the doctor could not read (exit 2).
@@ -71,11 +107,11 @@ func (r ListenerDoctorReport) Failed() bool {
 	return false
 }
 
-// Faults counts the cities with a fault (exit 1).
+// Faults counts the cities that need attention: wedged and wrong-build (exit 1).
 func (r ListenerDoctorReport) Faults() int {
 	n := 0
 	for _, c := range r.Cities {
-		if c.Fault != "" {
+		if c.State == ListenerStateWedged || c.State == ListenerStateWrongBuild {
 			n++
 		}
 	}
@@ -83,7 +119,7 @@ func (r ListenerDoctorReport) Faults() int {
 }
 
 // Cleared counts the cities a fix removed sidecars from (or would, in a dry
-// run). A cleared fault is settled: Faults no longer counts it.
+// run).
 func (r ListenerDoctorReport) Cleared() int {
 	n := 0
 	for _, c := range r.Cities {
@@ -93,6 +129,11 @@ func (r ListenerDoctorReport) Cleared() int {
 	}
 	return n
 }
+
+// ListenerStaleAfter is the spawner's idle window for callers outside the
+// package. The doctor renders the same bound the spawn path enforces, so the
+// rule stays in listener_spawn.go.
+func ListenerStaleAfter() time.Duration { return listenerStaleAfter() }
 
 // ListenerDoctor builds the listener doctor report over every city under the
 // state base, the same walk the migration doctor uses.
@@ -105,24 +146,60 @@ func ListenerDoctor(opts ListenerDoctorOptions) (ListenerDoctorReport, error) {
 	if err != nil {
 		return ListenerDoctorReport{}, err
 	}
-	rep := ListenerDoctorReport{Fix: opts.Fix, DryRun: opts.DryRun}
-	now := time.Now()
+	rep := ListenerDoctorReport{Fix: opts.Fix, DryRun: opts.DryRun, CurrentBuildID: opts.CurrentBuildID}
 	for _, un := range disk.Unreadable() {
-		rep.Cities = append(rep.Cities, ListenerCityDoctor{City: un.City, Dir: un.Dir, Err: un.Err})
+		absDir := un.Dir
+		if abs, err := filepath.Abs(un.Dir); err == nil {
+			absDir = abs
+		}
+		row := ListenerCityDoctor{City: un.City, Dir: un.Dir, Err: un.Err}
+		row.PidPath = listenerPidPath(absDir)
+		row.DocumentPath = listenerstate.Path(absDir)
+		row.HeartbeatPath = filepath.Join(absDir, "listener", "heartbeat")
+		row.LogPath = filepath.Join(absDir, "listener", "listener.log")
+		rep.Cities = append(rep.Cities, row)
 	}
 	for _, dir := range disk.Dirs() {
-		rep.Cities = append(rep.Cities, listenerDoctorCity(dir, now, opts))
+		rep.Cities = append(rep.Cities, listenerDoctorCity(dir, opts))
 	}
 	return rep, nil
 }
 
-func listenerDoctorCity(dir string, now time.Time, opts ListenerDoctorOptions) ListenerCityDoctor {
+// listenerDoctorCity collects the evidence for one city and classifies it.
+// Every rule it applies is the provider's own: readListenerPid/listenerIdentity
+// for the process, listenerstate.ReadFile/Fresh/ResolveMaxAge for the document,
+// and listenerStaleAfter for the heartbeat.
+func listenerDoctorCity(dir string, opts ListenerDoctorOptions) ListenerCityDoctor {
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	staleAfter := opts.StaleAfter
+	if staleAfter <= 0 {
+		staleAfter = listenerStaleAfter()
+	}
+
 	decoded, ok := cityscope.DirName(dir)
 	if !ok {
 		decoded = filepath.Base(dir)
 	}
-	c := ListenerCityDoctor{City: cityscope.EffectiveCity(dir, decoded, cityRecords{}), Dir: dir}
-	listenerDir := filepath.Join(dir, "listener")
+	c := ListenerCityDoctor{
+		City:                cityscope.EffectiveCity(dir, decoded, cityRecords{}),
+		Dir:                 dir,
+		CurrentBuildID:      opts.CurrentBuildID,
+		ThresholdStaleAfter: staleAfter,
+	}
+
+	// The evidence paths are absolute even when the walk's base is not.
+	absDir := dir
+	if abs, err := filepath.Abs(dir); err == nil {
+		absDir = abs
+	}
+	listenerDir := filepath.Join(absDir, "listener")
+	c.PidPath = listenerPidPath(absDir)
+	c.DocumentPath = listenerstate.Path(absDir)
+	c.HeartbeatPath = filepath.Join(listenerDir, "heartbeat")
+	c.LogPath = filepath.Join(listenerDir, "listener.log")
 
 	rec, hasPid := readListenerPid(dir)
 	if hasPid {
@@ -132,134 +209,230 @@ func listenerDoctorCity(dir string, now time.Time, opts ListenerDoctorOptions) L
 		c.Identity = listenerIdentity(rec)
 	}
 
-	// The doctor asks the same reader the provider uses, so its answer is the
-	// provider's answer.
 	maxAge, ageErr := listenerstate.ResolveMaxAge(os.Getenv(listenerMaxAgeEnv))
-	ageKnown := ageErr == nil
 	if ageErr != nil {
-		// The reader reads live then and the spawner never retires on age
-		// (listenerWithinFirstPublishGrace), so the fallback keeps the
-		// freshness report meaningful: it never decides a wedge (D3).
+		// An invalid value is reported as a note; the reader's default keeps
+		// the evidence meaningful (REQ-014, plan D2).
 		maxAge = listenerstate.DefaultMaxAge
 	}
-	grace := listenerFirstPublishGrace(maxAge)
+	c.ThresholdMaxAge = maxAge
 
-	if st, ok, err := listenerstate.ReadFile(dir); err != nil {
-		c.Err = err.Error()
-	} else if ok {
+	// The doctor asks the same reader the provider uses, so its answer is the
+	// provider's answer.
+	st, docOK, docErr := listenerstate.ReadFile(dir)
+	switch {
+	case docErr != nil:
+		c.DocumentErr = docErr.Error()
+	case docOK:
 		c.Document = true
 		c.DocumentBuild = st.BuildID
 		c.DocumentAge = now.Sub(st.PublishedAt)
 		c.DocumentFresh = st.Fresh(now, maxAge)
+		// Future-dated beyond the reader's tolerance: the document claims a
+		// publication time more than maxAge ahead of the clock (REQ-004).
+		if maxAge > 0 && -c.DocumentAge > maxAge {
+			c.FutureDated = true
+		}
 	}
 
-	// The wedge predicate mirrors listenerWithinFirstPublishGrace
-	// (listener_spawn.go): the document decides when this build published one
-	// recently, the pid record's mtime otherwise, so a same-build replacement
-	// keeps the grace its fresh record starts even while the retired listener's
-	// document is still on disk. wedgeAge is only what the fault message names;
-	// a cold start inside the grace never faults.
-	pidAge, hasPidRecord := time.Duration(0), false
-	if info, err := os.Stat(listenerPidPath(dir)); err == nil {
-		pidAge, hasPidRecord = now.Sub(info.ModTime()), true
-	}
-	wedgeAge := c.DocumentAge
-	if !c.Document {
-		wedgeAge = pidAge
-	}
-	wedge := ageKnown && grace > 0 && c.Identity && opts.BuildID != "" &&
-		c.PidBuildID == opts.BuildID && !listenerDoctorWithinGrace(c, maxAge, grace, pidAge, hasPidRecord)
-
-	heartbeat := filepath.Join(listenerDir, "heartbeat")
-	if info, err := os.Stat(heartbeat); err == nil {
+	if info, err := os.Stat(c.HeartbeatPath); err == nil {
 		c.HasHeartbeat = true
 		c.HeartbeatAge = now.Sub(info.ModTime())
 	}
-	if info, err := os.Stat(filepath.Join(listenerDir, "listener.log")); err == nil {
+	if info, err := os.Stat(c.LogPath); err == nil {
 		c.LogBytes = info.Size()
-		c.LastLog = lastLogLine(filepath.Join(listenerDir, "listener.log"))
+		c.LastLog = lastLogLine(c.LogPath)
 	}
 
-	c.Fault = listenerDoctorFault(c, opts, wedge, wedgeAge)
-	if c.Pid == 0 && !c.Document && !c.HasHeartbeat {
-		c.Note = "no document, no heartbeat: listener not needed yet"
-	}
-	if ageErr != nil {
-		// The invalid setting is not a fault: the spawner exempts it from
-		// age-based retirement, so exit 1 would name a listener that is fine.
-		c.Note = fmt.Sprintf("invalid %s (%v): age-based wedge detection disabled",
-			listenerMaxAgeEnv, ageErr)
+	// Show the build the process/document claims: the pid record first, the
+	// document second (REQ-005).
+	if hasPid {
+		c.ObservedBuildID = rec.BuildID
+	} else if c.Document {
+		c.ObservedBuildID = c.DocumentBuild
 	}
 
-	if opts.Fix && c.Fault != "" && !c.Identity && !c.DocumentFresh {
-		// Only a city with no live listener and no fresh document: the
-		// sidecars are debris. state.json is never removed and no process is
-		// ever signalled.
-		for _, name := range []string{"listener.pid", "heartbeat", "listener.log"} {
-			path := filepath.Join(listenerDir, name)
-			if _, err := os.Stat(path); err != nil {
-				continue
-			}
-			if opts.DryRun {
-				c.Cleared = append(c.Cleared, name)
-				continue
-			}
-			if err := os.Remove(path); err != nil {
-				c.Err = fmt.Sprintf("remove %s: %v", path, err)
-				continue
-			}
-			c.Cleared = append(c.Cleared, name)
-		}
-		// The debris is gone, so the fault it named is settled: re-ask the same
-		// question of the city as it now stands. A dry run keeps the fault, so
-		// its exit code still says the city needs attention.
-		if !opts.DryRun && c.Err == "" {
-			cleared := c
-			cleared.Pid = 0
-			cleared.PidBuildID = ""
-			cleared.HasHeartbeat = false
-			c.Fault = listenerDoctorFault(cleared, opts, false, 0)
-		}
+	// A document ReadFile error is only a listener state when a live listener
+	// of this build exists (wedged). Without one, a foreign fresh document
+	// cannot be ruled out, so it stays an inspection failure (REQ-007,
+	// REQ-011). A devel build has no listener at all and is stopped with a
+	// note (REQ-012).
+	sameBuildLive := c.Identity && c.CurrentBuildID != "" && c.PidBuildID == c.CurrentBuildID
+	if c.DocumentErr != "" && !sameBuildLive && c.CurrentBuildID != "" {
+		c.Err = c.DocumentErr
+	}
+
+	listenerDoctorRefresh(&c, ageErr)
+	if opts.Fix || opts.DryRun {
+		listenerDoctorClear(&c, opts, ageErr)
 	}
 	return c
 }
 
-// listenerDoctorWithinGrace reports whether this build's live listener is still
-// inside its first-publish grace, with the spawner's rule (BR-6, D7): the
-// document's age when this build published one recently, otherwise the pid
-// record's, so a replacement of the same build keeps the grace its fresh record
-// starts. A vanished record leaves the process alone, as the spawner does.
-func listenerDoctorWithinGrace(c ListenerCityDoctor, maxAge, grace, pidAge time.Duration, hasPidRecord bool) bool {
-	if c.Document && c.DocumentBuild == c.PidBuildID &&
-		c.DocumentAge <= listenerBoundAdd(maxAge, grace) {
-		return true
-	}
-	if !hasPidRecord {
-		return true
-	}
-	return pidAge < grace
+// listenerDoctorRefresh applies the pure classifier and derives the human
+// fault/note from the same evidence.
+func listenerDoctorRefresh(c *ListenerCityDoctor, ageErr error) {
+	c.State = listenerDoctorClassify(*c)
+	c.Fault = listenerDoctorFault(*c)
+	c.Note = listenerDoctorNote(*c, ageErr)
 }
 
-// listenerDoctorFault names the one thing that is wrong for a city, or "". It
-// stays pure: the bounds, the wedge predicate and its age are resolved by the
-// caller.
-func listenerDoctorFault(c ListenerCityDoctor, opts ListenerDoctorOptions, wedge bool, wedgeAge time.Duration) string {
-	switch {
-	case c.Pid != 0 && !c.Identity:
-		return fmt.Sprintf("pid file names pid %d, which is not a live listener of this build", c.Pid)
-	case c.HasHeartbeat && c.Pid == 0:
-		return "heartbeat exists but no listener pid is recorded"
-	case wedge:
-		// This build's own listener, alive, past its first-publish grace and
-		// still without an acceptable document: it is wedged (D6). With the
-		// reader bound disabled (grace 0) or unparseable, the reader never asks,
-		// so there is no wedge to name.
-		return fmt.Sprintf("pid %d is this build's listener but has published no document for %s (wedged)",
-			c.Pid, wedgeAge.Round(time.Second))
-	case c.Document && c.PidBuildID != "" && c.DocumentBuild != c.PidBuildID && c.DocumentFresh:
-		return fmt.Sprintf("document build %s does not match listener build %s", c.DocumentBuild, c.PidBuildID)
+// listenerDoctorClassify is the pure precedence rule (REQ-001):
+// inspection error (not a state) > wrong-build > wedged > running > stopped.
+func listenerDoctorClassify(c ListenerCityDoctor) string {
+	if c.Err != "" {
+		return ""
+	}
+	if c.CurrentBuildID == "" {
+		// Devel/unidentified build: no listener is trusted, never
+		// wrong-build (REQ-012).
+		return ListenerStateStopped
+	}
+	live := c.Identity
+	sameBuild := live && c.PidBuildID == c.CurrentBuildID
+
+	wrong := live && c.PidBuildID != c.CurrentBuildID
+	if c.Document && c.DocumentFresh && c.DocumentBuild != c.CurrentBuildID {
+		wrong = true
+	}
+	if wrong {
+		return ListenerStateWrongBuild
+	}
+	if sameBuild {
+		if c.DocumentErr == "" && listenerDoctorDocumentCurrent(c) &&
+			c.HasHeartbeat && c.HeartbeatAge <= c.ThresholdStaleAfter {
+			return ListenerStateRunning
+		}
+		return ListenerStateWedged
+	}
+	return ListenerStateStopped
+}
+
+// listenerDoctorDocumentCurrent reports whether the document is one the reader
+// would serve: it parsed, carries this build's id and is inside the freshness
+// bound (and not future-dated). With the cache disabled (maxAge = 0) the age
+// test is not applicable; presence, parse and identity still are.
+func listenerDoctorDocumentCurrent(c ListenerCityDoctor) bool {
+	if !c.Document || c.DocumentErr != "" || c.FutureDated || c.DocumentBuild != c.CurrentBuildID {
+		return false
+	}
+	if c.ThresholdMaxAge <= 0 {
+		return true
+	}
+	return c.DocumentFresh
+}
+
+// listenerDoctorFault names the one thing that is wrong for a city, or "". A
+// stopped city is healthy and never carries a fault.
+func listenerDoctorFault(c ListenerCityDoctor) string {
+	switch c.State {
+	case ListenerStateWrongBuild:
+		if c.Identity && c.PidBuildID != c.CurrentBuildID {
+			return fmt.Sprintf("listener pid %d records build %q, the current build is %q",
+				c.Pid, c.PidBuildID, c.CurrentBuildID)
+		}
+		return fmt.Sprintf("the fresh document records build %q, the current build is %q",
+			c.DocumentBuild, c.CurrentBuildID)
+	case ListenerStateWedged:
+		var parts []string
+		switch {
+		case c.DocumentErr != "":
+			parts = append(parts, "the document is unreadable: "+c.DocumentErr)
+		case !c.Document:
+			parts = append(parts, "no state document has been published")
+		case c.FutureDated:
+			parts = append(parts, fmt.Sprintf("the document is future-dated by %s",
+				(-c.DocumentAge).Round(time.Second)))
+		case c.DocumentBuild != c.CurrentBuildID:
+			parts = append(parts, fmt.Sprintf("the document build %q does not match the current build %q",
+				c.DocumentBuild, c.CurrentBuildID))
+		case c.ThresholdMaxAge > 0 && !c.DocumentFresh:
+			parts = append(parts, fmt.Sprintf("the document is %s old, older than max_age %s",
+				c.DocumentAge.Round(time.Second), c.ThresholdMaxAge))
+		}
+		switch {
+		case !c.HasHeartbeat:
+			parts = append(parts, "the heartbeat is missing")
+		case c.HeartbeatAge > c.ThresholdStaleAfter:
+			parts = append(parts, fmt.Sprintf("the heartbeat is %s old, older than stale_after %s",
+				c.HeartbeatAge.Round(time.Second), c.ThresholdStaleAfter))
+		}
+		return fmt.Sprintf("pid %d is a live listener of this build but %s",
+			c.Pid, strings.Join(parts, "; "))
 	}
 	return ""
+}
+
+// listenerDoctorNote explains a healthy-but-notable row: devel, sidecar debris,
+// a gone writer and an invalid bound are notes, not faults.
+func listenerDoctorNote(c ListenerCityDoctor, ageErr error) string {
+	if c.Err != "" {
+		return ""
+	}
+	if c.CurrentBuildID == "" {
+		return "provider has no build identity; the listener is not applicable"
+	}
+	var notes []string
+	if ageErr != nil {
+		notes = append(notes, fmt.Sprintf("invalid %s (%v): using the default %s",
+			listenerMaxAgeEnv, ageErr, listenerstate.DefaultMaxAge))
+	}
+	if c.State == ListenerStateStopped {
+		switch {
+		case c.HasHeartbeat && c.Pid == 0:
+			notes = append(notes, "heartbeat exists but no listener pid is recorded")
+		case c.Pid != 0 && !c.Identity:
+			notes = append(notes, fmt.Sprintf("pid record names pid %d, which is not a live listener of this build", c.Pid))
+		case c.Pid == 0 && !c.Document && !c.HasHeartbeat:
+			notes = append(notes, "no document, no heartbeat: listener not needed yet")
+		}
+		if c.Document && c.DocumentFresh && c.DocumentBuild == c.CurrentBuildID && !c.Identity {
+			notes = append(notes, "the last document is fresh but its writer is gone")
+		}
+	}
+	return strings.Join(notes, "; ")
+}
+
+// listenerDoctorClear is the bounded fix (REQ-008): only a stopped city whose
+// pid is not a verified live listener and whose document is not fresh loses its
+// sidecars. state.json is never removed and no process is ever signalled.
+func listenerDoctorClear(c *ListenerCityDoctor, opts ListenerDoctorOptions, ageErr error) {
+	if c.Err != "" || c.State != ListenerStateStopped || c.Identity || c.DocumentFresh {
+		return
+	}
+	for _, path := range []string{c.PidPath, c.HeartbeatPath, c.LogPath} {
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		if opts.DryRun || !opts.Fix {
+			c.Cleared = append(c.Cleared, filepath.Base(path))
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			c.Err = fmt.Sprintf("remove %s: %v", path, err)
+			continue
+		}
+		c.Cleared = append(c.Cleared, filepath.Base(path))
+	}
+	if opts.DryRun || !opts.Fix || c.Err != "" {
+		return
+	}
+	// The debris is gone: re-ask the same question of the city as it now
+	// stands, so a real fix settles to stopped and a second fix removes
+	// nothing (REQ-008).
+	c.Pid = 0
+	c.PidBuildID = ""
+	c.ProcessAlive = false
+	c.Identity = false
+	c.ObservedBuildID = ""
+	if c.Document {
+		c.ObservedBuildID = c.DocumentBuild
+	}
+	c.HasHeartbeat = false
+	c.HeartbeatAge = 0
+	c.LogBytes = 0
+	c.LastLog = ""
+	listenerDoctorRefresh(c, ageErr)
 }
 
 // lastLogLine returns the last non-empty line of the listener log, bounded so a
