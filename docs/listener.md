@@ -73,9 +73,19 @@ liveness proof. A tick never re-reads the session on its own: only an event
 invalidates state.
 
 A failed `session.view` seed publishes nothing and is retried on the next tick,
-so the file never claims a city has no sessions. A failed `session.view` or
-`block.method process` read after a seed keeps the previous entry and logs one
+so the file never claims a city has no sessions. A failed `session.view` read
+after a seed keeps the previous session entry and logs one
 `rex.log("warn", ...)` line; the next event or tick retries it.
+
+A failed `block.method process` read is not treated as an exit. It keeps the
+previous block entry and logs one `rex.log("warn", ...)` line only when the
+error is not a definitive `not_found`; a transport failure, a decode error, a
+timeout or `session_not_found` is transient and the next event or tick retries
+it. A definitive `not_found` - the server answered that the block itself does
+not exist - removes `document.blocks[block_id]`, and the same batch publishes
+the document without that block, so an exited pane is not left looking running.
+The session view remains the structure authority: a re-read also removes a
+block the view no longer lists, and the process answer is only the early signal.
 
 ## How it ends
 
