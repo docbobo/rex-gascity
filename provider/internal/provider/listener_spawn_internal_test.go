@@ -120,7 +120,7 @@ func TestListenerSpawnElection(t *testing.T) {
 	resetListenerLog()
 	stub, counter := listenerStubScript(t, dir, "sleep 2\n")
 	spec := listenerSpawnSpec{
-		Session:    "rex-s-0001",
+		Session:    "session:rex-s-0001",
 		StateDir:   dir,
 		Script:     filepath.Join(dir, "listener", "listener.lua"),
 		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
@@ -162,8 +162,10 @@ func TestListenerSpawnElection(t *testing.T) {
 // detached session, the argv and the stdio.
 func TestListenerSpawnEnv(t *testing.T) {
 	dir := t.TempDir()
+	// The session is a binding.SessionID, so it already carries the
+	// session: scheme (see binding_test.go); the fixture mirrors production.
 	spec := listenerSpawnSpec{
-		Session:    "rex-s-0001",
+		Session:    "session:rex-s-0001",
 		StateDir:   dir,
 		Script:     filepath.Join(dir, "listener", "listener.lua"),
 		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
@@ -198,7 +200,7 @@ func TestListenerSpawnEnv(t *testing.T) {
 		}
 	}
 	wantEnv := []string{
-		"GC_REX_LISTENER_SESSION=rex-s-0001",
+		"GC_REX_LISTENER_SESSION=session:rex-s-0001",
 		"GC_REX_LISTENER_STATE_DIR=" + dir,
 		"GC_REX_LISTENER_HEARTBEAT=" + spec.Heartbeat,
 		"GC_REX_LISTENER_BUILD_ID=" + testListenerBuildID,
@@ -206,6 +208,39 @@ func TestListenerSpawnEnv(t *testing.T) {
 	}
 	if strings.Join(listenerEnv, "\x00") != strings.Join(wantEnv, "\x00") {
 		t.Errorf("listener env = %q, want exactly %q", listenerEnv, wantEnv)
+	}
+}
+
+// TestListenerCommandTargetCarriesOneSessionScheme regression-tests gh-388:
+// spec.Session already carries the session: scheme, so the argv target must
+// be passed through unchanged. The bug prefixed it again and produced
+// "-s session:session:<uuid>", which `rex do` rejects as an invalid session
+// ID, so the listener exited before it subscribed.
+func TestListenerCommandTargetCarriesOneSessionScheme(t *testing.T) {
+	const id = "session:01a22ec2-158a-741d-a201-4ce91c6c4ef0"
+	spec := listenerSpawnSpec{
+		Session:    rex.SessionID(id),
+		StateDir:   t.TempDir(),
+		Script:     "/tmp/listener.lua",
+		Heartbeat:  "/tmp/listener-heartbeat",
+		BuildID:    testListenerBuildID,
+		StaleAfter: 600 * time.Second,
+		Bin:        "/usr/bin/rex",
+	}
+	cmd, closeFiles, err := listenerCommand(spec)
+	if err != nil {
+		t.Fatalf("listenerCommand: %v", err)
+	}
+	defer closeFiles()
+
+	wantArgs := []string{"/usr/bin/rex", "do", "-s", id, spec.Script}
+	if strings.Join(cmd.Args, "\x00") != strings.Join(wantArgs, "\x00") {
+		t.Errorf("argv = %q, want %q", cmd.Args, wantArgs)
+	}
+	for _, arg := range cmd.Args {
+		if strings.Contains(arg, "session:session:") {
+			t.Errorf("argv carries the session: scheme twice: %q", cmd.Args)
+		}
 	}
 }
 
@@ -222,7 +257,7 @@ func TestListenerSpawnDetach(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := listenerSpawnSpec{
-		Session:   "rex-s-0001",
+		Session:   "session:rex-s-0001",
 		StateDir:  dir,
 		Heartbeat: filepath.Join(dir, "listener", "heartbeat"),
 		Bin:       "/usr/bin/rex",
@@ -274,7 +309,7 @@ func TestListenerFreshDocumentNoSpawn(t *testing.T) {
 			return nil
 		}),
 	)
-	p.maybeSpawnListener(context.Background(), "rex-s-0001")
+	p.maybeSpawnListener(context.Background(), "session:rex-s-0001")
 	if len(calls) != 0 {
 		t.Fatalf("spawner called %d times with a fresh document", len(calls))
 	}
@@ -295,7 +330,7 @@ func TestListenerDevelNeverSpawns(t *testing.T) {
 			return nil
 		}),
 	)
-	p.maybeSpawnListener(context.Background(), "rex-s-0001")
+	p.maybeSpawnListener(context.Background(), "session:rex-s-0001")
 	if called {
 		t.Fatal("a devel build must never spawn a listener")
 	}
@@ -323,12 +358,12 @@ func TestListenerSpawnSpecCarriesTheResolvedSession(t *testing.T) {
 			return nil
 		}),
 	)
-	p.maybeSpawnListener(context.Background(), "rex-s-0007")
+	p.maybeSpawnListener(context.Background(), "session:rex-s-0007")
 	if len(got) != 1 {
 		t.Fatalf("spawner called %d times, want 1", len(got))
 	}
 	spec := got[0]
-	if spec.Session != "rex-s-0007" || spec.StateDir != dir || spec.Script != script ||
+	if spec.Session != "session:rex-s-0007" || spec.StateDir != dir || spec.Script != script ||
 		spec.Heartbeat != filepath.Join(dir, "listener", "heartbeat") ||
 		spec.BuildID != testListenerBuildID || spec.StaleAfter != minListenerStaleAfter {
 		t.Errorf("spec = %+v", spec)
@@ -351,13 +386,13 @@ func TestListenerSpawnFailsOpen(t *testing.T) {
 			return errors.New("boom")
 		}),
 	)
-	p.maybeSpawnListener(context.Background(), "rex-s-0001")
+	p.maybeSpawnListener(context.Background(), "session:rex-s-0001")
 	if !strings.Contains(log.String(), "listener: spawn: boom") {
 		t.Errorf("log = %q, want one spawn warning", log.String())
 	}
 	// AC-5: the read that triggered the failed spawn still answers live, with
 	// no op error.
-	const sid = rex.SessionID("rex-s-0001")
+	const sid = rex.SessionID("session:rex-s-0001")
 	if _, err := p.readObservationViews().SessionView(context.Background(), sid); err != nil {
 		t.Fatalf("read after a failed spawn: %v", err)
 	}
@@ -451,7 +486,7 @@ func TestListenerRetiresOtherBuild(t *testing.T) {
 
 	stub, _ := listenerStubScript(t, dir, "exit 0\n")
 	spec := listenerSpawnSpec{
-		Session:    "rex-s-0001",
+		Session:    "session:rex-s-0001",
 		StateDir:   dir,
 		Script:     filepath.Join(dir, "listener", "listener.lua"),
 		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
@@ -568,7 +603,7 @@ func startListenerStandIn(t *testing.T, dir, name, body string) int {
 // listenerSpawnSpecFor is the one spec shape the wedge tests drive.
 func listenerSpawnSpecFor(dir, stub, buildID string) listenerSpawnSpec {
 	return listenerSpawnSpec{
-		Session:    "rex-s-0001",
+		Session:    "session:rex-s-0001",
 		StateDir:   dir,
 		Script:     filepath.Join(dir, "listener", "listener.lua"),
 		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
