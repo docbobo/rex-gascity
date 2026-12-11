@@ -221,28 +221,37 @@ function M.run(config)
 		return true
 	end
 
-	local function text_or_null(value)
+	local function home_string(value)
 		if type(value) ~= "string" or value:match("^%s*$") ~= nil then
-			return state.null
+			return ""
 		end
 		return value
 	end
 
-	-- process_entry keeps the whole snapshot under `process`, so a restarted
-	-- listener keeps the child, foreground, ancestors and last exit without a
-	-- second read. The creator is the terminal host the block was opened from.
-	-- command_object copies a child or foreground snapshot and normalizes its
-	-- argv to an array, so the codec does not turn {"vim","x"} into an object.
-	local function command_object(value)
+	-- process_entry keeps the projected snapshot under `process`, so a
+	-- restarted listener keeps the child, foreground, ancestors and last exit
+	-- without a second read. The creator is the terminal host the block was
+	-- opened from.
+	--
+	-- R11 (docs/listener-state.md): `block.method process` is not published as
+	-- it returns. Rex's process object also carries user_id, user,
+	-- invoked_path, cwd and script, and the Go reader rejects an unknown key
+	-- (DisallowUnknownFields). project_process copies exactly the four fields
+	-- the contract stores, for child, foreground and every ancestor.
+	local process_fields = { "pid", "name", "argv0", "path" }
+	local process_defaults = { pid = 0, name = "", argv0 = "", path = "" }
+
+	local function project_process(value)
 		if type(value) ~= "table" then
 			return state.null
 		end
 		local out = {}
-		for key, item in pairs(value) do
+		for _, key in ipairs(process_fields) do
+			local item = value[key]
+			if item == nil then
+				item = process_defaults[key]
+			end
 			out[key] = item
-		end
-		if type(out.command) == "table" then
-			out.command = as_array(out.command)
 		end
 		return out
 	end
@@ -253,20 +262,14 @@ function M.run(config)
 		end
 		local ancestors = {}
 		for index, ancestor in ipairs(process.ancestors or {}) do
-			local command = ancestor.command
-			if type(command) ~= "table" then
-				command = state.null
-			else
-				command = as_array(command)
-			end
-			ancestors[index] = { command = command }
+			ancestors[index] = project_process(ancestor)
 		end
 		return {
-			child = command_object(process.child),
-			foreground = command_object(process.foreground),
+			child = project_process(process.child),
+			foreground = project_process(process.foreground),
 			ancestors = as_array(ancestors),
 			last_exit = process.last_exit or state.null,
-			home = text_or_null(process.home),
+			home = home_string(process.home),
 		}
 	end
 
