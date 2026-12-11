@@ -344,8 +344,10 @@ func listenerCommand(spec listenerSpawnSpec) (*exec.Cmd, func(), error) {
 		bin = "rex"
 	}
 	// -s is required: the environment alone does not scope the event stream
-	// (docs/listener.md).
-	cmd := exec.Command(bin, "do", "-s", "session:"+string(spec.Session), spec.Script)
+	// (docs/listener.md). spec.Session is a binding.SessionID and already
+	// carries the session: scheme, so the target must not add it a second
+	// time: a double-prefixed target is rejected by `rex do`.
+	cmd := exec.Command(bin, "do", "-s", string(spec.Session), spec.Script)
 	cmd.Stdin = devNull
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
