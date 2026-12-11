@@ -21,10 +21,12 @@ touch "$D/listener/heartbeat"
 # In another shell, keep the heartbeat fresh, as the provider will:
 while :; do touch "$D/listener/heartbeat"; sleep 2; done
 
+# GC_REX_LISTENER_BUILD_ID is the provider's build id, <version>+<revision>;
+# the heartbeat section below defines the form.
 GC_REX_LISTENER_SESSION=session:<id> \
 GC_REX_LISTENER_STATE_DIR="$D" \
 GC_REX_LISTENER_HEARTBEAT="$D/listener/heartbeat" \
-GC_REX_LISTENER_BUILD_ID="$(date -u +%Y%m%dT%H%M%SZ)" \
+GC_REX_LISTENER_BUILD_ID="2026.12.02+669e4ae" \
 	rex do -s session:<id> pack/listener/listener.lua
 ```
 
@@ -43,7 +45,7 @@ value writes one `io.stderr` line and exits with status 2.
 | `GC_REX_LISTENER_SESSION` | the one Rex session this city owns (`session:<id>`) |
 | `GC_REX_LISTENER_STATE_DIR` | `D`, the city state directory (`provider.StateDir`); the listener creates `D/listener/` inside it and writes only there. `D` itself must exist. |
 | `GC_REX_LISTENER_HEARTBEAT` | the file the provider touches; the listener exits when it goes stale |
-| `GC_REX_LISTENER_BUILD_ID` | this build's identity, stamped into the document verbatim |
+| `GC_REX_LISTENER_BUILD_ID` | this build's identity, `<version>+<revision>`, stamped into the document verbatim; the heartbeat claim format is in "The heartbeat" |
 
 Optional.
 
@@ -157,11 +159,26 @@ claimed the city: one line, `<build_id>\n` (the value of
 `GC_REX_LISTENER_BUILD_ID`). The script reads the body as a claim, separately
 from the mtime:
 
+- The script reads at most the first 512 bytes of the file, so a bogus or
+  oversized file cannot block the tick, and only the first line of those bytes
+  counts.
+- That first line, trimmed of surrounding whitespace, must have the form
+  `<version>+<revision>`: two non-empty, whitespace-free runs separated by a
+  `+`, for example `2026.12.02+669e4ae`. The script applies exactly the check
+  `^%S+%+%S+$` (one or more non-space characters, a `+`, then one or more
+  non-space characters), so either run may itself contain a `+`. That is the
+  shape `listenerBuildID` writes
+  (`provider/internal/provider/listenerbuildid.go`), except that the provider
+  truncates the revision to seven characters; the script checks only the shape,
+  never whether the version or revision exist.
 - A body naming a different build id makes the script log one warning naming
   that build, exit with status 0, and publish nothing further, so the last
   document stays frozen.
 - An empty body, or one that is not a build id, is not a claim: a provider that
   only touches the mtime leaves the script running while the mtime is fresh.
+  Anything that fails the form above is not a build id — a bare token such as
+  `garbage`, a token containing whitespace, or a timestamp such as the
+  `20261211T0751Z` form. Such a body is silently ignored, not an exit.
 
 The mtime staleness rule keeps its current meaning and priority — a stale
 heartbeat still wins, whatever the body says.
