@@ -49,8 +49,9 @@ Use a scratch state directory, not a city's live one:
 D=$(mktemp -d)
 mkdir -p "$D/listener"
 : > "$D/listener/heartbeat"
-# In another shell, keep the heartbeat fresh, as the provider will:
-while :; do touch "$D/listener/heartbeat"; sleep 2; done
+# Keep the heartbeat fresh from this shell, as the provider will:
+while :; do touch "$D/listener/heartbeat"; sleep 2; done &
+HEARTBEAT_PID=$!
 
 # GC_REX_LISTENER_BUILD_ID is the provider's build id, <version>+<revision>;
 # the heartbeat section below defines the form.
@@ -59,13 +60,20 @@ GC_REX_LISTENER_STATE_DIR="$D" \
 GC_REX_LISTENER_HEARTBEAT="$D/listener/heartbeat" \
 GC_REX_LISTENER_BUILD_ID="2026.12.02+669e4ae" \
 	rex do -s session:<id> pack/listener/listener.lua
+
+# When the listener exits, stop refreshing the heartbeat:
+kill "$HEARTBEAT_PID"
 ```
 
 The heartbeat starts empty because `: >` truncates it, and an empty body is not a
-claim: the listener keeps running while the mtime stays fresh. `touch` on a
-heartbeat the provider already wrote preserves its body, so running this example
-against a live city's state directory would hand the script a claim naming
-another build, and it would exit on its first check (see "The heartbeat").
+claim: the listener keeps running while the mtime stays fresh. This is why the
+example must use a scratch state directory. Pointed at a live city, the
+truncation would clear the provider's claim first, so the listener would find no
+claim and keep running, and it would replace the live `listener/state.json` when
+it publishes at startup if the initial session read succeeds. Without the
+truncation, `touch` would preserve a foreign heartbeat body, so the listener
+would exit on a build mismatch, but only after that startup publish (see "The
+heartbeat").
 
 The `2026.12.02+669e4ae` above is only a placeholder in the scratch run. To use
 the provider's actual build id, run `gc-runtime-rex version` (the binary behind
