@@ -254,6 +254,67 @@ func processOf(t *testing.T, block map[string]any) map[string]any {
 	return process
 }
 
+// mustObject returns the object stored under key. Map iteration order is
+// random, so tests that mutate one entry address it by its key instead of
+// using firstSession/firstBlock.
+func mustObject(t *testing.T, parent map[string]any, key, where string) map[string]any {
+	t.Helper()
+	obj, ok := parent[key].(map[string]any)
+	if !ok {
+		t.Fatalf("%s.%s is not an object", where, key)
+	}
+	return obj
+}
+
+func entryByID(t *testing.T, section map[string]any, key, id string) map[string]any {
+	t.Helper()
+	entry, ok := section[id].(map[string]any)
+	if !ok {
+		t.Fatalf("fixture %s has no object entry %q", key, id)
+	}
+	return entry
+}
+
+func firstWindow(t *testing.T, doc map[string]any) map[string]any {
+	t.Helper()
+	session := entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0001")
+	windows, ok := session["windows"].([]any)
+	if !ok || len(windows) == 0 {
+		t.Fatalf("fixture session has no windows array")
+	}
+	win, ok := windows[0].(map[string]any)
+	if !ok {
+		t.Fatalf("fixture window is not an object")
+	}
+	return win
+}
+
+func firstBlockRef(t *testing.T, doc map[string]any) map[string]any {
+	t.Helper()
+	layers, ok := firstWindow(t, doc)["layers"].([]any)
+	if !ok || len(layers) == 0 {
+		t.Fatalf("fixture window has no layers array")
+	}
+	layer, ok := layers[0].(map[string]any)
+	if !ok {
+		t.Fatalf("fixture layer is not an object")
+	}
+	refs, ok := layer["blocks"].([]any)
+	if !ok || len(refs) == 0 {
+		t.Fatalf("fixture layer has no blocks array")
+	}
+	ref, ok := refs[0].(map[string]any)
+	if !ok {
+		t.Fatalf("fixture block ref is not an object")
+	}
+	return ref
+}
+
+func processOfBlock(t *testing.T, doc map[string]any, blockID string) map[string]any {
+	t.Helper()
+	return processOf(t, blockByID(t, doc, blockID))
+}
+
 // TestRejectTornDocument covers REQ-006: a document cut mid-sessions is a
 // rejection, never a partial state.
 func TestRejectTornDocument(t *testing.T) {
@@ -390,6 +451,156 @@ func TestRejectVerbatimRexProcess(t *testing.T) {
 			t.Fatalf("Parse of a process without ancestors returned state: %+v", st)
 		}
 	})
+}
+
+// TestRejectInvalidScalars covers REQ-001..REQ-009: a scalar the schema
+// declares as a string, a nonempty string, or a bounded integer is validated
+// before the document is accepted, and a null in a non-nullable position is a
+// type error rather than the field's zero value.
+func TestRejectInvalidScalars(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, doc map[string]any)
+	}{
+		{
+			name: "empty build id",
+			mutate: func(t *testing.T, doc map[string]any) {
+				doc["build_id"] = ""
+			},
+		},
+		{
+			name: "empty session label",
+			mutate: func(t *testing.T, doc map[string]any) {
+				session := entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0001")
+				session["label"] = ""
+			},
+		},
+		{
+			name: "null session label",
+			mutate: func(t *testing.T, doc map[string]any) {
+				session := entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0001")
+				session["label"] = nil
+			},
+		},
+		{
+			name: "empty active_window_id",
+			mutate: func(t *testing.T, doc map[string]any) {
+				session := entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0001")
+				session["active_window_id"] = ""
+			},
+		},
+		{
+			name: "empty window_id",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstWindow(t, doc)["window_id"] = ""
+			},
+		},
+		{
+			name: "empty window label",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstWindow(t, doc)["label"] = ""
+			},
+		},
+		{
+			name: "empty focused_block_id",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstWindow(t, doc)["focused_block_id"] = ""
+			},
+		},
+		{
+			name: "empty block ref block_id",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstBlockRef(t, doc)["block_id"] = ""
+			},
+		},
+		{
+			name: "empty block ref flavor",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstBlockRef(t, doc)["flavor"] = ""
+			},
+		},
+		{
+			name: "null block ref label",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstBlockRef(t, doc)["label"] = nil
+			},
+		},
+		{
+			name: "numeric block ref owner",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstBlockRef(t, doc)["owner"] = 7
+			},
+		},
+		{
+			name: "negative child pid",
+			mutate: func(t *testing.T, doc map[string]any) {
+				process := processOfBlock(t, doc, "rex-b-0002")
+				mustObject(t, process, "child", "block rex-b-0002 process")["pid"] = -1
+			},
+		},
+		{
+			name: "null child pid",
+			mutate: func(t *testing.T, doc map[string]any) {
+				process := processOfBlock(t, doc, "rex-b-0002")
+				mustObject(t, process, "child", "block rex-b-0002 process")["pid"] = nil
+			},
+		},
+		{
+			name: "empty foreground name",
+			mutate: func(t *testing.T, doc map[string]any) {
+				process := processOfBlock(t, doc, "rex-b-0002")
+				mustObject(t, process, "foreground", "block rex-b-0002 process")["name"] = ""
+			},
+		},
+		{
+			name: "null process home",
+			mutate: func(t *testing.T, doc map[string]any) {
+				processOfBlock(t, doc, "rex-b-0001")["home"] = nil
+			},
+		},
+		{
+			name: "null last_exit exit_code",
+			mutate: func(t *testing.T, doc map[string]any) {
+				process := processOfBlock(t, doc, "rex-b-0002")
+				mustObject(t, process, "last_exit", "block rex-b-0002 process")["exit_code"] = nil
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := decodeObject(t, fixtureBytes(t))
+			tc.mutate(t, doc)
+
+			st, err := Parse(marshalObject(t, doc))
+			if err == nil {
+				t.Fatalf("Parse of %s returned no error", tc.name)
+			}
+			if !reflect.DeepEqual(st, State{}) {
+				t.Fatalf("Parse of %s returned state: %+v", tc.name, st)
+			}
+		})
+	}
+}
+
+// TestParseAllowsEmptyOptionalStrings pins the schema's distinction: a string
+// declared without minLength may be empty, and rejecting it would be stricter
+// than the contract.
+func TestParseAllowsEmptyOptionalStrings(t *testing.T) {
+	doc := decodeObject(t, fixtureBytes(t))
+	ref := firstBlockRef(t, doc)
+	ref["label"] = ""
+	ref["owner"] = ""
+	processOfBlock(t, doc, "rex-b-0001")["home"] = ""
+	processOfBlock(t, doc, "rex-b-0002")["child"].(map[string]any)["argv0"] = ""
+
+	st := mustParse(t, marshalObject(t, doc))
+	if len(st.Sessions) != 2 || len(st.Blocks) != 3 {
+		t.Fatalf("parsed shape = %d sessions, %d blocks; want 2 and 3", len(st.Sessions), len(st.Blocks))
+	}
+	if got := st.Sessions["rex-s-0001"].Windows[0].Layers[0].Blocks[0].Label; got != "" {
+		t.Errorf("accepted block ref label = %q, want the empty string", got)
+	}
 }
 
 // TestSchemaMatchesFixture cross-checks the committed schema against the

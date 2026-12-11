@@ -161,15 +161,19 @@ and the parser cannot drift from this procedure.
 value — older, newer, absent — rejects the whole file. A future `v2` is
 rejected by a v1 reader; it is not partially understood.
 
-**R2 — Well-formedness.** Invalid JSON, a truncated document, a non-object root,
-an unknown key, or a missing required key rejects the whole file. No partial
-state is returned: the parser yields either an empty state and an error, or a
-fully populated state. A missing key is not the same as a present zero value, so
-presence is checked, not inferred from a decoded default. Strings are UTF-8, not
-ASCII: a `\uXXXX` escape decodes to the UTF-8 bytes of its Unicode scalar
-value, surrogate pairs included, and an escape that names no scalar value — a
-lone surrogate, a truncated unit, a non-hex digit — is malformed JSON and
-rejects the file.
+**R2 — Well-formedness.** Invalid JSON, a truncated document, a non-object
+root, an unknown key, or a missing required key rejects the whole file. No
+partial state is returned: the parser yields either an empty state and an
+error, or a fully populated state. A missing key is not the same as a present
+zero value, so presence is checked, not inferred from a decoded default.
+Strings are UTF-8, not ASCII: a `\uXXXX` escape decodes to the UTF-8 bytes of
+its Unicode scalar value, surrogate pairs included, and an escape that names
+no scalar value — a lone surrogate, a truncated unit, a non-hex digit — is
+malformed JSON and rejects the file. A declared scalar is checked too: `null`
+where the schema declares a string or an integer, an empty string where it
+declares `minLength: 1`, and a `pid` below `0` all reject the whole file.
+`null` is accepted only for `child`, `foreground` and `last_exit`, the three
+process fields the schema declares nullable.
 
 **R3 — Freshness.** A `published_at` older than the bound is "no listener".
 The default bound is 3 s, because the listener republishes every 1–2 s.
