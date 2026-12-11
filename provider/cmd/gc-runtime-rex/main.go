@@ -920,7 +920,12 @@ func opRemoveMeta(ctx context.Context, p rppProvider, args []string, _ io.Reader
 // Exit codes: 0 consistent or never used, 1 a fault, 2 the state cannot be read
 // or the arguments are wrong.
 func runListenerDoctor(args []string, stdout, stderr io.Writer) int {
-	opts := provider.ListenerDoctorOptions{}
+	// The doctor asks the same question the provider answers: is this pid this
+	// build's listener? Both halves resolve the id from one expression, so they
+	// agree by construction.
+	opts := provider.ListenerDoctorOptions{
+		BuildID: listenerBuildIDFrom(versionReportFrom(currentBuildInfo(), buildVersion)),
+	}
 	for _, arg := range args {
 		switch arg {
 		case "--doctor":
