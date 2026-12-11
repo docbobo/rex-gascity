@@ -908,6 +908,42 @@ func TestListenerWithinFirstPublishGraceSaturates(t *testing.T) {
 	}
 }
 
+// TestListenerFutureDocumentIsStale is the two-sided freshness case: a
+// same-build document dated an hour ahead is beyond the bound in the future,
+// exactly as the reader's Fresh treats it, so it must not keep an old pid
+// record's listener inside the grace. Without the reader's lower bound the
+// negative age always passed and a clock that stepped backward (or a publisher
+// that ran ahead) wedged the listener until the clock caught up.
+func TestListenerFutureDocumentIsStale(t *testing.T) {
+	dir := t.TempDir()
+	stub, _ := listenerStubScript(t, dir, "exit 0\n")
+	pid := startListenerStandIn(t, dir, "future-document-listener.sh", "sleep 30\n")
+	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+	document := listenerstate.State{
+		Schema:      listenerstate.SchemaV1,
+		BuildID:     testListenerBuildID,
+		PublishedAt: time.Now().Add(time.Hour).UTC(),
+		Sessions:    map[string]listenerstate.Session{},
+		Blocks:      map[string]listenerstate.Block{},
+	}
+	raw, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(listenerstate.Path(dir), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if listenerWithinFirstPublishGrace(listenerSpawnSpecFor(dir, stub, testListenerBuildID)) {
+		t.Fatal("a same-build document dated an hour ahead must be stale, not grace")
+	}
+}
+
 // TestListenerFirstPublishGrace is the D2 arithmetic: a 5 s floor, the reader
 // bound plus a 2 s margin above it, and 0 when the bound is disabled.
 func TestListenerFirstPublishGrace(t *testing.T) {
