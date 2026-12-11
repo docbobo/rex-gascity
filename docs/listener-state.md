@@ -180,7 +180,9 @@ direction.
 
 **R4 — Build id.** `build_id` must equal the reading binary's own build id
 (version plus VCS revision). A mismatch is "no listener"; the listener ticket
-also retires the old script.
+also retires the old script. The running script obeys the same id: when the
+heartbeat body names another build it exits 0 after one warning and publishes
+nothing further (`docs/listener.md`, "The heartbeat").
 
 **R5 — Fallback is invisible.** Every rejection above means "read live exactly
 as today". No rejection reaches the user as an error. The provider logs one line

@@ -366,7 +366,10 @@ function M.run(config)
 	-- Heartbeat: the provider touches the file; the listener exits when it stops
 	-- being touched. A missing or unreadable file is stale by contract
 	-- (`docs/listener.md`, "How it ends"), so the run ends instead of
-	-- watching forever.
+	-- watching forever. The body names the provider's build id; a different id
+	-- is a listener this build must not keep publishing for, and an empty or
+	-- unrecognizable body is no claim.
+	local heartbeat_body_warned = false
 	local function heartbeat_mtime()
 		local result = rex.exec({ "stat", "-c", "%Y", config.heartbeat })
 		if result == nil or result.code ~= 0 then
@@ -376,6 +379,28 @@ function M.run(config)
 			return nil
 		end
 		return tonumber((result.stdout or ""):match("^%s*(%-?%d+)"))
+	end
+
+	-- heartbeat_body reads the provider's one-line build id, capped so a bogus
+	-- file cannot block or grow the read. The id shape is the one the provider
+	-- writes, `<version>+<revision>` (provider/internal/provider/listenerbuildid.go),
+	-- so a bare token such as "garbage" is not an identity claim.
+	local function heartbeat_body()
+		local file = io.open(config.heartbeat, "rb")
+		if file == nil then
+			return nil
+		end
+		local body = file:read(512)
+		file:close()
+		if type(body) ~= "string" then
+			return nil
+		end
+		local first = body:match("^[^\r\n]*") or ""
+		local token = first:match("^%s*(.-)%s*$")
+		if token == nil or token == "" or token:match("^%S+%+%S+$") == nil then
+			return nil
+		end
+		return token
 	end
 
 	local seeded = seed()
@@ -394,6 +419,16 @@ function M.run(config)
 			rex.log("warn", "listener: the provider heartbeat is stale; exiting")
 			rex.stop(0)
 			return
+		else
+			local body = heartbeat_body()
+			if body ~= nil and body ~= config.build_id then
+				if not heartbeat_body_warned then
+					heartbeat_body_warned = true
+					rex.log("warn", "listener: the provider heartbeat names build " .. body .. "; exiting")
+				end
+				rex.stop(0)
+				return
+			end
 		end
 		if not seeded then
 			seeded = seed()

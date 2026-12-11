@@ -852,5 +852,93 @@ do
 	pass("stop: a stopped listener leaves the last document untouched")
 end
 
+-- ---------------------------------------------------------------------------
+-- The heartbeat body names the provider's build id (BR-2, BR-3).
+
+local function write_heartbeat(body)
+	local file, err = io.open(config.heartbeat, "wb")
+	if file == nil then
+		fail("cannot write the heartbeat: " .. tostring(err))
+	end
+	file:write(body)
+	file:close()
+end
+
+local function count_logs(host, needle)
+	local total = 0
+	for _, line in ipairs(host.logs) do
+		if line:find(needle, 1, true) then
+			total = total + 1
+		end
+	end
+	return total
+end
+
+-- (u) A body naming this build keeps the listener running and publishing.
+do
+	write_heartbeat(config.build_id .. "\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("same-id body stop", tick_host.stopped, nil)
+	expect("same-id body publishes", tick_host.publishes, 1)
+	os.remove(config.heartbeat)
+	pass("heartbeat: a same-id body keeps publishing")
+end
+
+-- (v) A body naming another build exits 0 after one warning and freezes the
+-- last document (BR-2).
+do
+	write_heartbeat("2026.12.09+foreign\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
+	local before = snapshot(tick_host, config).published_at
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("foreign-id body stop", tick_host.stopped, 0)
+	expect("foreign-id body publishes", tick_host.publishes, 0)
+	expect("foreign-id body published_at", snapshot(tick_host, config).published_at, before)
+	expect("foreign-id body warnings", count_logs(tick_host, "build"), 1)
+	os.remove(config.heartbeat)
+	pass("heartbeat: a foreign build id exits 0 with one warning")
+end
+
+-- (w) An empty body is not an identity claim (BR-3).
+do
+	write_heartbeat("\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("empty body stop", tick_host.stopped, nil)
+	expect("empty body publishes", tick_host.publishes, 1)
+	os.remove(config.heartbeat)
+	pass("heartbeat: an empty body keeps the listener up")
+end
+
+-- (x) A body that is not a build id is not an identity claim (BR-3).
+do
+	write_heartbeat("garbage\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("unparseable body stop", tick_host.stopped, nil)
+	expect("unparseable body publishes", tick_host.publishes, 1)
+	os.remove(config.heartbeat)
+	pass("heartbeat: an unparseable body keeps the listener up")
+end
+
+-- (y) The mtime staleness rule keeps its priority over a foreign body.
+do
+	write_heartbeat("2026.12.09+foreign\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() - 31 })
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("stale foreign stop", tick_host.stopped, 0)
+	expect("stale foreign publishes", tick_host.publishes, 0)
+	expect("stale foreign stale warning", count_logs(tick_host, "stale"), 1)
+	expect("stale foreign body warning", count_logs(tick_host, "names build"), 0)
+	os.remove(config.heartbeat)
+	pass("heartbeat: staleness still wins over a foreign body")
+end
+
 os.time = real_time
 print("listener-script: done")
