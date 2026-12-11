@@ -23,6 +23,8 @@
 #                     scratch population only when it is below four sessions.
 #   --summary         read a `condition<TAB>ms` TSV on stdin and print the JSON
 #                     summary (offline; used by the check).
+#   --summary-ns      like --summary but reads a `condition<TAB>ns` TSV, the
+#                     `--event-latency` row shape (offline; used by the check).
 #   --print-condition disabled|enabled
 #                     print the environment a condition sets, for the runbook.
 #   --check-document [state.json]
@@ -67,6 +69,7 @@ disabled and enabled, and the listener's event latency and event rate.
   GC_REX_LISTENER_BENCH=1 REX_SESSION=session:<id> sh pack/tests/listener-bench.sh --rate
   GC_REX_LISTENER_BENCH=1 REX_SESSION=session:<id> sh pack/tests/listener-bench.sh --populate
   sh pack/tests/listener-bench.sh --summary < latency.tsv
+  sh pack/tests/listener-bench.sh --summary-ns < event-latency.tsv
   sh pack/tests/listener-bench.sh --print-condition disabled|enabled
   sh pack/tests/listener-bench.sh --check-document [state.json]
 
@@ -86,7 +89,7 @@ mode=
 arg=
 while [ $# -gt 0 ]; do
 	case $1 in
-	--latency | --event-latency | --rate | --populate | --summary)
+	--latency | --event-latency | --rate | --populate | --summary | --summary-ns)
 		mode=$1
 		;;
 	--print-condition | --check-document)
@@ -147,7 +150,18 @@ now_ns() { date +%s%N; }
 
 to_epoch() { # iso -> unix seconds; tries GNU then BSD date
 	date -u -d "$1" +%s 2>/dev/null && return 0
-	date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "${1%%.*}" +%s 2>/dev/null && return 0
+	# BSD date: the literal format needs the timezone suffix, so drop only the
+	# fractional seconds and keep the rest (e.g. the trailing Z). A timestamp
+	# without fractional digits is passed through unchanged.
+	iso=$1
+	case $1 in
+	*.*)
+		frac=${1#*.}
+		digits=${frac%%[!0-9]*}
+		iso=${1%%.*}${frac#"$digits"}
+		;;
+	esac
+	date -u -j -f '%Y-%m-%dT%H:%M:%SZ' "$iso" +%s 2>/dev/null && return 0
 	return 1
 }
 
@@ -197,9 +211,27 @@ require_enabled() {
 
 # --- population ------------------------------------------------------------
 
+# document_fresh <path>: true when the document parses and its published_at is
+# within an enabled freshness bound. A stale document is not the population the
+# provider would serve: a stopped listener leaves an old count behind, so
+# population_json falls back to the live population instead.
+document_fresh() {
+	case $max_age in
+	'' | *[!0-9]* | 0) return 1 ;;
+	esac
+	published=$(json_string_field "$1" published_at)
+	[ -n "$published" ] || return 1
+	pub=$(to_epoch "$published") || return 1
+	now=$(date +%s)
+	age=$((now - pub))
+	[ "$age" -ge "-$max_age" ] && [ "$age" -le "$max_age" ]
+}
+
 population_json() {
-	# Prefer the listener document: it is the population the provider served.
-	if [ -n "$doc" ] && [ -f "$doc" ] && command -v jq >/dev/null 2>&1; then
+	# Prefer the listener document when it is fresh: it is the population the
+	# provider served. A stale document would misreport the population the run
+	# actually saw, so fall through to the live count instead.
+	if [ -n "$doc" ] && [ -f "$doc" ] && command -v jq >/dev/null 2>&1 && document_fresh "$doc"; then
 		if p=$(jq -c '{sessions:(.sessions|keys|length),windows:([.sessions[]?.windows[]?]|length),blocks:((.blocks // {})|keys|length)}' "$doc" 2>/dev/null) &&
 			[ -n "$p" ]; then
 			printf '%s' "$p"
@@ -302,6 +334,13 @@ summary_from_tsv() {
 	done
 }
 
+# ns_tsv_to_ms: read `name<TAB>nanoseconds` rows, print `name<TAB>ms`. The raw
+# event-latency record stays in nanoseconds; only the summary input is
+# converted, so median_ms/p95_ms/max_ms carry milliseconds.
+ns_tsv_to_ms() {
+	awk -F'\t' 'NF >= 2 && $2 != "" { printf "%s\t%.6f\n", $1, $2 / 1000000 }'
+}
+
 # --- event-kind classification ---------------------------------------------
 #
 # `rex events --all --json` is line-delimited. A session view change is a
@@ -345,6 +384,13 @@ mode_summary() {
 	summary_from_tsv
 }
 
+# --- mode: --summary-ns ----------------------------------------------------
+
+mode_summary_ns() {
+	ns_tsv_to_ms >"$work/summary-ns.tsv"
+	summary_from_tsv <"$work/summary-ns.tsv"
+}
+
 # --- mode: --latency -------------------------------------------------------
 
 mode_latency() {
@@ -369,6 +415,11 @@ mode_latency() {
 			fail "the enabled measurement failed (is the document fresh and build-matching?)"
 		i=0
 		while [ "$i" -lt "$runs" ]; do
+			# The document can stop being refreshed mid-block (a persistent
+			# write failure, or a stalled provider heartbeat). Re-check before
+			# every sample so an enabled run is never the live path mislabeled
+			# as enabled.
+			check_document_fresh "$doc" "$max_age"
 			ms=$(measure enabled) || fail "the enabled measurement failed at block $block run $((i + 1))"
 			printf 'enabled\t%s\n' "$ms" >>"$tsv"
 			i=$((i + 1))
@@ -528,8 +579,13 @@ mode_event_latency() {
 	if [ ! -s "$work/event-latency.tsv" ]; then
 		fail "no event-latency samples were collected"
 	fi
+	if [ "$viewed" -lt "$min_samples" ] || [ "$proced" -lt "$min_samples" ]; then
+		fail "incomplete collection: view samples=$viewed, process samples=$proced, need >= $min_samples of each"
+	fi
+	# The raw file is the nanosecond record; the summary input is milliseconds.
 	[ "$work/event-latency.tsv" = "$outdir/event-latency.tsv" ] || cp "$work/event-latency.tsv" "$outdir/event-latency.tsv"
-	GC_REX_LISTENER_BENCH_POPULATION=$(population_json) summary_from_tsv <"$work/event-latency.tsv"
+	ns_tsv_to_ms <"$work/event-latency.tsv" >"$work/event-latency-ms.tsv"
+	GC_REX_LISTENER_BENCH_POPULATION=$(population_json) summary_from_tsv <"$work/event-latency-ms.tsv"
 }
 
 # --- mode: --rate ----------------------------------------------------------
@@ -541,6 +597,20 @@ mode_rate() {
 	: >"$cap"
 	start=$(date +%s)
 	startns=$(now_ns)
+	# Install cleanup for the capture, the watcher and the scratch session
+	# before any of them starts: a signal after the watcher creates the
+	# scratch session but before the normal path runs would otherwise delete
+	# scratch.session without stopping the watcher or killing the session.
+	rate_cleanup() {
+		[ -n "${epipe:-}" ] && kill "$epipe" 2>/dev/null || true
+		[ -n "${watcher:-}" ] && kill "$watcher" 2>/dev/null || true
+		if [ -s "$work/scratch.session" ]; then
+			rex kill "$(cat "$work/scratch.session")" >/dev/null 2>&1 || true
+		fi
+		rm -rf "$work"
+	}
+	trap 'rate_cleanup; exit 1' HUP INT TERM
+	trap 'rate_cleanup' EXIT
 	echo "listener-bench: capturing rex events for ${rate_seconds}s" >&2
 	epipe=$(start_events "$cap")
 	# Idle fallback: after the first minute, if the stream is quiet, drive a
@@ -576,7 +646,6 @@ mode_rate() {
 	if [ -s "$work/scratch.session" ]; then
 		rex kill "$(cat "$work/scratch.session")" >/dev/null 2>&1 || true
 	fi
-	trap 'rm -rf "$work"' EXIT HUP INT TERM
 	[ "$cap" = "$outdir/events-rate.tsv" ] || cp "$cap" "$outdir/events-rate.tsv"
 	echo "listener-bench: per-minute event counts (minute<TAB>kind<TAB>count), window ${rate_seconds}s, fallback $( [ -s "$work/scratch.session" ] && echo yes || echo no )" >&2
 	awk -F'\t' -v start="$startns" '
@@ -608,6 +677,7 @@ case $mode in
 --print-condition) mode_print_condition ;;
 --check-document) mode_check_document ;;
 --summary) mode_summary ;;
+--summary-ns) mode_summary_ns ;;
 --latency) mode_latency ;;
 --populate) mode_populate ;;
 --event-latency) mode_event_latency ;;

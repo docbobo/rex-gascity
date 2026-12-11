@@ -235,7 +235,8 @@ process and never removes `state.json`; a second run removes nothing.
 (ADR-0043, issue #360): it compares `gc session list` with the listener disabled
 and enabled, measures event-to-file latency, and records a sustained event rate.
 It is a measurement, not a test: it never runs in CI, and every mode but
-`--summary` and `--print-condition` needs a live Rex server and a populated city.
+`--summary`, `--summary-ns` and `--print-condition` needs a live Rex server and a
+populated city.
 Opt in with `GC_REX_LISTENER_BENCH=1`; without it the driver refuses before it
 reads anything. `pack/tests/check-listener-bench.sh` proves the deterministic
 half (the arithmetic and the preconditions) and is the part CI runs.
@@ -295,7 +296,7 @@ calling shell. If you run `gc session list` by hand for a cross-check, set
 ```sh
 # Interleaved `gc session list` distribution, disabled vs enabled. Two blocks,
 # each with one discarded warm-up run per condition, then 30 recorded runs.
-GC_REX_LISTENER_BENCH=1 sh pack/tests/listener-bench.sh --latency >latency.tsv
+GC_REX_LISTENER_BENCH=1 REX_SESSION=session:<id> sh pack/tests/listener-bench.sh --latency >latency.tsv
 
 # Event-to-file latency for one view change and one process change (>=20 samples
 # per kind). Mutates only the measurement session.

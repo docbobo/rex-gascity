@@ -39,7 +39,10 @@ json_line() {
 
 # --- 1. refusal without the opt-in -----------------------------------------
 
-if sh "$driver" --latency >"$work/out1" 2>"$work/err1"; then
+# Clear any inherited opt-in: with GC_REX_LISTENER_BENCH=1 exported by the
+# caller, the driver would enter --latency and fail (or measure) for the wrong
+# reason instead of exercising the refusal.
+if GC_REX_LISTENER_BENCH=0 sh "$driver" --latency >"$work/out1" 2>"$work/err1"; then
 	fail "the driver ran the latency measurement without GC_REX_LISTENER_BENCH=1"
 fi
 grep -q 'GC_REX_LISTENER_BENCH' "$work/err1" ||
@@ -85,6 +88,33 @@ enabled=$(json_line "$summary" enabled)
 
 [ "$(printf '%s\n' "$summary" | grep -c '"schema":"rex.listener.bench.v1"')" -eq 2 ] ||
 	fail "each summary line must carry the schema: $summary"
+
+# --- 2b. the ns summary input is converted to milliseconds -----------------
+
+# The event-latency rows are nanoseconds (`date +%s%N`): 1000000 ns is 1 ms.
+{
+	printf 'session_view_changed\t1000000\n'
+	printf 'session_view_changed\t2000000\n'
+	printf 'session_view_changed\t3000000\n'
+	printf 'terminal.process_changed\t4000000\n'
+	printf 'terminal.process_changed\t8000000\n'
+	printf 'terminal.process_changed\t12000000\n'
+} >"$work/event-latency-ns.tsv"
+
+nssummary=$(GC_REX_LISTENER_BENCH=1 sh "$driver" --summary-ns <"$work/event-latency-ns.tsv") ||
+	fail "the driver's --summary-ns failed"
+
+view=$(json_line "$nssummary" session_view_changed)
+[ -n "$view" ] || fail "no session_view_changed summary line in: $nssummary"
+[ "$(json_number "$view" n)" = "3" ] || fail "session_view_changed n: $view"
+[ "$(json_number "$view" median_ms)" = "2" ] || fail "session_view_changed median: $view"
+[ "$(json_number "$view" max_ms)" = "3" ] || fail "session_view_changed max: $view"
+
+proc=$(json_line "$nssummary" terminal.process_changed)
+[ -n "$proc" ] || fail "no terminal.process_changed summary line in: $nssummary"
+[ "$(json_number "$proc" n)" = "3" ] || fail "terminal.process_changed n: $proc"
+[ "$(json_number "$proc" median_ms)" = "8" ] || fail "terminal.process_changed median: $proc"
+[ "$(json_number "$proc" max_ms)" = "12" ] || fail "terminal.process_changed max: $proc"
 
 # --- 3. the disabled condition exports both reader switches ----------------
 
