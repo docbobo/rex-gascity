@@ -219,6 +219,18 @@ exactly `pid`, `name`, `argv0` and `path`, and `ancestors` is present as an
 array, empty when Rex omitted it. Any other process field rejects the whole
 file under R2.
 
+**R12 — Reader settle rule.** A running block entry may answer a read op only
+when `published_at - read_at >= 1500 ms`. A smaller or negative delta answers
+nothing, so the reader goes live. Both stamps are the writer's, so no provider
+clock moves the boundary. The 1500 ms bound covers the 50 ms coalescer, the read
+and publish margin, and the writer's whole-second stamp granularity: a fresh
+read that crosses a second boundary already shows a one-second delta, which is
+why the requirements' 250 ms proposal was rejected. A missing block, a
+`last_exit` and an empty process snapshot still answer nothing, and the document
+still never answers dead. The limit is timestamp-only: a forward clock step can
+widen trust to the batch that just ran, and ordering a snapshot against the
+event stream would need a generation the document intentionally lacks.
+
 ## Publishing
 
 The listener writes `D/listener/state.json` by creating a temporary file in the
@@ -237,10 +249,11 @@ consult the document (ADR-0044, `Provider.readObservationViews` in
 `provider/internal/provider/listenerviews.go`). They answer their `session.view`
 structure from it and a pane's liveness only when the document last saw that
 program running. A missing block, a `last_exit`, or an empty process snapshot
-answers nothing, so the op reads live. The document may therefore say "alive"
-for the freshness bound, but it may never say "dead"; `R7` is what makes that
-safe, and `R6` is what keeps a launch or a kill on a live read (`Start`'s
-already-running pre-check included).
+answers nothing, so the op reads live. A block the writer re-read inside the
+settle bound answers nothing too, so a just-changed block goes live (`R12`). The
+document may therefore say "alive" for the freshness bound, but it may never say
+"dead"; `R7` is what makes that safe, and `R6` is what keeps a launch or a kill
+on a live read (`Start`'s already-running pre-check included).
 
 Three reads stay live even for those ops, because the document holds none of
 them: `session.list_clients` for `is-attached`, `block.format` and the
