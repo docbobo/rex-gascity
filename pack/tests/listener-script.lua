@@ -493,8 +493,10 @@ do
 	pass("removal: a closed window disappears on re-read")
 end
 
--- (d) Process capture: every named field survives verbatim, a child and a
--- foreground are objects, and a blank home becomes null rather than "".
+-- (d) Process capture: the writer projects Rex's process object down to
+-- exactly pid, name, argv0 and path, a child and a foreground are objects, and
+-- home stays a string (blank becomes ""). An unprojected snapshot (user_id,
+-- user, invoked_path, cwd, script, command) must fail the key assertions.
 local capture_views = {
 	["rex-s-0001"] = make_view(3, {
 		make_window("win-1", "main", {
@@ -504,16 +506,36 @@ local capture_views = {
 		}),
 	}),
 }
+local process_info_keys = "argv0,name,path,pid"
 local capture_processes = {
 	b1 = make_process({
-		child = { command = { "vim", "notes.md" }, pid = 41 },
-		foreground = { command = { "vim", "notes.md" }, pgid = 41 },
-		ancestors = { { command = { "-bash" } }, { command = { "ssh", "host" } } },
+		child = {
+			command = { "vim", "notes.md" }, pid = 41, name = "vim", argv0 = "vim",
+			path = "/usr/bin/vim", user_id = 1000, user = "shady",
+			invoked_path = "/usr/bin/vim", cwd = "/home/shady", script = "/tmp/notes.md",
+		},
+		foreground = {
+			command = { "vim", "notes.md" }, pgid = 41, pid = 40, name = "vim", argv0 = "vim",
+			path = "/usr/bin/vim", user_id = 1000, user = "shady",
+			invoked_path = "/usr/bin/vim", cwd = "/home/shady",
+		},
+		ancestors = {
+			{
+				command = { "-bash" }, pid = 39, name = "bash", argv0 = "-bash",
+				path = "/bin/bash", user_id = 1000, user = "shady",
+				invoked_path = "/bin/bash", cwd = "/home/shady",
+			},
+			{
+				command = { "ssh", "host" }, pid = 38, name = "ssh", argv0 = "ssh",
+				path = "/usr/bin/ssh", user_id = 1000, user = "shady",
+				invoked_path = "/usr/bin/ssh", cwd = "/home/shady",
+			},
+		},
 	}),
 	b2 = make_process({
-		last_exit = { code = 3, signal = 0, at = "2026-12-08T13:00:00.000Z" },
+		last_exit = { exit_code = 3, error = "signal: killed" },
 	}),
-	b3 = make_process({ home = "" }),
+	b3 = make_process({ home = "   " }),
 }
 local capture_host = start(config, {
 	views = capture_views,
@@ -521,26 +543,45 @@ local capture_host = start(config, {
 	dirs = { [tmp] = true },
 })
 do
-	local captured = snapshot(capture_host, config)
+	local captured, captured_text = snapshot(capture_host, config)
 	expect("capture block keys", keys(captured.blocks), "b1,b2,b3")
 	local one = captured.blocks.b1.process
 	expect("capture process keys", keys(one), "ancestors,child,foreground,home,last_exit")
-	expect("capture child command", one.child.command[1], "vim")
-	expect("capture foreground pid", one.foreground.pgid, 41)
+	expect("capture child keys", keys(one.child), process_info_keys)
+	expect("capture child pid", one.child.pid, 41)
+	expect("capture child name", one.child.name, "vim")
+	expect("capture child argv0", one.child.argv0, "vim")
+	expect("capture child path", one.child.path, "/usr/bin/vim")
+	expect("capture foreground keys", keys(one.foreground), process_info_keys)
+	expect("capture foreground pid", one.foreground.pid, 40)
 	expect("capture ancestor count", #one.ancestors, 2)
-	expect("capture ancestor command", one.ancestors[2].command[1], "ssh")
+	for index, ancestor in ipairs(one.ancestors) do
+		expect("capture ancestor " .. index .. " keys", keys(ancestor), process_info_keys)
+	end
+	expect("capture ancestor argv0", one.ancestors[2].argv0, "ssh")
+	expect("capture ancestor path", one.ancestors[2].path, "/usr/bin/ssh")
 	expect("capture home", one.home, "/home/shady")
-	expect("capture last exit", captured.blocks.b2.process.last_exit.code, 3)
-	expect("capture blank home", state.is_null(captured.blocks.b3.process.home), true)
+	expect("capture last exit", captured.blocks.b2.process.last_exit.exit_code, 3)
+	expect("capture blank home", captured.blocks.b3.process.home, "")
 	expect("capture blank home ancestors", #captured.blocks.b3.process.ancestors, 0)
 	expect("capture block reads", counts(capture_host, "block.process"), 3)
 	expect("capture publish", capture_host.publishes, 1)
-	pass("capture: whole process snapshot, nullable fields")
+	local capture_path = os.getenv("GC_LISTENER_CAPTURE")
+	if capture_path ~= nil and capture_path ~= "" then
+		local out = assert(io.open(capture_path, "wb"))
+		out:write(captured_text)
+		out:close()
+	end
+	pass("capture: projected process objects, string home")
 end
 
 -- (f) One block's event re-reads that block and nothing else.
 do
-	capture_processes.b2 = make_process({ foreground = { command = { "tail", "-f", "log" } } })
+	capture_processes.b2 = make_process({ foreground = {
+		command = { "tail", "-f", "log" }, pid = 50, name = "tail", argv0 = "tail",
+		path = "/usr/bin/tail", user_id = 1000, user = "shady", invoked_path = "/usr/bin/tail",
+		cwd = "/home/shady",
+	} })
 	clear_calls(capture_host)
 	capture_host.publishes = 0
 	capture_host.fire("terminal.process_changed", { block_id = "b2" })
@@ -550,7 +591,8 @@ do
 	expect("block event session reads", counts(capture_host, "session.view"), 0)
 	expect("block event publishes", capture_host.publishes, 1)
 	local captured = snapshot(capture_host, config)
-	expect("block event applied", captured.blocks.b2.process.foreground.command[1], "tail")
+	expect("block event applied", captured.blocks.b2.process.foreground.argv0, "tail")
+	expect("block event keys", keys(captured.blocks.b2.process.foreground), process_info_keys)
 	pass("blocks: one event, one block re-read, one publish")
 end
 
