@@ -403,10 +403,17 @@ function M.run(config)
 	end
 
 	-- heartbeat_body reads the provider's one-line build id, capped so a bogus
-	-- file cannot block or grow the read. The id shape is the one the provider
-	-- writes, `<version>+<revision>` (provider/internal/provider/listenerbuildid.go),
-	-- so a bare token such as "garbage" is not an identity claim.
+	-- file cannot block or grow the read. Only a regular file is read: opening a
+	-- FIFO or a device could block the synchronous tick, and the provider only
+	-- ever writes a regular file here, so any other entry is no claim. The id
+	-- shape is the one the provider writes, `<version>+<revision>`
+	-- (provider/internal/provider/listenerbuildid.go), so a bare token such as
+	-- "garbage" is not an identity claim.
 	local function heartbeat_body()
+		local regular = rex.exec({ "test", "-f", config.heartbeat })
+		if regular == nil or regular.code ~= 0 then
+			return nil
+		end
 		local file = io.open(config.heartbeat, "rb")
 		if file == nil then
 			return nil

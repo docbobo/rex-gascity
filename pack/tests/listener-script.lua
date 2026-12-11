@@ -111,6 +111,7 @@ local function new_host(options)
 		processes = options.processes or {},
 		dirs = options.dirs or {},
 		heartbeat_mtime = options.heartbeat_mtime,
+		heartbeat_regular = options.heartbeat_regular,
 		stat_style = options.stat_style,
 		block_errors = options.block_errors or {},
 	}
@@ -196,6 +197,11 @@ local function new_host(options)
 		end
 		if argv[1] == "test" and argv[2] == "-d" then
 			return { code = host.dirs[argv[3]] and 0 or 1, stdout = "", stderr = "" }
+		end
+		if argv[1] == "test" and argv[2] == "-f" then
+			-- The provider writes a regular file unless a case says otherwise.
+			local regular = host.heartbeat_mtime ~= nil and host.heartbeat_regular ~= false
+			return { code = regular and 0 or 1, stdout = "", stderr = "" }
 		end
 		if argv[1] == "stat" then
 			if host.heartbeat_mtime == nil then
@@ -984,6 +990,28 @@ do
 	expect("unparseable body publishes", tick_host.publishes, 1)
 	os.remove(config.heartbeat)
 	pass("heartbeat: an unparseable body keeps the listener up")
+end
+
+-- (z) A heartbeat that is not a regular file is not read: a FIFO with no
+-- writer would block io.open and stall the tick, so the type is checked first
+-- and the entry is no claim.
+do
+	write_heartbeat("2026.12.09+foreign\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time(), heartbeat_regular = false })
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("non-regular heartbeat stop", tick_host.stopped, nil)
+	expect("non-regular heartbeat publishes", tick_host.publishes, 1)
+	expect("non-regular heartbeat body warning", count_logs(tick_host, "build"), 0)
+	local checked_type = false
+	for _, argv in ipairs(tick_host.execs or {}) do
+		if argv[1] == "test" and argv[2] == "-f" and argv[3] == config.heartbeat then
+			checked_type = true
+		end
+	end
+	expect("non-regular heartbeat type check", checked_type, true)
+	os.remove(config.heartbeat)
+	pass("heartbeat: a non-regular entry is not read and keeps the listener up")
 end
 
 -- (y) The mtime staleness rule keeps its priority over a foreign body.
