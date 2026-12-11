@@ -88,10 +88,32 @@ func (s *listenerSnapshot) view(sid rex.SessionID) (rex.SessionView, error) {
 	return view, nil
 }
 
+// listenerProcessSettle is how old a running process snapshot must be,
+// relative to the document's published_at, before a read-only observation may
+// answer from it. The writer re-reads a dirty block and publishes in the same
+// batch, so a block read in the last coalescer window is the block that just
+// changed. The writer's timestamps have whole-second precision, so a fresh
+// read that crosses a second boundary shows a one-second delta; the bound is
+// above one second plus the 50 ms coalescer/read/publish margin. The
+// requirements proposed 250 ms; whole-second stamps make that unsound, because
+// a read only milliseconds old can show a one-second delta.
+//
+// Both timestamps are the writer's, so no provider clock participates. The
+// limit is timestamp-only: a forward clock step between a read and a publish
+// can widen trust to the batch that just ran. Ordering a snapshot against the
+// event stream would need a generation the document intentionally lacks
+// (ADR-0043), so a slow enough or clock-stepped batch can still be trusted. A
+// backwards step makes the delta negative, below the bound, and the read goes
+// live: the failure direction is a live read, never a trusted future snapshot.
+const listenerProcessSettle = 1500 * time.Millisecond
+
 // runningLife answers the pane's process state, and only when the document says
-// the program is still running (plan decision D1). No block, a last exit, or an
-// empty process snapshot answers false, so the caller reads live; a cached
-// "not running" is never used to drive a liveness decision.
+// the program is still running (plan decision D1). No block, a last exit, or
+// an empty process snapshot answers false, so the caller reads live; a cached
+// "not running" is never used to drive a liveness decision. The settle gate
+// (R12) is the same direction: a block the writer re-read inside the settle
+// bound is one that just changed, so it answers nothing and the caller reads
+// live. The boundary is >=: a delta exactly equal to the bound is settled.
 func (s *listenerSnapshot) runningLife(sid rex.SessionID, block rex.BlockID) (paneLife, bool) {
 	entry, ok := s.st.Blocks[string(block)]
 	if !ok {
@@ -102,6 +124,9 @@ func (s *listenerSnapshot) runningLife(sid rex.SessionID, block rex.BlockID) (pa
 	}
 	if entry.Process.Foreground == nil && len(entry.Process.Ancestors) == 0 {
 		// The snapshot holds no process at all: it proves nothing.
+		return paneLife{}, false
+	}
+	if s.st.PublishedAt.Sub(entry.ReadAt) < listenerProcessSettle {
 		return paneLife{}, false
 	}
 	return paneLife{

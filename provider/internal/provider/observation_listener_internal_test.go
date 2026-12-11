@@ -8,6 +8,7 @@ import (
 
 	"github.com/docbobo/rex-gascity/internal/listenerstate"
 	"github.com/docbobo/rex-gascity/internal/rex"
+	"github.com/docbobo/rex-gascity/internal/rex/faketest"
 )
 
 // listenerDocumentFor turns one live session view into a document, so a test
@@ -55,7 +56,8 @@ func TestLiveOnlyIgnoresACachedDeadReading(t *testing.T) {
 }
 
 // TestLiveOnlyUsesACachedRunningReading is the other half of REQ-006: a snapshot
-// that says running answers the report with no launch at all.
+// that says running answers the report with no launch at all. The entry is
+// stamped with a settled delta (R12), so the document really may answer it.
 func TestLiveOnlyUsesACachedRunningReading(t *testing.T) {
 	ctx := context.Background()
 	client, p, bd := observationLive(t)
@@ -63,8 +65,11 @@ func TestLiveOnlyUsesACachedRunningReading(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SessionView: %v", err)
 	}
+	published := time.Now().UTC()
 	st := listenerDocumentFor(view)
+	st.PublishedAt = published
 	st.Blocks[string(bd.BlockID)] = listenerstate.Block{
+		ReadAt: published.Add(-listenerProcessSettle),
 		Process: listenerstate.Process{
 			Foreground: &listenerstate.ProcInfo{PID: 4100, Name: "pi", Argv0: "pi", Path: "/bin/pi"},
 		},
@@ -75,6 +80,123 @@ func TestLiveOnlyUsesACachedRunningReading(t *testing.T) {
 		t.Fatal("ResolveLive = false, want true from the snapshot's running reading")
 	}
 	wantOpReads(t, "is-running cached running", client.counts(bd.SessionID), opReadCounts{})
+}
+
+// runningSnapshotAt builds the document a settle test reads: the live view's
+// structure with one running block whose read_at and the document's
+// published_at are explicit, so the settle rule (R12) sees exactly the delta
+// the test means. Both stamps are the writer's; no provider clock participates.
+func runningSnapshotAt(view rex.SessionView, block rex.BlockID, published, readAt time.Time) listenerstate.State {
+	st := listenerDocumentFor(view)
+	st.PublishedAt = published
+	st.Blocks[string(block)] = listenerstate.Block{
+		ReadAt: readAt,
+		Process: listenerstate.Process{
+			Foreground: &listenerstate.ProcInfo{PID: 4100, Name: "claude", Argv0: "claude", Path: "/bin/claude"},
+		},
+	}
+	return st
+}
+
+// TestIsRunningSettledSnapshotMatchesLive is AC-2's settled half: a running
+// block read at least listenerProcessSettle before published_at answers from
+// the document with no live process read, and the answer equals the live one.
+func TestIsRunningSettledSnapshotMatchesLive(t *testing.T) {
+	ctx := context.Background()
+	client, p, bd := observationLive(t)
+	view, err := client.SessionView(ctx, bd.SessionID)
+	if err != nil {
+		t.Fatalf("SessionView: %v", err)
+	}
+	published := time.Now().UTC()
+	st := runningSnapshotAt(view, bd.BlockID, published, published.Add(-listenerProcessSettle))
+	client.reset()
+
+	if ok := resolveLiveWithSnapshot(t, p, client, st); !ok {
+		t.Fatal("ResolveLive = false, want true: a settled running block is answered from the document")
+	}
+	wantOpReads(t, "is-running settled snapshot", client.counts(bd.SessionID), opReadCounts{})
+
+	// The live read of the same pane is the same answer: running.
+	client.reset()
+	live, err := p.IsRunning(ctx, observationName)
+	if err != nil {
+		t.Fatalf("IsRunning live: %v", err)
+	}
+	if !live {
+		t.Fatal("IsRunning = false live, want true: the document's settled answer must match the live one")
+	}
+	wantOpReads(t, "is-running live", client.counts(bd.SessionID), opReadCounts{views: 1, blockProcess: 1})
+}
+
+// exitPaneInLiveView models the live state after the pane's child exited and
+// the pane closed, as Rex reports it: the block is gone from the session view.
+// The document still lists it because it was published before the exit, which
+// is exactly the stale running entry the settle rule must refuse.
+func exitPaneInLiveView(fake *faketest.Fake, block rex.BlockID) {
+	for i := range fake.View.Windows {
+		kept := fake.View.Windows[i].Blocks[:0]
+		for _, b := range fake.View.Windows[i].Blocks {
+			if b.ID != block {
+				kept = append(kept, b)
+			}
+		}
+		fake.View.Windows[i].Blocks = kept
+	}
+}
+
+// TestIsRunningFreshSnapshotReadsLive is AC-2's fresh half: a block read at the
+// same instant as published_at answers nothing, so IsRunning makes exactly one
+// live BlockProcess call and uses its answer even when the live read now
+// reports a last exit the document has not seen. The live view no longer lists
+// the pane (the child exited and the pane closed), so that one process read is
+// also the last read of the resolve.
+func TestIsRunningFreshSnapshotReadsLive(t *testing.T) {
+	ctx := context.Background()
+	client, p, bd := observationLive(t)
+	view, err := client.SessionView(ctx, bd.SessionID)
+	if err != nil {
+		t.Fatalf("SessionView: %v", err)
+	}
+	published := time.Now().UTC()
+	st := runningSnapshotAt(view, bd.BlockID, published, published)
+	client.Processes = map[rex.BlockID]rex.ProcessInfo{
+		bd.BlockID: {LastExit: &rex.ExitStatus{ExitCode: 137, Error: "signal: killed"}},
+	}
+	exitPaneInLiveView(client.Fake, bd.BlockID)
+	client.reset()
+
+	if ok := resolveLiveWithSnapshot(t, p, client, st); ok {
+		t.Fatal("ResolveLive = true, want false: the live read's last exit must win over a fresh running entry")
+	}
+	// The one process read is the live one; only the live view read that
+	// rechecks the binding after the refusal is added.
+	wantOpReads(t, "is-running fresh snapshot", client.counts(bd.SessionID), opReadCounts{views: 1, blockProcess: 1})
+}
+
+// TestIsRunningFreshSnapshotUsesLiveExit pins the edge one nanosecond inside the
+// bound: still fresh, so the one live read runs and its last exit answers
+// instead of the document's running entry.
+func TestIsRunningFreshSnapshotUsesLiveExit(t *testing.T) {
+	ctx := context.Background()
+	client, p, bd := observationLive(t)
+	view, err := client.SessionView(ctx, bd.SessionID)
+	if err != nil {
+		t.Fatalf("SessionView: %v", err)
+	}
+	published := time.Now().UTC()
+	st := runningSnapshotAt(view, bd.BlockID, published,
+		published.Add(-listenerProcessSettle+time.Nanosecond))
+	client.Processes = map[rex.BlockID]rex.ProcessInfo{
+		bd.BlockID: {LastExit: &rex.ExitStatus{ExitCode: 137, Error: "signal: killed"}},
+	}
+	exitPaneInLiveView(client.Fake, bd.BlockID)
+	client.reset()
+
+	if ok := resolveLiveWithSnapshot(t, p, client, st); ok {
+		t.Fatal("ResolveLive = true, want false: one nanosecond inside the bound is fresh")
+	}
+	wantOpReads(t, "is-running fresh edge snapshot", client.counts(bd.SessionID), opReadCounts{views: 1, blockProcess: 1})
 }
 
 // snapshotPredating builds a document from view with one part removed, so a
