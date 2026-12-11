@@ -48,6 +48,11 @@ driver=$repo/pack/tests/listener-script.lua
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/listener-script.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 mkdir -p "$scratch/listener"
+# A state directory whose temporary path is a non-empty directory: the
+# listener's publish cannot open it, and its error cleanup cannot remove it,
+# which is how the driver exercises a permanently failing publish.
+mkdir -p "$scratch/frozen/listener/state.json.tmp"
+: > "$scratch/frozen/listener/state.json.tmp/keep"
 GC_LISTENER_SCRIPT_TMP=$scratch
 export GC_LISTENER_SCRIPT_TMP
 
