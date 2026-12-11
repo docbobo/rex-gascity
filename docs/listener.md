@@ -20,8 +20,9 @@ Use a scratch state directory, not a city's live one:
 D=$(mktemp -d)
 mkdir -p "$D/listener"
 : > "$D/listener/heartbeat"
-# In another shell, keep the heartbeat fresh, as the provider will:
-while :; do touch "$D/listener/heartbeat"; sleep 2; done
+# Keep the heartbeat fresh from this shell, as the provider will:
+while :; do touch "$D/listener/heartbeat"; sleep 2; done &
+HEARTBEAT_PID=$!
 
 # GC_REX_LISTENER_BUILD_ID is the provider's build id, <version>+<revision>;
 # the heartbeat section below defines the form.
@@ -30,6 +31,9 @@ GC_REX_LISTENER_STATE_DIR="$D" \
 GC_REX_LISTENER_HEARTBEAT="$D/listener/heartbeat" \
 GC_REX_LISTENER_BUILD_ID="2026.12.02+669e4ae" \
 	rex do -s session:<id> pack/listener/listener.lua
+
+# When the listener exits, stop refreshing the heartbeat:
+kill "$HEARTBEAT_PID"
 ```
 
 The heartbeat starts empty because `: >` truncates it, and an empty body is not a
