@@ -198,11 +198,31 @@ require_enabled() {
 # --- population ------------------------------------------------------------
 
 population_json() {
+	# Prefer the listener document: it is the population the provider served.
 	if [ -n "$doc" ] && [ -f "$doc" ] && command -v jq >/dev/null 2>&1; then
 		if p=$(jq -c '{sessions:(.sessions|keys|length),windows:([.sessions[]?.windows[]?]|length),blocks:((.blocks // {})|keys|length)}' "$doc" 2>/dev/null) &&
 			[ -n "$p" ]; then
 			printf '%s' "$p"
 			return 0
+		fi
+	fi
+	# No document (the disabled condition, or --populate): count live, so a run
+	# still records what it measured. One `rex session inspect` per session;
+	# nothing is mutated and no city state is read.
+	if command -v rex >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+		ids=$(rex ls -q 2>/dev/null) || ids=
+		if [ -n "$ids" ]; then
+			p=$(
+				printf '%s\n' "$ids" |
+					while IFS= read -r sid; do
+						[ -n "$sid" ] || continue
+						rex session inspect --json "$sid" 2>/dev/null
+					done |
+					jq -s -c '{sessions:length,windows:([.[].windows[]?]|length),blocks:([.[].windows[]?.layers[]?.blocks[]?]|length)}' 2>/dev/null
+			)
+			case $p in
+			'{"sessions":'*) printf '%s' "$p"; return 0 ;;
+			esac
 		fi
 	fi
 	printf 'null'
