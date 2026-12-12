@@ -412,6 +412,10 @@ func listenerDoctorClear(c *ListenerCityDoctor, opts ListenerDoctorOptions, ageE
 			c.Err = fmt.Sprintf("remove %s: %v", path, err)
 			continue
 		}
+		// The sidecar is gone, so its evidence must go with it: a partial
+		// cleanup keeps the error and the cleared list, but never reports a
+		// pid record or a log this pass deleted (REQ-008).
+		listenerDoctorRecollect(c, path)
 		c.Cleared = append(c.Cleared, filepath.Base(path))
 	}
 	if opts.DryRun || !opts.Fix || c.Err != "" {
@@ -420,19 +424,30 @@ func listenerDoctorClear(c *ListenerCityDoctor, opts ListenerDoctorOptions, ageE
 	// The debris is gone: re-ask the same question of the city as it now
 	// stands, so a real fix settles to stopped and a second fix removes
 	// nothing (REQ-008).
-	c.Pid = 0
-	c.PidBuildID = ""
-	c.ProcessAlive = false
-	c.Identity = false
-	c.ObservedBuildID = ""
-	if c.Document {
-		c.ObservedBuildID = c.DocumentBuild
-	}
-	c.HasHeartbeat = false
-	c.HeartbeatAge = 0
-	c.LogBytes = 0
-	c.LastLog = ""
 	listenerDoctorRefresh(c, ageErr)
+}
+
+// listenerDoctorRecollect drops the evidence of a sidecar a fix just removed.
+// A sidecar os.Remove refused keeps its evidence: the error and the cleared
+// list are what report the unfinished cleanup.
+func listenerDoctorRecollect(c *ListenerCityDoctor, path string) {
+	switch path {
+	case c.PidPath:
+		c.Pid = 0
+		c.PidBuildID = ""
+		c.ProcessAlive = false
+		c.Identity = false
+		c.ObservedBuildID = ""
+		if c.Document {
+			c.ObservedBuildID = c.DocumentBuild
+		}
+	case c.HeartbeatPath:
+		c.HasHeartbeat = false
+		c.HeartbeatAge = 0
+	case c.LogPath:
+		c.LogBytes = 0
+		c.LastLog = ""
+	}
 }
 
 // lastLogLine returns the last non-empty line of the listener log, bounded so a
