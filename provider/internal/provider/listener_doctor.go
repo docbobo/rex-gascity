@@ -152,7 +152,9 @@ func ListenerDoctor(opts ListenerDoctorOptions) (ListenerDoctorReport, error) {
 		if abs, err := filepath.Abs(un.Dir); err == nil {
 			absDir = abs
 		}
-		row := ListenerCityDoctor{City: un.City, Dir: un.Dir, Err: un.Err}
+		// An unreadable city still has the report's known current build id; only
+		// its observed build stays unknown, because no document could be read.
+		row := ListenerCityDoctor{City: un.City, Dir: un.Dir, Err: un.Err, CurrentBuildID: opts.CurrentBuildID}
 		row.PidPath = listenerPidPath(absDir)
 		row.DocumentPath = listenerstate.Path(absDir)
 		row.HeartbeatPath = filepath.Join(absDir, "listener", "heartbeat")
