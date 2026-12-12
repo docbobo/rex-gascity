@@ -210,7 +210,10 @@ A further check, `rex-gascity-runtime:rex-listener` (from
 publishes `<state-dir>/listener/state.json`. Run
 `gc doctor --check rex-gascity-runtime:rex-listener --verbose` for the read-only
 report. gc prints only the first line unless `--verbose` is passed, so the
-per-city rows are shown only with it. Add `--fix` to drop dead sidecars.
+per-city rows are shown only with it. To drop a stopped city's dead sidecars,
+run the explicit cleanup command `sh pack/doctor/rex-listener/cleanup.sh`:
+`gc doctor --fix` dispatches a pack's fix script only after a non-OK check, and
+a stopped city is OK and exits 0.
 
 The row walks every city state dir and names exactly one state per city:
 

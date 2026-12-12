@@ -230,7 +230,7 @@ what the row reports.
 
 ```sh
 gc doctor --check rex-gascity-runtime:rex-listener --verbose
-gc doctor --check rex-gascity-runtime:rex-listener --fix --verbose
+sh pack/doctor/rex-listener/cleanup.sh
 ```
 
 gc prints only the check's first line unless `--verbose` is passed, so the
@@ -293,6 +293,13 @@ The provider and gc use different exit-code contracts, and a wedge must gate
 `gc doctor` runs the check script with no arguments and invokes `fix.sh` for a
 non-OK result; both scripts apply the same mapping. `docs/listener.md` records
 the same distinction under its `The doctor row` heading.
+
+`gc doctor --fix` does not reach that removal for a stopped city. gc runs the
+check first and dispatches a pack's fix script only when the check returns
+non-OK (`gascity internal/doctor/doctor.go:121`), and a stopped city -- the only
+city a cleanup targets -- is OK and exits 0. The explicit cleanup is
+`sh pack/doctor/rex-listener/cleanup.sh`, which runs the same bounded removal
+directly; the dry-run output names it.
 
 A devel build with no `version+revision` identity starts no listener and trusts
 none, so every city reports `stopped`/not applicable with a note that the

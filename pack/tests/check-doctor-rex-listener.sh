@@ -45,7 +45,7 @@ go -C "$repo/provider" build -o "$devel" ./cmd/gc-runtime-rex || fail "devel go 
 
 # The scripts themselves must stay runnable; the provider answers, the scripts
 # only resolve it.
-for script in run.sh fix.sh; do
+for script in run.sh fix.sh cleanup.sh; do
   [ -x "$repo/pack/doctor/rex-listener/$script" ] || fail "pack/doctor/rex-listener/$script is not executable"
 done
 
@@ -397,5 +397,53 @@ run "$devel" "$work/devel.out" 0 listener --doctor
 assert_count "$work/devel.out" "state=stopped" 2 "devel stopped states"
 assert_count "$work/devel.out" "provider has no build identity; the listener is not applicable" 3 "devel verdict and notes"
 assert_absent "$work/devel.out" "state=wrong-build" "devel wrong-build state"
+
+# --- the documented cleanup entrypoint: cleanup.sh, not gc doctor --fix ------
+# gc dispatches a pack's fix.sh only after the check returns non-OK (gascity
+# internal/doctor/doctor.go:121), and a stopped city -- the only city a cleanup
+# targets -- is OK and exits 0, so `gc doctor --fix` never reaches the removal.
+# pack/doctor/rex-listener/cleanup.sh runs the same bounded removal directly.
+# It must clean a stopped city that has removable debris and leave a healthy
+# city alone, and the dry-run hint must name it.
+cache=$work/cleanup-cache
+export GC_RUNTIME_CACHE_DIR=$cache
+bin_dir=$(
+  . "$repo/pack/bin/_lib.sh"
+  gc_runtime_bin_dir 2026.12.03
+) || fail "cannot resolve the cleanup cache bin dir"
+[ -n "$bin_dir" ] || fail "cleanup cache bin dir is empty"
+mkdir -p "$bin_dir"
+cp "$build" "$bin_dir/gc-runtime-rex"
+chmod +x "$bin_dir/gc-runtime-rex"
+
+cleanup_base=$work/state-cleanup
+cleanup_debris=$cleanup_base/stopped-debris
+cleanup_healthy=$cleanup_base/healthy
+new_city "$cleanup_debris"
+new_city "$cleanup_healthy"
+printf '%s\n' "$build_id" >"$cleanup_debris/listener/heartbeat"
+: >"$cleanup_debris/listener/listener.log"
+
+GC_REX_STATE_DIR=$cleanup_base sh "$repo/pack/doctor/rex-listener/cleanup.sh" >"$work/cleanup.out" 2>&1 || {
+  sed 's/^/  /' "$work/cleanup.out" >&2
+  fail "cleanup.sh failed on a stopped city with debris"
+}
+assert_contains "$work/cleanup.out" "cleared=heartbeat,listener.log" "cleanup cleared the debris sidecars"
+assert_contains "$work/cleanup.out" "were cleared of stale sidecars" "cleanup verdict"
+assert_contains "$work/cleanup.out" "city healthy: state=stopped" "cleanup healthy-city row"
+[ ! -e "$cleanup_debris/listener/heartbeat" ] || fail "cleanup left the heartbeat"
+[ ! -e "$cleanup_debris/listener/listener.log" ] || fail "cleanup left the listener log"
+[ ! -f "$cleanup_healthy/listener/state.json" ] || fail "cleanup wrote a state document"
+
+# The dry-run hint names the pack entrypoint; without a pack root it falls back
+# to the provider command. Neither is the gated `gc doctor --fix`.
+unset GC_REX_PACK_DIR GC_PACK_DIR || true
+GC_REX_STATE_DIR=$cleanup_base "$build" listener --doctor --dry-run >"$work/hint-fallback.out" 2>&1 || fail "fallback hint invocation failed"
+assert_contains "$work/hint-fallback.out" "gc-runtime-rex listener --doctor --fix" "dry-run fallback hint"
+
+GC_REX_PACK_DIR=$repo/pack GC_REX_STATE_DIR=$cleanup_base \
+  "$build" listener --doctor --dry-run >"$work/hint-pack.out" 2>&1 || fail "pack hint invocation failed"
+assert_contains "$work/hint-pack.out" "$repo/pack/doctor/rex-listener/cleanup.sh" "dry-run hint names the cleanup entrypoint"
+assert_absent "$work/hint-pack.out" 'run `gc doctor --fix`' "dry-run hint still points at the gated command"
 
 echo "check-doctor-rex-listener: ok"

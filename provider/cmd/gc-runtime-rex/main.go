@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -972,6 +973,22 @@ func runListenerDoctor(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+// listenerCleanupHint names the command that removes stale listener sidecars.
+// `gc doctor --fix` dispatches a pack's fix script only after the check returns
+// non-OK (gascity internal/doctor/doctor.go:121), and a stopped city -- the
+// only city a cleanup targets -- is OK and exits 0, so the fix gate never
+// reaches the removal. The hint names the direct cleanup instead: the pack
+// script when the pack root is known (the shim exports GC_REX_PACK_DIR, gc
+// exports GC_PACK_DIR to pack scripts), else the provider's own fix form.
+func listenerCleanupHint() string {
+	for _, env := range []string{"GC_REX_PACK_DIR", "GC_PACK_DIR"} {
+		if dir := strings.TrimSpace(os.Getenv(env)); dir != "" {
+			return "sh " + filepath.Join(dir, "doctor", "rex-listener", "cleanup.sh")
+		}
+	}
+	return "gc-runtime-rex listener --doctor --fix"
+}
+
 // reportListenerDoctor renders one verdict line, then exactly one row per city.
 // A row carries the state token and every file the doctor inspected, with the
 // fault, note and bounded last log line on the same row (REQ-006). A city the
@@ -1007,7 +1024,7 @@ func reportListenerDoctor(rep provider.ListenerDoctorReport, stdout io.Writer) {
 		}
 	}
 	if rep.DryRun {
-		fmt.Fprintln(stdout, "run `gc doctor --fix` to remove stale listener sidecars")
+		fmt.Fprintf(stdout, "run `%s` to remove stale listener sidecars\n", listenerCleanupHint())
 	}
 }
 
