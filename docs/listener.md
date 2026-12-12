@@ -291,13 +291,16 @@ classified as exactly one of four states:
 | `state=` | Meaning | Exit |
 | --- | --- | --- |
 | `running` | A verified live listener of this build published a readable, current-build document inside the freshness bound and keeps a heartbeat inside the idle window. | 0 |
-| `stopped` | No verified live listener and no current-build fresh document to serve: the listener was never needed, exited after idle, its pid is gone or reused, or only sidecar debris is left. | 0 |
+| `stopped` | No verified live listener: the listener was never needed, exited after idle, its pid is gone or reused, only sidecar debris is left, or spawning is switched off. | 0 |
 | `wedged` | A verified live, same-build listener exists, but the document is missing, unparsable, future-dated, older than the reader bound, or the heartbeat is missing or older than the idle window. | 1 |
 | `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's. | 1 |
 
-Precedence is wrong-build, then wedged, then running, then stopped. A city whose
-state cannot be read at all is not one of the four: it reports the read error
-and contributes exit 2 after the walk.
+Precedence is wrong-build, then wedged, then running, then stopped. A fresh
+document is not a state of its own: a city whose last current-build document is
+still inside the freshness bound but whose writer is gone is `stopped`, not
+`running`, and the row names the gone writer in its note. A city whose state
+cannot be read at all is not one of the four: it reports the read error and
+contributes exit 2 after the walk.
 
 Each city row names the evidence it inspected: the pid (and whether it is a
 live listener of this build), the current and observed build ids, the absolute
