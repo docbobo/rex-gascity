@@ -363,6 +363,43 @@ func TestListenerDoctorStates(t *testing.T) {
 	}
 }
 
+// TestListenerDoctorForeignDocumentIsWrongBuild is the gcrex-jx7xlg5.1 guard
+// under the four-state classifier: a live same-build listener beside a fresh
+// document published by another build is wrong-build, and the fault names the
+// two builds. It must not name the foreign document's age as this listener's
+// silence -- the retired wedge fault said "for 1s" next to a pid record that
+// was a minute old, and that fault outranked the build mismatch.
+func TestListenerDoctorForeignDocumentIsWrongBuild(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	c.liveListener(t, testListenerBuildID)
+	c.document(t, doctorOtherBuildID, c.now.Add(-time.Second))
+	// A minute-old pid record: the age the retired wedge fault used to name.
+	past := c.now.Add(-time.Minute)
+	if err := os.Chtimes(listenerPidPath(c.dir), past, past); err != nil {
+		t.Fatal(err)
+	}
+
+	rep, byCity := doctorRows(t, c.options())
+	row := byCity["atlas"]
+	if row.State != ListenerStateWrongBuild {
+		t.Fatalf("state = %q, want %q (row %+v)", row.State, ListenerStateWrongBuild, row)
+	}
+	if rep.Faults() != 1 {
+		t.Errorf("Faults() = %d, want 1", rep.Faults())
+	}
+	for _, want := range []string{doctorOtherBuildID, testListenerBuildID} {
+		if !strings.Contains(row.Fault, want) {
+			t.Errorf("fault = %q, want %q", row.Fault, want)
+		}
+	}
+	if strings.Contains(row.Fault, "for ") {
+		t.Errorf("fault = %q names an age; a foreign document's age is not this listener's silence", row.Fault)
+	}
+	if row.ObservedBuildID != testListenerBuildID {
+		t.Errorf("observed = %q, want %q", row.ObservedBuildID, testListenerBuildID)
+	}
+}
+
 // TestListenerDoctorUnreadableCityDoesNotHideOthers is REQ-011: a city whose
 // bindings cannot be read contributes an exit-2 row after the walk, and the
 // other cities are still reported.
