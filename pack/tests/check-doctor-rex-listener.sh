@@ -105,7 +105,9 @@ run() { # binary output expected-status args...
   want=$3
   shift 3
   rc=0
-  GC_REX_STATE_DIR=$state_base "$binary" "$@" >"$out" 2>&1 || rc=$?
+  # Clear the executable-state override: stateBase() prefers GC_EXEC_STATE_DIR
+  # over GC_REX_STATE_DIR, and --fix removes sidecars from the base it reads.
+  GC_EXEC_STATE_DIR= GC_REX_STATE_DIR=$state_base "$binary" "$@" >"$out" 2>&1 || rc=$?
   if [ "$rc" -ne "$want" ]; then
     echo "check-doctor-rex-listener: expected exit $want, got $rc: $(basename "$binary") $*" >&2
     sed 's/^/  /' "$out" >&2
