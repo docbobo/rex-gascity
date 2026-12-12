@@ -243,9 +243,9 @@ reports `running`, and its fresh document is still served. Use
 `version+revision` identity reports `stopped`/not applicable and exits 0.
 
 `--fix` removes `listener.pid`, `heartbeat` and `listener.log` only for a city
-with no verified live listener and no fresh document. It never removes or
-rewrites `state.json`, never signals a process, and a second run removes
-nothing. The operator runbook, including `GC_REX_LISTENER_MAX_AGE` and
+with no verified live listener and no readable, fresh document. It never
+removes or rewrites `state.json`, never signals a process, and a second run
+removes nothing. The operator runbook, including `GC_REX_LISTENER_MAX_AGE` and
 `GC_REX_LISTENER_STALE_AFTER`, is [`listener.md`](listener.md).
 
 ## Gas City UI
