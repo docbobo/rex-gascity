@@ -348,6 +348,61 @@ do
 	pass("missing configuration: one stderr line per value and rex.stop(2)")
 end
 
+-- (v) The `rex do` chunk contract: `rex do` encodes the chunk's return value as
+-- JSON, so a chunk that returns a table containing functions fails with
+-- "cannot encode Lua function as JSON" and exits right after its first publish.
+-- `require` (the driver's own path) returns the module; running the file as a
+-- chunk must return nothing. Regression: the file ended with `return M` on both
+-- paths, which killed the listener immediately after it published.
+do
+	local real_rex = _G.rex
+	local real_stderr = io.stderr
+	local stopped = nil
+	io.stderr = {
+		write = function() end,
+	}
+	_G.rex = {
+		stop = function(code)
+			stopped = code
+		end,
+		on = function() end,
+		after = function() end,
+		every = function() end,
+		call = function()
+			return nil, "unused"
+		end,
+		block = {
+			call = function()
+				return nil, "unused"
+			end,
+		},
+		log = function() end,
+		exec = function()
+			return { code = 1, stdout = "", stderr = "" }
+		end,
+	}
+	local ok, returned = pcall(function()
+		local chunk = assert(loadfile(repo .. "/pack/listener/listener.lua"))
+		return chunk()
+	end)
+	_G.rex = real_rex
+	io.stderr = real_stderr
+	if not ok then
+		fail("the listener chunk errored: " .. tostring(returned))
+	end
+	if returned ~= nil then
+		fail(
+			"the listener chunk returned a "
+				.. type(returned)
+				.. ", want nothing: `rex do` encodes the return value and a table of functions is not JSON"
+		)
+	end
+	if stopped ~= 2 then
+		fail("the listener chunk did not stop(2) on the missing configuration; got " .. tostring(stopped))
+	end
+	pass("chunk: the `rex do` run returns nothing")
+end
+
 local function handler_names(host)
 	local names = {}
 	for name in pairs(host.handlers) do
