@@ -21,14 +21,19 @@ next read does; none of them rewrites state.
 
 | Variable | Value | Effect |
 | --- | --- | --- |
-| `GC_REX_LISTENER_SPAWN` | `0`, `false`, or `off` (case-insensitive) | Disables spawning and heartbeat touching. No script is started, the heartbeat is not created or refreshed, and every read is a one-shot live `rex` read. Unset, or any other value (including a typo), keeps spawning on. |
+| `GC_REX_LISTENER_SPAWN` | `0`, `false`, or `off` (case-insensitive) | Disables spawning and heartbeat touching: no script is started and the heartbeat is not created or refreshed. It does not stop a listener that is already running and does not reject the document that listener published: a fresh document from this build is still served. To force live reads, set `GC_REX_LISTENER_MAX_AGE=0` instead. Unset, or any other value (including a typo), keeps spawning on. |
 | `GC_REX_LISTENER_MAX_AGE` | `0` | Disables serving from the document: no read accepts `state.json` and every read goes live. A positive value is a Go duration or bare seconds; the default is 3 s. |
 | `GC_REX_LISTENER_STALE_AFTER` | bare seconds | The idle window handed to a started listener: when the heartbeat has not been touched for this long, the script exits. The spawner default is 600 s, clamped to `[60, 86400]`; a non-positive or unparseable value means the default. The script's own 30 s default applies only to a hand-run, which has no spawner to pass the value. |
 
-`GC_REX_LISTENER_SPAWN=0` stops the writer (and its heartbeat) entirely, while
-`GC_REX_LISTENER_MAX_AGE=0` leaves a writer running but makes this provider read
-live regardless of what it published. Both leave the listener document in
-place: the next read behaves as configured, and no cleanup is implied.
+`GC_REX_LISTENER_SPAWN=0` only prevents new starts and heartbeat touches. A
+listener already running for the city is not stopped: its fresh document is
+still served, and the doctor still reports `running` while its heartbeat is
+inside the idle window. Nobody refreshes that heartbeat, so the listener ends
+by itself once it ages past `GC_REX_LISTENER_STALE_AFTER`.
+`GC_REX_LISTENER_MAX_AGE=0` is the switch that forces this provider to read live
+regardless of what a running listener published. Both leave the listener
+document in place: the next read behaves as configured, and no cleanup is
+implied.
 
 The doctor row reports either setting:
 
@@ -39,9 +44,11 @@ gc doctor --check rex-gascity-runtime:rex-listener --fix --verbose
 
 gc prints only the check's first line unless `--verbose` is passed; the
 per-city rows are the details, so `--verbose` is how the evidence is shown. A
-city that never needed a listener, or whose spawner is switched off, is
-`state=stopped` and exits 0; a disabled hook is not a fault. The row and its
-evidence are described under [The doctor row](#the-doctor-row).
+city that never needed a listener is `state=stopped` and exits 0; a disabled
+hook is not a fault. Switching the spawner off is not a state of its own: a
+live same-build listener it leaves behind still reports `running`, and the row
+carries no spawn-disabled note. The row and its evidence are described under
+[The doctor row](#the-doctor-row).
 
 ## Run it by hand
 
@@ -222,8 +229,9 @@ The heartbeat file's mtime is the script's liveness input: every read-only
 observation touches the file before it answers, creating it when it is missing.
 That is the touch loop that keeps the script alive: the script exits when the
 heartbeat is older than its idle window, and the provider refreshes it on every
-read. With the spawn switch off nothing is touched, so a city that opted out
-leaves no sidecars behind.
+read. With the spawn switch off nothing is touched, so a city that never opted
+in starts no listener and leaves no sidecars behind; a listener already running
+still ends by itself once its last touch ages out.
 
 The file's body, when it carries one, is the build id of the provider that
 claimed the city: one line, `<build_id>\n` (the value of
@@ -283,7 +291,7 @@ classified as exactly one of four states:
 | `state=` | Meaning | Exit |
 | --- | --- | --- |
 | `running` | A verified live listener of this build published a readable, current-build document inside the freshness bound and keeps a heartbeat inside the idle window. | 0 |
-| `stopped` | No verified live listener and no current-build fresh document to serve: the listener was never needed, exited after idle, its pid is gone or reused, only sidecar debris is left, or spawning is switched off. | 0 |
+| `stopped` | No verified live listener and no current-build fresh document to serve: the listener was never needed, exited after idle, its pid is gone or reused, or only sidecar debris is left. | 0 |
 | `wedged` | A verified live, same-build listener exists, but the document is missing, unparsable, future-dated, older than the reader bound, or the heartbeat is missing or older than the idle window. | 1 |
 | `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's. | 1 |
 
