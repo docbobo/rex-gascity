@@ -10,14 +10,17 @@
 # The provider walks every city state dir (`gc-runtime-rex listener --doctor`)
 # and keeps its own exit contract: 0 when every city is running or stopped, 1
 # when any city is wedged or wrong-build, and 2 when the state base or a city
-# cannot be read or the provider cannot be resolved. gc's pack protocol is a
+# cannot be read. gc's pack protocol is a
 # different one: 0 is OK, 1 is an advisory warning, and 2 is an error that
 # fails the run. gc runs this script with no arguments and only consults fix.sh
 # after a non-OK result, so this script is the adapter between the two: it maps
 # the provider's fault (1) and its unreadable-state error (2) onto gc's error
 # (2), because a wedged or wrong-build listener is a fault an operator has to
 # act on, and lets a pass (0) stay a pass. Without that mapping gc would
-# downgrade the wedge to a warning and exit 0. See docs/rex-provider.md
+# downgrade the wedge to a warning and exit 0. This script also resolves the
+# provider before it runs it, and when that fails it reports the cause and
+# exits 2 itself; the provider never runs in that case, so the resolution exit
+# is the adapter's, not the provider's. See docs/rex-provider.md
 # ("Which command exposes which codes").
 #
 # `gc doctor --check rex-gascity-runtime:rex-listener --fix` invokes fix.sh, not

@@ -266,14 +266,13 @@ contents are never printed, and the row is stable and greppable (`state=`,
 
 `gc-runtime-rex listener --doctor` exits `0` when every city is `running` or
 `stopped` (or no city state exists), `1` when any city is `wedged` or
-`wrong-build`, and `2` when the state base or a city cannot be read or the
-provider cannot be resolved. The check path is read-only: no signal, no process
-kill, no write under `D`, and no listener is created. `--fix` removes
-`listener.pid`, `heartbeat` and `listener.log` only for a city with no verified
-live listener and no fresh document; it never removes or rewrites `state.json`,
-never signals a process, re-runs the classifier after the removal, and a second
-run removes nothing. A `--dry-run` lists what it would remove and keeps the
-provider's exit code.
+`wrong-build`, and `2` when the state base or a city cannot be read. The check
+path is read-only: no signal, no process kill, no write under `D`, and no
+listener is created. `--fix` removes `listener.pid`, `heartbeat` and
+`listener.log` only for a city with no verified live listener and no fresh
+document; it never removes or rewrites `state.json`, never signals a process,
+re-runs the classifier after the removal, and a second run removes nothing. A
+`--dry-run` lists what it would remove and keeps the provider's exit code.
 
 #### Which command exposes which codes
 
@@ -282,13 +281,18 @@ The provider and gc use different exit-code contracts, and a wedge must gate
 
 - `gc-runtime-rex listener --doctor [--dry-run|--fix]` — the provider. Exits
   `0` when every city is `running`/`stopped`, `1` when any city is `wedged` or
-  `wrong-build`, `2` when the state base or a city cannot be read or the
-  provider cannot be resolved.
+  `wrong-build`, `2` when the state base or a city cannot be read. The provider
+  does not report a resolution failure: its binary is what would have to run to
+  report it.
 - `gc doctor --check rex-gascity-runtime:rex-listener` — the pack check. gc's
   pack protocol is `0` OK, `1` warning, `2` error, and only an error fails the
   run, so `run.sh` maps the provider's fault (`1`) and read error (`2`) onto
   gc's error (`2`): a wedged or wrong-build listener makes `gc doctor` exit
-  non-zero. The check never reports the provider's fault as gc's warning.
+  non-zero. The check never reports the provider's fault as gc's warning. The
+  same scripts also exit `2` themselves when they cannot resolve the provider
+  (no `gc-runtime-rex` on `PATH`, no cached binary for the pack version, or a
+  path that is not executable), before any provider command runs; that
+  resolution exit is the adapter's, never the provider's.
 
 `gc doctor` runs the check script with no arguments and invokes `fix.sh` for a
 non-OK result; both scripts apply the same mapping. `docs/listener.md` records

@@ -226,11 +226,10 @@ build, the current and observed build ids, the absolute document, heartbeat
 and log paths with the document and heartbeat ages and the log's byte size,
 and a bounded last log line. The row exits 0 when every city is `running` or
 `stopped` (or there is no city state), 1 when any city is `wedged` or
-`wrong-build`, and 2 when the state cannot be read or the provider cannot be
-resolved. A fresh document is not a state of its own: a city whose last
-current-build document is still inside the freshness bound but whose writer is
-gone is `stopped`, not `running`. The check writes nothing, creates no listener
-and signals no process.
+`wrong-build`, and 2 when the state cannot be read. A fresh document is not a
+state of its own: a city whose last current-build document is still inside the
+freshness bound but whose writer is gone is `stopped`, not `running`. The check
+writes nothing, creates no listener and signals no process.
 
 With `GC_REX_LISTENER_SPAWN` set to `0`, `false` or `off`, spawning and
 heartbeat touching are disabled. It does not stop a listener already running
