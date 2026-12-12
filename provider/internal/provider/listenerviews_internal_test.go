@@ -83,13 +83,18 @@ func listenerStateFromViews(views map[rex.SessionID]rex.SessionView) listenersta
 			ReadAt:         time.Unix(0, 0).UTC(),
 			ActiveWindowID: string(v.ActiveWindowID),
 		}
+		// Required arrays stay non-nil: encoding/json writes a nil slice as
+		// null, and the reader rejects null where the schema requires an array
+		// (R2). A session with no window is `"windows": []`, a window with no
+		// block is `"blocks": []`.
+		session.Windows = []listenerstate.Window{}
 		for _, w := range v.Windows {
 			win := listenerstate.Window{
 				WindowID:       string(w.ID),
 				Label:          w.Label,
 				FocusedBlockID: string(w.FocusedBlockID),
 			}
-			layer := listenerstate.Layer{}
+			layer := listenerstate.Layer{Blocks: []listenerstate.BlockRef{}}
 			for _, b := range w.Blocks {
 				layer.Blocks = append(layer.Blocks, listenerstate.BlockRef{
 					BlockID: string(b.ID),
@@ -275,6 +280,29 @@ func writeListenerJSON(t *testing.T, dir string, doc any) {
 	}
 }
 
+// writeListenerAccepted writes a document the reader must accept, and fails at
+// the write site when Parse rejects it. The read ops silently fall back to live
+// reads on a rejected document, so an invalid fixture would otherwise surface
+// as a confusing live-read count in an unrelated assertion. Only a document a
+// test deliberately breaks goes through writeListenerJSON or writeListenerRaw.
+func writeListenerAccepted(t *testing.T, dir string, doc any) {
+	t.Helper()
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("encode document: %v", err)
+	}
+	if _, err := listenerstate.Parse(raw); err != nil {
+		t.Fatalf("document is not accepted: %v\n%s", err, raw)
+	}
+	path := listenerstate.Path(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir listener dir: %v", err)
+	}
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatalf("write document: %v", err)
+	}
+}
+
 const testListenerBuildID = "2026.12.02+669e4ae"
 
 // listenerTestProvider is a provider over one city state dir whose own build id
@@ -308,7 +336,7 @@ func resetListenerLog() {
 func TestListenerStateAcceptsAFreshMatchingDocument(t *testing.T) {
 	resetListenerLog()
 	dir := t.TempDir()
-	writeListenerJSON(t, dir, listenerFixtureAtNow(t))
+	writeListenerAccepted(t, dir, listenerFixtureAtNow(t))
 	client, p, log := listenerTestProvider(t, dir)
 
 	const sid = rex.SessionID("rex-s-0001")

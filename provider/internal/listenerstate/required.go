@@ -279,12 +279,15 @@ func objectEntries(raw json.RawMessage) (map[string]json.RawMessage, error) {
 	return object(raw, "value")
 }
 
+// arrayEntries decodes one required array field. A JSON null decodes to a nil
+// slice, which is rejected: the contract requires an array there, and only []
+// is an empty array. A JSON [] decodes to a non-nil empty slice.
 func arrayEntries(raw json.RawMessage) ([]json.RawMessage, error) {
 	var arr []json.RawMessage
 	if err := json.Unmarshal(raw, &arr); err != nil {
 		return nil, fmt.Errorf("is not an array: %w", err)
 	}
-	if arr == nil && !isNull(raw) {
+	if arr == nil {
 		return nil, fmt.Errorf("is not an array")
 	}
 	return arr, nil

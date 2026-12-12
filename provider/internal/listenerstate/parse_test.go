@@ -289,6 +289,19 @@ func firstWindow(t *testing.T, doc map[string]any) map[string]any {
 	return win
 }
 
+func firstLayer(t *testing.T, doc map[string]any) map[string]any {
+	t.Helper()
+	layers, ok := firstWindow(t, doc)["layers"].([]any)
+	if !ok || len(layers) == 0 {
+		t.Fatalf("fixture window has no layers")
+	}
+	layer, ok := layers[0].(map[string]any)
+	if !ok {
+		t.Fatalf("fixture layer is not an object")
+	}
+	return layer
+}
+
 func firstBlockRef(t *testing.T, doc map[string]any) map[string]any {
 	t.Helper()
 	layers, ok := firstWindow(t, doc)["layers"].([]any)
@@ -601,6 +614,85 @@ func TestParseAllowsEmptyOptionalStrings(t *testing.T) {
 	if got := st.Sessions["rex-s-0001"].Windows[0].Layers[0].Blocks[0].Label; got != "" {
 		t.Errorf("accepted block ref label = %q, want the empty string", got)
 	}
+}
+
+// TestRejectNullRequiredArray covers R2's shape rule for a required array:
+// JSON null decodes to a nil slice and must be rejected, because the contract
+// requires an array and null is not one. A JSON [] decodes to a non-nil empty
+// slice, so an empty array the schema permits still parses.
+func TestRejectNullRequiredArray(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(t *testing.T, doc map[string]any)
+	}{
+		{
+			name: "session windows",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstSession(t, doc)["windows"] = nil
+			},
+		},
+		{
+			name: "window layers",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstWindow(t, doc)["layers"] = nil
+			},
+		},
+		{
+			name: "layer blocks",
+			mutate: func(t *testing.T, doc map[string]any) {
+				firstLayer(t, doc)["blocks"] = nil
+			},
+		},
+		{
+			name: "process ancestors",
+			mutate: func(t *testing.T, doc map[string]any) {
+				process, ok := firstBlock(t, doc)["process"].(map[string]any)
+				if !ok {
+					t.Fatalf("fixture block has no process object")
+				}
+				process["ancestors"] = nil
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := decodeObject(t, fixtureBytes(t))
+			tt.mutate(t, doc)
+
+			st, err := Parse(marshalObject(t, doc))
+			if err == nil {
+				t.Fatalf("Parse with null %s returned no error", tt.name)
+			}
+			if !reflect.DeepEqual(st, State{}) {
+				t.Fatalf("Parse with null %s returned state: %+v", tt.name, st)
+			}
+		})
+	}
+
+	t.Run("empty array is accepted", func(t *testing.T) {
+		doc := decodeObject(t, fixtureBytes(t))
+		blocks, ok := doc["blocks"].(map[string]any)
+		if !ok {
+			t.Fatalf("fixture blocks is not an object")
+		}
+		block, ok := blocks["rex-b-0001"].(map[string]any)
+		if !ok {
+			t.Fatalf("fixture blocks has no rex-b-0001")
+		}
+		process, ok := block["process"].(map[string]any)
+		if !ok {
+			t.Fatalf("fixture block has no process object")
+		}
+		process["ancestors"] = []any{}
+
+		st, err := Parse(marshalObject(t, doc))
+		if err != nil {
+			t.Fatalf("Parse with an empty ancestors array: %v", err)
+		}
+		if st.Blocks["rex-b-0001"].Process.Ancestors == nil {
+			t.Fatalf("ancestors decoded nil for an empty array")
+		}
+	})
 }
 
 // TestSchemaMatchesFixture cross-checks the committed schema against the
