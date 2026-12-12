@@ -203,9 +203,46 @@ nothing left to do. The decision,
 and why the pre-tag readers stay until the city is migrated, is
 [ADR-0030](adr/0030-state-migrates-per-city-through-versioned-steps.md).
 
+## Per-city listener
+
+A further check, `rex-gascity-runtime:rex-listener` (from
+`pack/doctor/rex-listener/`), covers the long-lived per-city listener that
+publishes `<state-dir>/listener/state.json`. Run
+`gc doctor --check rex-gascity-runtime:rex-listener` for the read-only report,
+or add `--fix` to drop dead sidecars.
+
+The row walks every city state dir and names exactly one state per city:
+
+| State | Meaning | Exit |
+| --- | --- | --- |
+| `running` | A verified live listener of this build published a fresh, current-build document and keeps a heartbeat inside the idle window. | 0 |
+| `stopped` | No verified live listener and no current-build fresh document: never needed, exited after idle, pid gone or reused, sidecar debris, or spawning switched off. | 0 |
+| `wedged` | A verified live, same-build listener exists but its document is missing, unparsable, future-dated, older than the reader bound, or its heartbeat is missing or older than the idle window. | 1 |
+| `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's; both ids are shown. | 1 |
+
+The evidence is the recorded pid and whether it is a live listener of this
+build, the current and observed build ids, the absolute document, heartbeat
+and log paths with the document and heartbeat ages and the log's byte size,
+and a bounded last log line. The row exits 0 when every city is `running` or
+`stopped` (or there is no city state), 1 when any city is `wedged` or
+`wrong-build`, and 2 when the state cannot be read or the provider cannot be
+resolved. The check writes nothing, creates no listener and signals no
+process.
+
+With `GC_REX_LISTENER_SPAWN` set to `0`, `false` or `off`, spawning and
+heartbeat touching are disabled and reads go live; the city reports `stopped`
+with an explanatory note, not a fault. A devel build with no `version+revision`
+identity also reports `stopped`/not applicable and exits 0.
+
+`--fix` removes `listener.pid`, `heartbeat` and `listener.log` only for a city
+with no verified live listener and no fresh document. It never removes or
+rewrites `state.json`, never signals a process, and a second run removes
+nothing. The operator runbook, including `GC_REX_LISTENER_MAX_AGE` and
+`GC_REX_LISTENER_STALE_AFTER`, is [`listener.md`](listener.md).
+
 ## Gas City UI
 
-A second check, `rex-gascity-runtime:rex-ui`, covers the Gas City UI, a Rex
+Another check, `rex-gascity-runtime:rex-ui`, covers the Gas City UI, a Rex
 extension that is not part of the provider. It is optional: a missing UI is a
 warning (exit 1), and a config that does not load or a missing `rex` is an
 error (exit 2). The check is read-only. `gc doctor --check rex-gascity-runtime:rex-ui --fix`

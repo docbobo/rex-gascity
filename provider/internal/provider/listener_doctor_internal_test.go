@@ -2,9 +2,7 @@ package provider
 
 import (
 	"encoding/json"
-	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,86 +11,46 @@ import (
 	"github.com/docbobo/rex-gascity/internal/listenerstate"
 )
 
-// TestListenerDoctorReport drives the renderer input over three fixture cities:
-// never used, healthy and wedged. It asserts the three exit classes the pack
-// doctor row promises.
-func TestListenerDoctorReport(t *testing.T) {
-	base := migrateBase(t)
-	unusedDir := filepath.Join(base, "unused")
-	if err := os.MkdirAll(unusedDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := writeCityVersion(unusedDir, StateVersion); err != nil {
-		t.Fatal(err)
-	}
+// doctorOtherBuild is a listener identity from another build, so a live pid or
+// a fresh document carrying it is `wrong-build` against testListenerBuildID.
+const doctorOtherBuildID = "2026.12.02+abc1234"
 
-	healthyDir := filepath.Join(base, "healthy")
-	startListenerFixture(t, healthyDir)
+// doctorDeadPid is above the usual Linux pid_max, so kill(pid, 0) reports no
+// such process without racing a real one.
+const doctorDeadPid = 1 << 22
 
-	wedgedDir := filepath.Join(base, "wedged")
-	if err := writeCityVersion(wedgedDir, StateVersion); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(wedgedDir, "listener"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	// A heartbeat with no pid record is the classic wedge: reads kept saying
-	// "still here" after the script died.
-	if err := os.WriteFile(filepath.Join(wedgedDir, "listener", "heartbeat"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	rep, err := ListenerDoctor(ListenerDoctorOptions{})
-	if err != nil {
-		t.Fatalf("ListenerDoctor: %v", err)
-	}
-	if rep.Failed() {
-		t.Fatalf("unexpected read failure: %+v", rep.Cities)
-	}
-	byCity := map[string]ListenerCityDoctor{}
-	for _, c := range rep.Cities {
-		byCity[c.City] = c
-	}
-	if c, ok := byCity["unused"]; !ok || c.Fault != "" || c.Document || c.Pid != 0 {
-		t.Errorf("unused = %+v, want no fault and no sidecars", c)
-	}
-	if c := byCity["healthy"]; c.Fault != "" || !c.Document || !c.Identity {
-		t.Errorf("healthy = %+v, want a live listener and a document", c)
-	}
-	if c := byCity["wedged"]; c.Fault == "" {
-		t.Errorf("wedged = %+v, want a fault", c)
-	}
-	if got := rep.Faults(); got != 1 {
-		t.Errorf("Faults() = %d, want 1", got)
-	}
+// doctorCity is one fixture city: its state base, its dir and the injected
+// clock every age is measured against.
+type doctorCity struct {
+	base string
+	dir  string
+	now  time.Time
 }
 
-// TestListenerDoctorFixRemovesOnlyStaleSidecars is REQ-010: --fix drops the
-// sidecars of a city with no live listener and no fresh document, and never
-// touches state.json.
-func TestListenerDoctorFixRemovesOnlyStaleSidecars(t *testing.T) {
+func newDoctorCity(t *testing.T, name string) *doctorCity {
+	t.Helper()
 	base := migrateBase(t)
-	dir := filepath.Join(base, "wedged")
+	return addDoctorCity(t, base, time.Now(), name)
+}
+
+func addDoctorCity(t *testing.T, base string, now time.Time, name string) *doctorCity {
+	t.Helper()
+	dir := filepath.Join(base, name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := writeCityVersion(dir, StateVersion); err != nil {
 		t.Fatal(err)
 	}
-	listenerDir := filepath.Join(dir, "listener")
-	if err := os.MkdirAll(listenerDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"heartbeat", "listener.log"} {
-		if err := os.WriteFile(filepath.Join(listenerDir, name), []byte("x\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// A stale pid file naming the test process (alive, not a listener).
-	if err := writeListenerPid(dir, os.Getpid(), "old-build"); err != nil {
-		t.Fatal(err)
-	}
+	return &doctorCity{base: base, dir: dir, now: now}
+}
+
+func (c *doctorCity) document(t *testing.T, buildID string, publishedAt time.Time) {
+	t.Helper()
 	document := listenerstate.State{
 		Schema:      listenerstate.SchemaV1,
-		BuildID:     "old-build",
-		PublishedAt: time.Now().Add(-time.Hour).UTC(),
+		BuildID:     buildID,
+		PublishedAt: publishedAt.UTC(),
 		Sessions:    map[string]listenerstate.Session{},
 		Blocks:      map[string]listenerstate.Block{},
 	}
@@ -100,268 +58,470 @@ func TestListenerDoctorFixRemovesOnlyStaleSidecars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(listenerstate.Path(dir), raw, 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(c.dir, "listener"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	dry, err := ListenerDoctor(ListenerDoctorOptions{Fix: true, DryRun: true})
-	if err != nil {
-		t.Fatalf("dry run: %v", err)
-	}
-	if len(dry.Cities) != 1 || len(dry.Cities[0].Cleared) == 0 {
-		t.Fatalf("dry run cleared nothing: %+v", dry.Cities)
-	}
-	if _, err := os.Stat(filepath.Join(listenerDir, "heartbeat")); err != nil {
-		t.Fatal("dry run removed a file")
-	}
-
-	fixed, err := ListenerDoctor(ListenerDoctorOptions{Fix: true})
-	if err != nil {
-		t.Fatalf("fix: %v", err)
-	}
-	if fixed.Faults() != 0 || fixed.Cleared() != 1 {
-		t.Fatalf("fix left faults=%d cleared=%d, want 0 and 1", fixed.Faults(), fixed.Cleared())
-	}
-	if len(fixed.Cities) != 1 || fixed.Cities[0].Err != "" {
-		t.Fatalf("fix = %+v", fixed.Cities)
-	}
-	for _, name := range []string{"listener.pid", "heartbeat", "listener.log"} {
-		if _, err := os.Stat(filepath.Join(listenerDir, name)); !os.IsNotExist(err) {
-			t.Errorf("%s still present after --fix: %v", name, err)
-		}
-	}
-	if _, err := os.Stat(listenerstate.Path(dir)); err != nil {
-		t.Errorf("--fix must never remove the document: %v", err)
+	if err := os.WriteFile(listenerstate.Path(c.dir), raw, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
-// TestListenerDoctorWedgeFault is AC-7/BR-11/D6: a listener of this build that
-// is alive but has published nothing past the first-publish grace is a fault
-// naming the pid and the wedge; inside the grace it is a cold start, not a
-// fault, and --fix never clears it (Identity is true, so --fix never signals).
-func TestListenerDoctorWedgeFault(t *testing.T) {
-	base := migrateBase(t)
-	dir := filepath.Join(base, "wedged")
-	if err := writeCityVersion(dir, StateVersion); err != nil {
+func (c *doctorCity) rawDocument(t *testing.T, body string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(c.dir, "listener"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pid := startListenerStandIn(t, dir, "doctor-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+	if err := os.WriteFile(listenerstate.Path(c.dir), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
-	}
-
-	inside, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
-	if err != nil {
-		t.Fatalf("doctor inside the grace: %v", err)
-	}
-	if inside.Faults() != 0 {
-		t.Fatalf("faults inside the grace = %d (%+v), want 0", inside.Faults(), inside.Cities)
-	}
-
-	past := time.Now().Add(-time.Minute)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
-		t.Fatal(err)
-	}
-	wedged, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
-	if err != nil {
-		t.Fatalf("doctor past the grace: %v", err)
-	}
-	if wedged.Faults() != 1 {
-		t.Fatalf("faults past the grace = %d (%+v), want 1", wedged.Faults(), wedged.Cities)
-	}
-	got := wedged.Cities[0].Fault
-	if !strings.Contains(got, "wedged") || !strings.Contains(got, fmt.Sprintf("pid %d", pid)) {
-		t.Errorf("fault = %q, want the pid and \"wedged\"", got)
-	}
-
-	fixed, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID, Fix: true})
-	if err != nil {
-		t.Fatalf("fix: %v", err)
-	}
-	if fixed.Faults() != 1 || fixed.Cleared() != 0 {
-		t.Errorf("fix left faults=%d cleared=%d, want 1 and 0: a wedge is a live identity", fixed.Faults(), fixed.Cleared())
-	}
-	if _, err := os.Stat(listenerPidPath(dir)); err != nil {
-		t.Errorf("--fix removed the pid record of a live listener: %v", err)
-	}
-	if !listenerPidAlive(pid) {
-		t.Error("--fix signalled the live listener")
 	}
 }
 
-// TestListenerDoctorInvalidMaxAgeDisablesWedge is the spawner's rule on the
-// doctor side: an unparseable GC_REX_LISTENER_MAX_AGE disables age-based
-// retirement (ListenerWithinFirstPublishGrace), so a live listener of this
-// build must not become wedged on a substituted bound. The invalid setting is
-// still reported, as a note rather than a fault.
-func TestListenerDoctorInvalidMaxAgeDisablesWedge(t *testing.T) {
-	base := migrateBase(t)
-	dir := filepath.Join(base, "garbage-bound")
-	if err := writeCityVersion(dir, StateVersion); err != nil {
+func (c *doctorCity) heartbeat(t *testing.T, age time.Duration) {
+	t.Helper()
+	path := filepath.Join(c.dir, "listener", "heartbeat")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	pid := startListenerStandIn(t, dir, "doctor-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	past := time.Now().Add(-time.Minute)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+	mtime := c.now.Add(-age)
+	if err := os.Chtimes(path, mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv(listenerMaxAgeEnv, "garbage")
+}
 
-	rep, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
+func (c *doctorCity) logFile(t *testing.T, body string) {
+	t.Helper()
+	path := filepath.Join(c.dir, "listener", "listener.log")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (c *doctorCity) pid(t *testing.T, pid int, buildID string) {
+	t.Helper()
+	if err := writeListenerPid(c.dir, pid, buildID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// liveListener starts a process whose command line names listener.lua and
+// records it as this city's listener of buildID.
+func (c *doctorCity) liveListener(t *testing.T, buildID string) int {
+	t.Helper()
+	pid := startListenerStandIn(t, c.dir, "doctor-listener.sh", "sleep 30\n")
+	c.pid(t, pid, buildID)
+	return pid
+}
+
+func (c *doctorCity) options() ListenerDoctorOptions {
+	return ListenerDoctorOptions{
+		CurrentBuildID: testListenerBuildID,
+		StaleAfter:     10 * time.Minute,
+		Now:            c.now,
+	}
+}
+
+// doctorRows runs the doctor and returns its rows keyed by city.
+func doctorRows(t *testing.T, opts ListenerDoctorOptions) (ListenerDoctorReport, map[string]ListenerCityDoctor) {
+	t.Helper()
+	rep, err := ListenerDoctor(opts)
 	if err != nil {
 		t.Fatalf("ListenerDoctor: %v", err)
 	}
-	if rep.Faults() != 0 {
-		t.Fatalf("faults = %d (%+v), want 0: an invalid bound disables age-based retirement",
-			rep.Faults(), rep.Cities)
+	byCity := make(map[string]ListenerCityDoctor, len(rep.Cities))
+	for _, row := range rep.Cities {
+		byCity[row.City] = row
 	}
-	if len(rep.Cities) != 1 {
-		t.Fatalf("cities = %+v, want one", rep.Cities)
-	}
-	if !strings.Contains(rep.Cities[0].Note, listenerMaxAgeEnv) {
-		t.Errorf("note = %q, want the invalid %s reported", rep.Cities[0].Note, listenerMaxAgeEnv)
-	}
+	return rep, byCity
 }
 
-// TestListenerDoctorSameBuildReplacementGrace is the replacement case: retiring
-// a wedged same-build listener leaves its old document on disk while the new
-// pid record is fresh (retireListenerLocked, listener_spawn.go). The doctor must
-// let the new record's grace run out before it calls the replacement wedged.
-func TestListenerDoctorSameBuildReplacementGrace(t *testing.T) {
-	base := migrateBase(t)
-	dir := filepath.Join(base, "replaced")
-	if err := writeCityVersion(dir, StateVersion); err != nil {
-		t.Fatal(err)
+// TestListenerDoctorStates is the classifier table (REQ-001..REQ-005,
+// REQ-012): every fixture injects the current build id, the idle window and the
+// clock, so no case depends on wall time or the real environment.
+func TestListenerDoctorStates(t *testing.T) {
+	tests := []struct {
+		name     string
+		buildID  string // provider build id; empty is devel
+		setup    func(t *testing.T, c *doctorCity)
+		state    string
+		faultHas []string
+		noteHas  []string
+		observed string
+		wantErr  bool
+		fresh    bool
+		future   bool
+	}{
+		{
+			name: "running live same-build listener with fresh document and heartbeat",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.liveListener(t, testListenerBuildID)
+				c.document(t, testListenerBuildID, c.now.Add(-time.Second))
+				c.heartbeat(t, time.Second)
+			},
+			state: ListenerStateRunning, fresh: true,
+		},
+		{
+			name:    "stopped city that never needed a listener",
+			setup:   func(t *testing.T, c *doctorCity) {},
+			state:   ListenerStateStopped,
+			noteHas: []string{"listener not needed yet"},
+		},
+		{
+			name: "stopped heartbeat with no pid is debris, not a fault",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.heartbeat(t, time.Second)
+			},
+			state:   ListenerStateStopped,
+			noteHas: []string{"heartbeat exists but no listener pid"},
+		},
+		{
+			name: "stopped dead pid with a fresh current-build document notes the gone writer",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.pid(t, doctorDeadPid, testListenerBuildID)
+				c.document(t, testListenerBuildID, c.now.Add(-time.Second))
+			},
+			state:   ListenerStateStopped,
+			noteHas: []string{"fresh but its writer is gone"},
+			fresh:   true,
+		},
+		{
+			name: "stopped dead pid record of another build is debris, not wrong-build",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.pid(t, doctorDeadPid, doctorOtherBuildID)
+				c.document(t, doctorOtherBuildID, c.now.Add(-time.Hour))
+			},
+			state:   ListenerStateStopped,
+			noteHas: []string{"not a live listener of this build"},
+		},
+		{
+			name: "wedged live listener whose document is stale",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.liveListener(t, testListenerBuildID)
+				c.document(t, testListenerBuildID, c.now.Add(-10*time.Second))
+				c.heartbeat(t, time.Second)
+			},
+			state:    ListenerStateWedged,
+			faultHas: []string{"document is", "max_age"},
+		},
+		{
+			name: "wedged future-dated document",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.liveListener(t, testListenerBuildID)
+				c.document(t, testListenerBuildID, c.now.Add(10*time.Second))
+				c.heartbeat(t, time.Second)
+			},
+			state:    ListenerStateWedged,
+			faultHas: []string{"future-dated"},
+			future:   true,
+		},
+		{
+			name: "wedged missing heartbeat",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.liveListener(t, testListenerBuildID)
+				c.document(t, testListenerBuildID, c.now.Add(-time.Second))
+			},
+			state:    ListenerStateWedged,
+			faultHas: []string{"heartbeat is missing"},
+		},
+		{
+			name: "wedged stale heartbeat",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.liveListener(t, testListenerBuildID)
+				c.document(t, testListenerBuildID, c.now.Add(-time.Second))
+				c.heartbeat(t, time.Hour)
+			},
+			state:    ListenerStateWedged,
+			faultHas: []string{"heartbeat is", "stale_after"},
+		},
+		{
+			name: "wedged missing document",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.liveListener(t, testListenerBuildID)
+				c.heartbeat(t, time.Second)
+			},
+			state:    ListenerStateWedged,
+			faultHas: []string{"no state document"},
+		},
+		{
+			name: "wedged unreadable document with a live same-build pid",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.liveListener(t, testListenerBuildID)
+				c.rawDocument(t, "{not json")
+				c.heartbeat(t, time.Second)
+			},
+			state:    ListenerStateWedged,
+			faultHas: []string{"document is unreadable"},
+		},
+		{
+			name: "wrong-build live pid, precedence over the missing document",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.liveListener(t, doctorOtherBuildID)
+			},
+			state:    ListenerStateWrongBuild,
+			faultHas: []string{doctorOtherBuildID, testListenerBuildID},
+			observed: doctorOtherBuildID,
+		},
+		{
+			name: "wrong-build fresh document with no live pid",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.document(t, doctorOtherBuildID, c.now.Add(-time.Second))
+			},
+			state:    ListenerStateWrongBuild,
+			faultHas: []string{doctorOtherBuildID, testListenerBuildID},
+			observed: doctorOtherBuildID,
+			fresh:    true,
+		},
+		{
+			name:    "devel build reports stopped not-applicable, never wrong-build",
+			buildID: "",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.liveListener(t, doctorOtherBuildID)
+				c.document(t, doctorOtherBuildID, c.now.Add(-time.Second))
+				c.heartbeat(t, time.Second)
+			},
+			state:   ListenerStateStopped,
+			noteHas: []string{"no build identity"},
+		},
+		{
+			name: "unreadable document without a live listener is an inspection failure",
+			setup: func(t *testing.T, c *doctorCity) {
+				c.rawDocument(t, "{not json")
+			},
+			wantErr: true,
+		},
 	}
-	pid := startListenerStandIn(t, dir, "doctor-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
-		t.Fatal(err)
-	}
-	// The retired listener's last publication is still the document on disk.
-	document := listenerstate.State{
-		Schema:      listenerstate.SchemaV1,
-		BuildID:     testListenerBuildID,
-		PublishedAt: time.Now().Add(-time.Minute).UTC(),
-		Sessions:    map[string]listenerstate.Session{},
-		Blocks:      map[string]listenerstate.Block{},
-	}
-	raw, err := json.Marshal(document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(listenerstate.Path(dir), raw, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	fresh, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
-	if err != nil {
-		t.Fatalf("doctor inside the replacement grace: %v", err)
-	}
-	if fresh.Faults() != 0 {
-		t.Fatalf("faults = %d (%+v), want 0: a fresh pid record is a replacement, not a wedge",
-			fresh.Faults(), fresh.Cities)
-	}
-
-	past := time.Now().Add(-time.Minute)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
-		t.Fatal(err)
-	}
-	wedged, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
-	if err != nil {
-		t.Fatalf("doctor past the replacement grace: %v", err)
-	}
-	if wedged.Faults() != 1 || !strings.Contains(wedged.Cities[0].Fault, "wedged") {
-		t.Errorf("past the grace = %+v, want one wedge fault", wedged.Cities)
-	}
-}
-
-// TestListenerDoctorHugeMaxAgeDoesNotWedge is the overflow case: ResolveMaxAge
-// accepts 1752000h, and maxAge+grace for it wraps negative, which would report
-// a one-second-old document as wedged. The combined bound must saturate.
-func TestListenerDoctorHugeMaxAgeDoesNotWedge(t *testing.T) {
-	for _, raw := range []string{"1752000h", "2562047h47m16.854775807s"} {
-		t.Run(raw, func(t *testing.T) {
-			base := migrateBase(t)
-			dir := filepath.Join(base, "huge-bound")
-			startListenerFixture(t, dir)
-			// The document is a second old: past the default bound, but nowhere
-			// near this one.
-			document := listenerstate.State{
-				Schema:      listenerstate.SchemaV1,
-				BuildID:     testListenerBuildID,
-				PublishedAt: time.Now().Add(-time.Second).UTC(),
-				Sessions:    map[string]listenerstate.Session{},
-				Blocks:      map[string]listenerstate.Block{},
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := newDoctorCity(t, "atlas")
+			tt.setup(t, c)
+			opts := c.options()
+			if tt.buildID != "" || strings.Contains(tt.name, "devel") {
+				opts.CurrentBuildID = tt.buildID
 			}
-			rawDoc, err := json.Marshal(document)
-			if err != nil {
-				t.Fatal(err)
+			rep, byCity := doctorRows(t, opts)
+			row, ok := byCity["atlas"]
+			if !ok {
+				t.Fatalf("no atlas row: %+v", rep.Cities)
 			}
-			if err := os.WriteFile(listenerstate.Path(dir), rawDoc, 0o644); err != nil {
-				t.Fatal(err)
+			if row.State != tt.state {
+				t.Fatalf("state = %q, want %q (row %+v)", row.State, tt.state, row)
 			}
-			t.Setenv(listenerMaxAgeEnv, raw)
-
-			rep, err := ListenerDoctor(ListenerDoctorOptions{BuildID: testListenerBuildID})
-			if err != nil {
-				t.Fatalf("ListenerDoctor: %v", err)
+			if tt.wantErr {
+				if row.Err == "" || !rep.Failed() {
+					t.Fatalf("row = %+v, want an inspection failure", row)
+				}
+				if row.State != "" {
+					t.Errorf("an inspection failure must not carry a listener state: %q", row.State)
+				}
+				return
 			}
-			if rep.Faults() != 0 {
-				t.Fatalf("faults = %d (%+v), want 0: a huge accepted bound must not wrap",
-					rep.Faults(), rep.Cities)
+			if row.Err != "" {
+				t.Fatalf("unexpected inspection failure: %s", row.Err)
+			}
+			if tt.state == ListenerStateWedged || tt.state == ListenerStateWrongBuild {
+				if rep.Faults() != 1 {
+					t.Errorf("Faults() = %d, want 1", rep.Faults())
+				}
+			} else if rep.Faults() != 0 {
+				t.Errorf("Faults() = %d, want 0", rep.Faults())
+			}
+			for _, want := range tt.faultHas {
+				if !strings.Contains(row.Fault, want) {
+					t.Errorf("fault = %q, want %q", row.Fault, want)
+				}
+			}
+			for _, want := range tt.noteHas {
+				if !strings.Contains(row.Note, want) {
+					t.Errorf("note = %q, want %q", row.Note, want)
+				}
+			}
+			if tt.observed != "" && row.ObservedBuildID != tt.observed {
+				t.Errorf("observed = %q, want %q", row.ObservedBuildID, tt.observed)
+			}
+			if tt.fresh && !row.DocumentFresh {
+				t.Errorf("DocumentFresh = false, want true")
+			}
+			if tt.future != row.FutureDated {
+				t.Errorf("FutureDated = %v, want %v", row.FutureDated, tt.future)
+			}
+			for name, path := range map[string]string{
+				"pid":       row.PidPath,
+				"document":  row.DocumentPath,
+				"heartbeat": row.HeartbeatPath,
+				"log":       row.LogPath,
+			} {
+				if !filepath.IsAbs(path) {
+					t.Errorf("%s path %q is not absolute", name, path)
+				}
 			}
 		})
 	}
 }
 
-// startListenerFixture seeds one healthy city: a live script, its pid file, a
-// fresh document and a heartbeat.
-func startListenerFixture(t *testing.T, dir string) {
-	t.Helper()
-	if err := writeCityVersion(dir, StateVersion); err != nil {
+// TestListenerDoctorUnreadableCityDoesNotHideOthers is REQ-011: a city whose
+// bindings cannot be read contributes an exit-2 row after the walk, and the
+// other cities are still reported.
+func TestListenerDoctorUnreadableCityDoesNotHideOthers(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	broken := filepath.Join(c.base, "broken")
+	if err := os.MkdirAll(broken, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	listenerDir := filepath.Join(dir, "listener")
-	if err := os.MkdirAll(listenerDir, 0o755); err != nil {
+	if err := writeCityVersion(broken, StateVersion); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(listenerDir, "listener.lua")
-	if err := os.WriteFile(script, []byte("-- stand-in\n"), 0o644); err != nil {
+	// A regular file where the bindings dir belongs makes HasState fail.
+	if err := os.WriteFile(filepath.Join(broken, "bindings"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	stub := filepath.Join(listenerDir, "fixture-listener.sh")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
-		t.Fatal(err)
+
+	rep, byCity := doctorRows(t, c.options())
+	if !rep.Failed() {
+		t.Fatalf("Failed() = false, want true: %+v", rep.Cities)
 	}
-	child := exec.Command(stub, script)
-	if err := child.Start(); err != nil {
-		t.Fatalf("start fixture listener: %v", err)
+	if len(rep.Cities) != 2 {
+		t.Fatalf("rows = %d, want 2: %+v", len(rep.Cities), rep.Cities)
 	}
-	t.Cleanup(func() {
-		_ = child.Process.Kill()
-		_ = child.Wait()
-	})
-	if err := writeListenerPid(dir, child.Process.Pid, testListenerBuildID); err != nil {
-		t.Fatal(err)
+	if row := byCity["broken"]; row.Err == "" {
+		t.Errorf("broken row = %+v, want an error", row)
 	}
-	if err := os.WriteFile(filepath.Join(listenerDir, "heartbeat"), nil, 0o644); err != nil {
-		t.Fatal(err)
+	if row := byCity["atlas"]; row.State != ListenerStateStopped || row.Err != "" {
+		t.Errorf("atlas row = %+v, want a healthy stopped row", row)
 	}
-	document := listenerstate.State{
-		Schema:      listenerstate.SchemaV1,
-		BuildID:     testListenerBuildID,
-		PublishedAt: time.Now().UTC(),
-		Sessions:    map[string]listenerstate.Session{},
-		Blocks:      map[string]listenerstate.Block{},
+}
+
+// TestListenerDoctorInvalidMaxAgeReportsNote is REQ-014: the doctor uses the
+// reader's ResolveMaxAge and reports an invalid value as a note, not a fault.
+func TestListenerDoctorInvalidMaxAgeReportsNote(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	c.liveListener(t, testListenerBuildID)
+	c.document(t, testListenerBuildID, c.now.Add(-time.Second))
+	c.heartbeat(t, time.Second)
+	t.Setenv(listenerMaxAgeEnv, "garbage")
+
+	rep, byCity := doctorRows(t, c.options())
+	row := byCity["atlas"]
+	if rep.Faults() != 0 {
+		t.Fatalf("faults = %d (%+v), want 0 for an invalid reader bound", rep.Faults(), row)
 	}
-	raw, err := json.Marshal(document)
-	if err != nil {
-		t.Fatal(err)
+	if row.State != ListenerStateRunning {
+		t.Errorf("state = %q, want running with the reader's default bound", row.State)
 	}
-	if err := os.WriteFile(listenerstate.Path(dir), raw, 0o644); err != nil {
-		t.Fatal(err)
+	if !strings.Contains(row.Note, listenerMaxAgeEnv) {
+		t.Errorf("note = %q, want the invalid %s reported", row.Note, listenerMaxAgeEnv)
+	}
+}
+
+// TestListenerDoctorHugeMaxAgeDoesNotWedge is the overflow guard: an accepted
+// bound near time.Duration's maximum must not wrap and mark a one-second-old
+// document stale.
+func TestListenerDoctorHugeMaxAgeDoesNotWedge(t *testing.T) {
+	for _, raw := range []string{"1752000h", "2562047h47m16.854775807s"} {
+		t.Run(raw, func(t *testing.T) {
+			c := newDoctorCity(t, "atlas")
+			c.liveListener(t, testListenerBuildID)
+			c.document(t, testListenerBuildID, c.now.Add(-time.Second))
+			c.heartbeat(t, time.Second)
+			t.Setenv(listenerMaxAgeEnv, raw)
+
+			rep, byCity := doctorRows(t, c.options())
+			if rep.Faults() != 0 {
+				t.Fatalf("faults = %d (%+v), want 0 for a huge accepted bound", rep.Faults(), byCity["atlas"])
+			}
+			if got := byCity["atlas"].State; got != ListenerStateRunning {
+				t.Errorf("state = %q, want running", got)
+			}
+		})
+	}
+}
+
+// TestListenerDoctorFixIsBoundedAndIdempotent is REQ-008: --dry-run removes
+// nothing, --fix drops only the sidecars of stopped debris, state.json and a
+// running city's files survive, and a second fix removes nothing.
+func TestListenerDoctorFixIsBoundedAndIdempotent(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	c.pid(t, doctorDeadPid, doctorOtherBuildID)
+	c.document(t, doctorOtherBuildID, c.now.Add(-time.Hour))
+	c.heartbeat(t, time.Hour)
+	c.logFile(t, "boom\n")
+
+	running := addDoctorCity(t, c.base, c.now, "vega")
+	running.liveListener(t, testListenerBuildID)
+	running.document(t, testListenerBuildID, c.now.Add(-time.Second))
+	running.heartbeat(t, time.Second)
+
+	opts := c.options()
+	opts.DryRun = true
+	dry, _ := doctorRows(t, opts)
+	dryRow := dry.Cities[0]
+	if dryRow.State != ListenerStateStopped {
+		t.Fatalf("dry run state = %q, want stopped", dryRow.State)
+	}
+	if len(dryRow.Cleared) != 3 {
+		t.Fatalf("dry run cleared %v, want all three sidecars", dryRow.Cleared)
+	}
+	if dry.Faults() != 0 {
+		t.Errorf("a dry run of debris must not fault: %+v", dry.Cities)
+	}
+	for _, name := range []string{"listener.pid", "heartbeat", "listener.log"} {
+		if _, err := os.Stat(filepath.Join(c.dir, "listener", name)); err != nil {
+			t.Fatalf("dry run removed %s: %v", name, err)
+		}
+	}
+
+	opts.DryRun = false
+	opts.Fix = true
+	fixed, _ := doctorRows(t, opts)
+	var atlas ListenerCityDoctor
+	for _, row := range fixed.Cities {
+		if row.City == "atlas" {
+			atlas = row
+		}
+	}
+	if atlas.Err != "" || atlas.State != ListenerStateStopped || len(atlas.Cleared) != 3 {
+		t.Fatalf("fix row = %+v, want stopped with three cleared sidecars", atlas)
+	}
+	if fixed.Faults() != 0 {
+		t.Errorf("a real fix of debris must settle to no fault: %+v", fixed.Cities)
+	}
+	for _, name := range []string{"listener.pid", "heartbeat", "listener.log"} {
+		if _, err := os.Stat(filepath.Join(c.dir, "listener", name)); !os.IsNotExist(err) {
+			t.Errorf("%s still present after --fix: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(listenerstate.Path(c.dir)); err != nil {
+		t.Errorf("--fix must never remove the document: %v", err)
+	}
+	if _, err := os.Stat(listenerPidPath(running.dir)); err != nil {
+		t.Errorf("--fix removed a running city's pid record: %v", err)
+	}
+
+	second, _ := doctorRows(t, opts)
+	if second.Cleared() != 0 {
+		t.Errorf("second --fix cleared %d cities, want 0", second.Cleared())
+	}
+}
+
+// TestListenerDoctorFixKeepsFreshDocument is REQ-008: a stopped city whose
+// document is still fresh may still be served, so --fix removes nothing.
+func TestListenerDoctorFixKeepsFreshDocument(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	c.pid(t, doctorDeadPid, testListenerBuildID)
+	c.document(t, testListenerBuildID, c.now.Add(-time.Second))
+	c.heartbeat(t, time.Second)
+
+	opts := c.options()
+	opts.Fix = true
+	rep, _ := doctorRows(t, opts)
+	if rep.Cleared() != 0 {
+		t.Fatalf("fix cleared a city with a fresh document: %+v", rep.Cities)
+	}
+	if _, err := os.Stat(listenerPidPath(c.dir)); err != nil {
+		t.Errorf("the pid record of a fresh-document city was removed: %v", err)
 	}
 }

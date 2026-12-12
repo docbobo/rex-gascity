@@ -12,6 +12,35 @@ script itself: how to run it by hand, what it needs, and how it ends.
 The script is `pack/listener/listener.lua`. It is plain Lua 5.1 and calls only
 documented `rex do` host APIs plus `os` and `io`.
 
+## Operator controls
+
+Three provider-side environment variables act as kill-switches. Set them where
+the runtime provider is built — the supervisor or controller for a managed
+city, or the foreground `gc` process for a one-off run. They change what the
+next read does; none of them rewrites state.
+
+| Variable | Value | Effect |
+| --- | --- | --- |
+| `GC_REX_LISTENER_SPAWN` | `0`, `false`, or `off` (case-insensitive) | Disables spawning and heartbeat touching. No script is started, the heartbeat is not created or refreshed, and every read is a one-shot live `rex` read. Unset, or any other value (including a typo), keeps spawning on. |
+| `GC_REX_LISTENER_MAX_AGE` | `0` | Disables serving from the document: no read accepts `state.json` and every read goes live. A positive value is a Go duration or bare seconds; the default is 3 s. |
+| `GC_REX_LISTENER_STALE_AFTER` | bare seconds | The idle window handed to a started listener: when the heartbeat has not been touched for this long, the script exits. The spawner default is 600 s, clamped to `[60, 86400]`; a non-positive or unparseable value means the default. The script's own 30 s default applies only to a hand-run, which has no spawner to pass the value. |
+
+`GC_REX_LISTENER_SPAWN=0` stops the writer (and its heartbeat) entirely, while
+`GC_REX_LISTENER_MAX_AGE=0` leaves a writer running but makes this provider read
+live regardless of what it published. Both leave the listener document in
+place: the next read behaves as configured, and no cleanup is implied.
+
+The doctor row reports either setting:
+
+```sh
+gc doctor --check rex-gascity-runtime:rex-listener
+gc doctor --check rex-gascity-runtime:rex-listener --fix
+```
+
+A city that never needed a listener, or whose spawner is switched off, is
+`state=stopped` and exits 0; a disabled hook is not a fault. The row and its
+evidence are described under [The doctor row](#the-doctor-row).
+
 ## Run it by hand
 
 ```sh
@@ -213,17 +242,49 @@ step) re-check the pid's start ticks and command line before acting on it.
 `pack/doctor/rex-listener/` registers `gc doctor --check
 rex-gascity-runtime:rex-listener`; all behavior is `gc-runtime-rex listener
 --doctor [--dry-run|--fix]` (`provider/internal/provider/listener_doctor.go`).
-It walks every city state dir and reports, per city, the recorded process and
-whether it is really a listener of this build, the document and its age, the
-heartbeat, the log size and the last log line. Exit 0 when every city is
-consistent or never needed a listener, 1 on a fault (a pid that is not a live
-listener, a heartbeat with no pid, a document whose build disagrees with the
-pid record), 2 when the state cannot be read or the provider cannot be
-resolved.
+It walks every city state dir and prints one `state=<token>` row per city,
+classified as exactly one of four states:
+
+| `state=` | Meaning | Exit |
+| --- | --- | --- |
+| `running` | A verified live listener of this build published a readable, current-build document inside the freshness bound and keeps a heartbeat inside the idle window. | 0 |
+| `stopped` | No verified live listener and no current-build fresh document to serve: the listener was never needed, exited after idle, its pid is gone or reused, only sidecar debris is left, or spawning is switched off. | 0 |
+| `wedged` | A verified live, same-build listener exists, but the document is missing, unparsable, future-dated, older than the reader bound, or the heartbeat is missing or older than the idle window. | 1 |
+| `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's. | 1 |
+
+Precedence is wrong-build, then wedged, then running, then stopped. A city whose
+state cannot be read at all is not one of the four: it reports the read error
+and contributes exit 2 after the walk.
+
+Each city row names the evidence it inspected: the pid (and whether it is a
+live listener of this build), the current and observed build ids, the absolute
+`state.json`, `heartbeat` and `listener.log` paths, the document and heartbeat
+ages, and the log's byte size with a bounded last line. Paths are printed even
+when the file is missing, so an operator knows where to look; document contents
+are never printed. Non-healthy rows also name the freshness and idle bounds in
+force. The row is stable and greppable (`state=`, `build_id=`, `observed=`,
+absolute paths), and a dead pid record of another build is debris and reads as
+`stopped`, not `wrong-build`.
+
+Exit codes: 0 when every city is `running` or `stopped` (or no city state
+exists), 1 when any city is `wedged` or `wrong-build`, and 2 when the state base
+or a city cannot be read or the provider cannot be resolved. The walk never
+aborts on one unreadable city, and one bad city never hides another's row.
+
+The check is read-only. It never writes under `D`, never creates a listener,
+and never signals a process. `--dry-run` is that same read-only path and keeps
+the fault's exit code.
+
+On a devel build with no `version+revision` identity, a listener is neither
+started nor trusted, so every city reports `stopped`/not applicable with a note
+that the provider has no build identity, and the row exits 0. It is never
+`wrong-build`. A spawn switch that is off is likewise reported as `stopped`
+with an explanatory note, not as a fault.
 
 `gc doctor --fix` removes `listener.pid`, `heartbeat` and `listener.log` only
-for a city with no live listener **and** no fresh document. It never signals a
-process and never removes `state.json`; a second run removes nothing.
+for a city with no verified live listener and no fresh document. It never
+removes or rewrites `state.json`, never signals a process, re-asks the
+classifier after the removal, and a second run removes nothing.
 
 `pack/tests/listener-live.sh` is the opt-in live check
 (`GC_REX_LISTENER_LIVE=1 REX_SESSION=session:<id>`); the deterministic driver is
