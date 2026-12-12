@@ -144,14 +144,19 @@ A document that carried any of the dropped fields rejects whole under R2.
 `ancestors` needs an empty-array normalization on the same pass. Rex omits the
 key when the pane's process has no ancestor (GCREX-31,
 [REX-CONTRACT.md](REX-CONTRACT.md) at `:90`); this contract requires it, and
-`checkProcess` (`provider/internal/listenerstate/required.go:111`) rejects its
+`checkProcess` (`provider/internal/listenerstate/required.go:141`) rejects its
 absence. The writer emits `[]` for that case: never an absent key, never
-`null`. `child` and `foreground` are projected the same way when present and stay
-`null` when the snapshot has no such process, and each `ancestors` entry is
-projected the same way. `last_exit` is not a process and keeps its own exit
-shape: `{exit_code, error?}` or `null`, copied as an exit record. A four-field
-projection of `last_exit` would drop `exit_code`, which `checkProcess`
-(`provider/internal/listenerstate/required.go:136`) requires, and the schema's
+`null`. `child` and `foreground` are projected the same way when present and
+stay `null` when the snapshot has no such process, and each `ancestors` entry
+goes through the same `project_process` (`pack/listener/listener.lua:244`), so
+an ancestor carries those four fields and nothing else.
+`pack/tests/listener-script.lua` asserts the exact key set of every projected
+ancestor; an entry written in the old `{command=…}` shape fails the
+`capture ancestor <n> keys` expectation by name. `last_exit`
+is not a process and keeps its own exit shape: `{exit_code, error?}` or
+`null`, copied as an exit record. A four-field projection of `last_exit` would
+drop `exit_code`, which `checkProcess`
+(`provider/internal/listenerstate/required.go:170`) requires, and the schema's
 `exit_info` (`testdata/listener-state/schema.v1.json:258`) permits only
 `exit_code` and `error`, so the document would reject under R2. `home` is
 copied as the string it is.
