@@ -291,7 +291,7 @@ classified as exactly one of four states:
 | `state=` | Meaning | Exit |
 | --- | --- | --- |
 | `running` | A verified live listener of this build published a readable, current-build document inside the freshness bound and keeps a heartbeat inside the idle window. | 0 |
-| `stopped` | No verified live listener: the listener was never needed, exited after idle, its pid is gone or reused, only sidecar debris is left, or spawning is switched off. | 0 |
+| `stopped` | No verified live listener: the listener was never needed, exited after idle, its pid is gone or reused, or only sidecar debris is left. | 0 |
 | `wedged` | A verified live, same-build listener exists, but the document is missing, unparsable, future-dated, older than the reader bound, or the heartbeat is missing or older than the idle window. | 1 |
 | `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's. | 1 |
 
@@ -324,8 +324,7 @@ the fault's exit code.
 On a devel build with no `version+revision` identity, a listener is neither
 started nor trusted, so every city reports `stopped`/not applicable with a note
 that the provider has no build identity, and the row exits 0. It is never
-`wrong-build`. A spawn switch that is off is likewise reported as `stopped`
-with an explanatory note, not as a fault.
+`wrong-build`.
 
 `gc doctor --fix` removes `listener.pid`, `heartbeat` and `listener.log` only
 for a city with no verified live listener and no fresh document. It never

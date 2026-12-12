@@ -217,7 +217,7 @@ The row walks every city state dir and names exactly one state per city:
 | State | Meaning | Exit |
 | --- | --- | --- |
 | `running` | A verified live listener of this build published a fresh, current-build document and keeps a heartbeat inside the idle window. | 0 |
-| `stopped` | No verified live listener: never needed, exited after idle, pid gone or reused, sidecar debris, or spawning switched off. | 0 |
+| `stopped` | No verified live listener: never needed, exited after idle, pid gone or reused, or sidecar debris. | 0 |
 | `wedged` | A verified live, same-build listener exists but its document is missing, unparsable, future-dated, older than the reader bound, or its heartbeat is missing or older than the idle window. | 1 |
 | `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's; both ids are shown. | 1 |
 

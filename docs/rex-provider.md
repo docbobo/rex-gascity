@@ -240,7 +240,7 @@ is needed) and prints one row per city with exactly one `state=` token:
 | `state=` | Meaning | Exit |
 | --- | --- | --- |
 | `running` | A verified live listener of this build published a readable, current-build document inside `GC_REX_LISTENER_MAX_AGE` and keeps a heartbeat inside `GC_REX_LISTENER_STALE_AFTER`. | 0 |
-| `stopped` | No verified live listener: never needed, exited after idle, pid gone or reused, sidecar debris, or `GC_REX_LISTENER_SPAWN` off. | 0 |
+| `stopped` | No verified live listener: never needed, exited after idle, pid gone or reused, or sidecar debris. | 0 |
 | `wedged` | A verified live, same-build listener exists but the document is missing, unparsable, future-dated, older than the reader bound, or the heartbeat is missing or older than the idle window. | 1 |
 | `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's. Both ids are shown. | 1 |
 
