@@ -229,6 +229,17 @@ and a bounded last log line. The row exits 0 when every city is `running` or
 resolved. The check writes nothing, creates no listener and signals no
 process.
 
+`GC_REX_LISTENER_MAX_AGE=0` is the one exception to the age test, and the row is
+not the reader. With the bound at `0` the provider never opens the document —
+every read goes live (`provider/internal/provider/listenerviews.go:236-238`) —
+while the row still reads it and skips only the age check
+(`provider/internal/provider/listener_doctor.go:315-324`). A verified live
+same-build listener with a heartbeat inside the idle window therefore reports
+`running` even when its valid, current-build document is an hour old. The age
+stays visible as evidence and is not a fault; the `wedged` cause "older than the
+reader bound" applies only while a positive bound is in force
+(`provider/internal/provider/listener_doctor.go:349-351`).
+
 With `GC_REX_LISTENER_SPAWN` set to `0`, `false` or `off`, spawning and
 heartbeat touching are disabled and reads go live; the city reports `stopped`
 with an explanatory note, not a fault. A devel build with no `version+revision`

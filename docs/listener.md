@@ -22,7 +22,7 @@ next read does; none of them rewrites state.
 | Variable | Value | Effect |
 | --- | --- | --- |
 | `GC_REX_LISTENER_SPAWN` | `0`, `false`, or `off` (case-insensitive) | Disables spawning and heartbeat touching. No script is started, the heartbeat is not created or refreshed, and every read is a one-shot live `rex` read. Unset, or any other value (including a typo), keeps spawning on. |
-| `GC_REX_LISTENER_MAX_AGE` | `0` | Disables serving from the document: no read accepts `state.json` and every read goes live. A positive value is a Go duration or bare seconds; the default is 3 s. |
+| `GC_REX_LISTENER_MAX_AGE` | `0` | Disables serving from the document: no read accepts `state.json` and every read goes live. A positive value is a Go duration or bare seconds; the default is 3 s. The doctor row is not a reader and keeps classifying an old document: with `0` a verified live same-build listener with a heartbeat inside the idle window still reports `running` (see [The doctor row](#the-doctor-row)). |
 | `GC_REX_LISTENER_STALE_AFTER` | bare seconds | The idle window handed to a started listener: when the heartbeat has not been touched for this long, the script exits. The spawner default is 600 s, clamped to `[60, 86400]`; a non-positive or unparseable value means the default. The script's own 30 s default applies only to a hand-run, which has no spawner to pass the value. |
 
 `GC_REX_LISTENER_SPAWN=0` stops the writer (and its heartbeat) entirely, while
@@ -255,6 +255,18 @@ classified as exactly one of four states:
 Precedence is wrong-build, then wedged, then running, then stopped. A city whose
 state cannot be read at all is not one of the four: it reports the read error
 and contributes exit 2 after the walk.
+
+The row is not the reader, and the bound it applies is the reader's
+(`GC_REX_LISTENER_MAX_AGE`). With the bound at `0` the provider never opens the
+document — every read goes live
+(`provider/internal/provider/listenerviews.go:236-238`) — while the row still
+reads it and skips only the age check
+(`provider/internal/provider/listener_doctor.go:315-324`). A verified live
+same-build listener with a heartbeat inside the idle window therefore reports
+`running` even when its valid, current-build document is an hour old. The age
+stays visible as evidence and is not a fault; the `wedged` cause "older than the
+reader bound" applies only while a positive bound is in force
+(`provider/internal/provider/listener_doctor.go:349-351`).
 
 Each city row names the evidence it inspected: the pid (and whether it is a
 live listener of this build), the current and observed build ids, the absolute
