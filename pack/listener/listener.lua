@@ -221,28 +221,37 @@ function M.run(config)
 		return true
 	end
 
-	local function text_or_null(value)
+	local function home_string(value)
 		if type(value) ~= "string" or value:match("^%s*$") ~= nil then
-			return state.null
+			return ""
 		end
 		return value
 	end
 
-	-- process_entry keeps the whole snapshot under `process`, so a restarted
-	-- listener keeps the child, foreground, ancestors and last exit without a
-	-- second read. The creator is the terminal host the block was opened from.
-	-- command_object copies a child or foreground snapshot and normalizes its
-	-- argv to an array, so the codec does not turn {"vim","x"} into an object.
-	local function command_object(value)
+	-- process_entry keeps the projected snapshot under `process`, so a
+	-- restarted listener keeps the child, foreground, ancestors and last exit
+	-- without a second read. The creator is the terminal host the block was
+	-- opened from.
+	--
+	-- R11 (docs/listener-state.md): `block.method process` is not published as
+	-- it returns. Rex's process object also carries user_id, user,
+	-- invoked_path, cwd and script, and the Go reader rejects an unknown key
+	-- (DisallowUnknownFields). project_process copies exactly the four fields
+	-- the contract stores, for child, foreground and every ancestor.
+	local process_fields = { "pid", "name", "argv0", "path" }
+	local process_defaults = { pid = 0, name = "", argv0 = "", path = "" }
+
+	local function project_process(value)
 		if type(value) ~= "table" then
 			return state.null
 		end
 		local out = {}
-		for key, item in pairs(value) do
+		for _, key in ipairs(process_fields) do
+			local item = value[key]
+			if item == nil then
+				item = process_defaults[key]
+			end
 			out[key] = item
-		end
-		if type(out.command) == "table" then
-			out.command = as_array(out.command)
 		end
 		return out
 	end
@@ -253,26 +262,41 @@ function M.run(config)
 		end
 		local ancestors = {}
 		for index, ancestor in ipairs(process.ancestors or {}) do
-			local command = ancestor.command
-			if type(command) ~= "table" then
-				command = state.null
-			else
-				command = as_array(command)
-			end
-			ancestors[index] = { command = command }
+			ancestors[index] = project_process(ancestor)
 		end
 		return {
-			child = command_object(process.child),
-			foreground = command_object(process.foreground),
+			child = project_process(process.child),
+			foreground = project_process(process.foreground),
 			ancestors = as_array(ancestors),
 			last_exit = process.last_exit or state.null,
-			home = text_or_null(process.home),
+			home = home_string(process.home),
 		}
+	end
+
+	-- block_gone reports whether a block.method process error is the server's
+	-- definitive not_found for the block. The host returns an error message
+	-- string; a session_not_found or any unrecognized message is transient, and
+	-- a transient failure must never drop a block entry (docs/listener.md).
+	local function block_gone(err)
+		if type(err) ~= "string" then
+			return false
+		end
+		if err:find("session_not_found", 1, true) then
+			return false
+		end
+		return err == "not_found" or err:find("code=not_found", 1, true) ~= nil
 	end
 
 	local function read_block(block_id)
 		local process, err = rex.block.call("com.superlogical.terminal", "process", { block_id = block_id })
 		if process == nil then
+			if block_gone(err) then
+				-- The pane is definitively gone: drop the entry so this batch
+				-- publishes the removal. The session view stays the structure
+				-- authority; this is only the early signal.
+				document.blocks[block_id] = nil
+				return true
+			end
 			rex.log("warn", "listener: block process " .. block_id .. " failed: " .. tostring(err))
 			return false
 		end
@@ -361,10 +385,12 @@ function M.run(config)
 	rex.on("terminal.child_exited", mark_blocks)
 
 	-- Heartbeat: the provider touches the file; the listener exits when it stops
-	-- being touched. An unreadable stat is not evidence of death, so the run
-	-- continues and publishes, which still proves it is alive.
-	local heartbeat_warned = false
-
+	-- being touched. A missing or unreadable file is stale by contract
+	-- (`docs/listener.md`, "How it ends"), so the run ends instead of
+	-- watching forever. The body names the provider's build id; a different id
+	-- is a listener this build must not keep publishing for, and an empty or
+	-- unrecognizable body is no claim.
+	local heartbeat_body_warned = false
 	local function heartbeat_mtime()
 		local result = rex.exec({ "stat", "-c", "%Y", config.heartbeat })
 		if result == nil or result.code ~= 0 then
@@ -376,6 +402,28 @@ function M.run(config)
 		return tonumber((result.stdout or ""):match("^%s*(%-?%d+)"))
 	end
 
+	-- heartbeat_body reads the provider's one-line build id, capped so a bogus
+	-- file cannot block or grow the read. The id shape is the one the provider
+	-- writes, `<version>+<revision>` (provider/internal/provider/listenerbuildid.go),
+	-- so a bare token such as "garbage" is not an identity claim.
+	local function heartbeat_body()
+		local file = io.open(config.heartbeat, "rb")
+		if file == nil then
+			return nil
+		end
+		local body = file:read(512)
+		file:close()
+		if type(body) ~= "string" then
+			return nil
+		end
+		local first = body:match("^[^\r\n]*") or ""
+		local token = first:match("^%s*(.-)%s*$")
+		if token == nil or token == "" or token:match("^%S+%+%S+$") == nil then
+			return nil
+		end
+		return token
+	end
+
 	local seeded = seed()
 	if seeded then
 		publish()
@@ -384,19 +432,33 @@ function M.run(config)
 	rex.every(config.tick_ms / 1000, function()
 		local mtime = heartbeat_mtime()
 		if mtime == nil then
-			if not heartbeat_warned then
-				heartbeat_warned = true
-				rex.log("warn", "listener: the provider heartbeat could not be read; keeping the listener up")
-			end
-		elseif os.time() - mtime > config.stale_after then
-			rex.log("warn", "listener: the provider heartbeat is stale; exiting")
-			rex.stop(3)
+			rex.log("warn", "listener: the provider heartbeat is missing or unreadable; exiting")
+			rex.stop(0)
 			return
+		end
+		if os.time() - mtime > config.stale_after then
+			rex.log("warn", "listener: the provider heartbeat is stale; exiting")
+			rex.stop(0)
+			return
+		else
+			local body = heartbeat_body()
+			if body ~= nil and body ~= config.build_id then
+				if not heartbeat_body_warned then
+					heartbeat_body_warned = true
+					rex.log("warn", "listener: the provider heartbeat names build " .. body .. "; exiting")
+				end
+				rex.stop(0)
+				return
+			end
 		end
 		if not seeded then
 			seeded = seed()
 		end
-		publish()
+		-- A failed seed retries on the next tick; an empty document is never
+		-- published, because it would claim a city with no sessions.
+		if seeded then
+			publish()
+		end
 	end)
 end
 

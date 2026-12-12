@@ -42,13 +42,17 @@ func observationSnapshotProvider(t *testing.T) (*observationClient, *Provider, B
 	session.Revision = 1
 
 	st.Sessions[string(bd.SessionID)] = session
+	// The block is settled (R12): read at least listenerProcessSettle before the
+	// publish, so the accepted document may answer the read ops without a live
+	// process read.
+	published := time.Now().UTC()
+	st.PublishedAt = published
 	st.Blocks[string(bd.BlockID)] = listenerstate.Block{
-		ReadAt: time.Now().UTC(),
+		ReadAt: published.Add(-listenerProcessSettle),
 		Process: listenerstate.Process{
 			Foreground: &listenerstate.ProcInfo{PID: 4100, Name: "claude", Argv0: "claude", Path: "/bin/claude"},
 		},
 	}
-	st.PublishedAt = time.Now().UTC()
 	writeListenerJSON(t, dir, st)
 	return client, p, bd, dir
 }
@@ -266,13 +270,17 @@ func TestObservationAnswerEquivalence(t *testing.T) {
 				session := st.Sessions[string(bd.SessionID)]
 				session.Revision = 1
 				st.Sessions[string(bd.SessionID)] = session
+				// Settle the block (R12) so the document, not the settle rule,
+				// is what keeps this fixture's read live-free: read_at is a
+				// full listenerProcessSettle before published_at.
+				published := time.Now().UTC()
+				st.PublishedAt = published
 				st.Blocks[string(bd.BlockID)] = listenerstate.Block{
-					ReadAt: time.Now().UTC(),
+					ReadAt: published.Add(-listenerProcessSettle),
 					Process: listenerstate.Process{
 						Foreground: &listenerstate.ProcInfo{PID: 4100, Name: "claude", Argv0: "claude", Path: "/bin/claude"},
 					},
 				}
-				st.PublishedAt = time.Now().UTC()
 				writeListenerJSON(t, dir, st)
 			} else if tt.prepare != nil {
 				maxAge = tt.prepare(t, dir)

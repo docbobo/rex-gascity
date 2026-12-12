@@ -40,6 +40,40 @@ local function err(message)
 	return nil, "listener-state: " .. message
 end
 
+-- utf8_char(cp) -> the UTF-8 bytes for one Unicode scalar value. Lua 5.1 has
+-- no utf8 library and no string.pack, so the escape decoder builds the bytes.
+local function utf8_char(cp)
+	if cp < 0x80 then
+		return string.char(cp)
+	elseif cp < 0x800 then
+		return string.char(0xc0 + math.floor(cp / 0x40), 0x80 + cp % 0x40)
+	elseif cp < 0x10000 then
+		return string.char(
+			0xe0 + math.floor(cp / 0x1000),
+			0x80 + math.floor(cp / 0x40) % 0x40,
+			0x80 + cp % 0x40
+		)
+	end
+	return string.char(
+		0xf0 + math.floor(cp / 0x40000),
+		0x80 + math.floor(cp / 0x1000) % 0x40,
+		0x80 + math.floor(cp / 0x40) % 0x40,
+		0x80 + cp % 0x40
+	)
+end
+
+-- hex_unit(text, at) -> code, or nil when the four bytes after the `\u` at
+-- `at` are not four hex digits. It validates the digits itself, because
+-- tonumber(s, 16) accepts a sign and whitespace, so a malformed unit must not
+-- reach it.
+local function hex_unit(text, at)
+	local hex = text:sub(at + 2, at + 5)
+	if #hex ~= 4 or hex:find("%X") then
+		return nil
+	end
+	return tonumber(hex, 16)
+end
+
 -- decode(text) -> value, err. Returns nil, err for any invalid document; it
 -- never returns the part it read first.
 function M.decode(text)
@@ -79,13 +113,29 @@ function M.decode(text)
 			elseif c == "\\" then
 				local e = text:sub(i + 1, i + 1)
 				if e == "u" then
-					local hex = text:sub(i + 2, i + 5)
-					local code = tonumber(hex, 16)
-					if code == nil or #hex ~= 4 then
+					-- A \uXXXX escape names a Unicode scalar value. Decode it to
+					-- UTF-8: the contract does not restrict strings to ASCII.
+					local code = hex_unit(text, i)
+					if code == nil then
 						bad("bad unicode escape")
 					end
-					-- The contract's strings are ASCII; encode the low byte.
-					out[#out + 1] = string.char(code % 256)
+					if code >= 0xdc00 and code <= 0xdfff then
+						bad("lone low surrogate in a unicode escape")
+					end
+					if code >= 0xd800 and code <= 0xdbff then
+						-- A high surrogate is only a scalar value paired with the
+						-- low surrogate that follows it.
+						if text:sub(i + 6, i + 7) ~= "\\u" then
+							bad("high surrogate without a low surrogate")
+						end
+						local low = hex_unit(text, i + 6)
+						if low == nil or low < 0xdc00 or low > 0xdfff then
+							bad("high surrogate without a low surrogate")
+						end
+						code = 0x10000 + (code - 0xd800) * 0x400 + (low - 0xdc00)
+						i = i + 6
+					end
+					out[#out + 1] = utf8_char(code)
 					i = i + 6
 				else
 					local map = {

@@ -161,14 +161,19 @@ func TestListenerSnapshotUnknownSessionIsNotFound(t *testing.T) {
 	}
 }
 
-// TestListenerSnapshotRunningLife pins the report/decision split (plan D1): only
-// a snapshot that says the program is running is answered, and everything else
-// falls through to the caller's live read.
+// TestListenerSnapshotRunningLife pins the report/decision split (plan D1) and
+// the settle rule (R12): only a running snapshot at least listenerProcessSettle
+// older than the document's published_at is answered, and everything else falls
+// through to the caller's live read.
 func TestListenerSnapshotRunningLife(t *testing.T) {
 	const (
 		sid   = rex.SessionID("session:acme")
 		block = rex.BlockID("rex-b-0001")
 	)
+	// Both stamps are the writer's: a whole-second publish with the block read
+	// before it. The table varies only the delta between them.
+	published := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	settled := published.Add(-listenerProcessSettle)
 	running := listenerstate.Process{
 		Foreground: &listenerstate.ProcInfo{PID: 4100, Name: "pi", Argv0: "pi", Path: "/home/shady/.local/bin/pi"},
 		Ancestors: []listenerstate.ProcInfo{
@@ -181,20 +186,25 @@ func TestListenerSnapshotRunningLife(t *testing.T) {
 
 	tests := []struct {
 		name     string
+		readAt   time.Time
 		process  listenerstate.Process
 		wantOK   bool
 		wantStat paneLifeState
 	}{
-		{name: "running", process: running, wantOK: true, wantStat: paneRunning},
-		{name: "exited", process: exited, wantOK: false},
-		{name: "empty snapshot", process: empty, wantOK: false},
+		{name: "settled exactly at the bound", readAt: settled, process: running, wantOK: true, wantStat: paneRunning},
+		{name: "settled with margin", readAt: settled.Add(-time.Second), process: running, wantOK: true, wantStat: paneRunning},
+		{name: "fresh one nanosecond short", readAt: settled.Add(time.Nanosecond), process: running, wantOK: false},
+		{name: "fresh same instant", readAt: published, process: running, wantOK: false},
+		{name: "settled last exit", readAt: settled, process: exited, wantOK: false},
+		{name: "settled empty process", readAt: settled, process: empty, wantOK: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			st := listenerstate.State{
-				Schema: listenerstate.SchemaV1,
+				Schema:      listenerstate.SchemaV1,
+				PublishedAt: published,
 				Blocks: map[string]listenerstate.Block{
-					string(block): {Process: tt.process},
+					string(block): {ReadAt: tt.readAt, Process: tt.process},
 				},
 			}
 			life, ok := (&listenerSnapshot{st: st}).runningLife(sid, block)
@@ -220,7 +230,8 @@ func TestListenerSnapshotRunningLife(t *testing.T) {
 	}
 
 	t.Run("absent block", func(t *testing.T) {
-		if _, ok := (&listenerSnapshot{st: listenerstate.State{}}).runningLife(sid, block); ok {
+		st := listenerstate.State{Schema: listenerstate.SchemaV1, PublishedAt: published}
+		if _, ok := (&listenerSnapshot{st: st}).runningLife(sid, block); ok {
 			t.Fatal("runningLife answered for a block the document does not hold")
 		}
 	})

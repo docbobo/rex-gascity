@@ -29,6 +29,9 @@ func (p *Provider) IsAttached(ctx context.Context, name string) (bool, error) {
 	if !ok {
 		return false, nil
 	}
+	// The read resolved the session this city holds: if no fresh document
+	// answers it, start the listener for exactly that session (D7, REQ-001).
+	p.maybeSpawnListener(ctx, binding.SessionID)
 	return p.attached(ctx, binding, views)
 }
 

@@ -161,11 +161,19 @@ and the parser cannot drift from this procedure.
 value — older, newer, absent — rejects the whole file. A future `v2` is
 rejected by a v1 reader; it is not partially understood.
 
-**R2 — Well-formedness.** Invalid JSON, a truncated document, a non-object root,
-an unknown key, or a missing required key rejects the whole file. No partial
-state is returned: the parser yields either an empty state and an error, or a
-fully populated state. A missing key is not the same as a present zero value, so
-presence is checked, not inferred from a decoded default.
+**R2 — Well-formedness.** Invalid JSON, a truncated document, a non-object
+root, an unknown key, or a missing required key rejects the whole file. No
+partial state is returned: the parser yields either an empty state and an
+error, or a fully populated state. A missing key is not the same as a present
+zero value, so presence is checked, not inferred from a decoded default.
+Strings are UTF-8, not ASCII: a `\uXXXX` escape decodes to the UTF-8 bytes of
+its Unicode scalar value, surrogate pairs included, and an escape that names
+no scalar value — a lone surrogate, a truncated unit, a non-hex digit — is
+malformed JSON and rejects the file. A declared scalar is checked too: `null`
+where the schema declares a string or an integer, an empty string where it
+declares `minLength: 1`, and a `pid` below `0` all reject the whole file.
+`null` is accepted only for `child`, `foreground` and `last_exit`, the three
+process fields the schema declares nullable.
 
 **R3 — Freshness.** A `published_at` older than the bound is "no listener".
 The default bound is 3 s, because the listener republishes every 1–2 s.
@@ -176,7 +184,9 @@ direction.
 
 **R4 — Build id.** `build_id` must equal the reading binary's own build id
 (version plus VCS revision). A mismatch is "no listener"; the listener ticket
-also retires the old script.
+also retires the old script. The running script obeys the same id: when the
+heartbeat body names another build it exits 0 after one warning and publishes
+nothing further (`docs/listener.md`, "The heartbeat").
 
 **R5 — Fallback is invisible.** Every rejection above means "read live exactly
 as today". No rejection reaches the user as an error. The provider logs one line
@@ -209,6 +219,18 @@ exactly `pid`, `name`, `argv0` and `path`, and `ancestors` is present as an
 array, empty when Rex omitted it. Any other process field rejects the whole
 file under R2.
 
+**R12 — Reader settle rule.** A running block entry may answer a read op only
+when `published_at - read_at >= 1500 ms`. A smaller or negative delta answers
+nothing, so the reader goes live. Both stamps are the writer's, so no provider
+clock moves the boundary. The 1500 ms bound covers the 50 ms coalescer, the read
+and publish margin, and the writer's whole-second stamp granularity: a fresh
+read that crosses a second boundary already shows a one-second delta, which is
+why the requirements' 250 ms proposal was rejected. A missing block, a
+`last_exit` and an empty process snapshot still answer nothing, and the document
+still never answers dead. The limit is timestamp-only: a forward clock step can
+widen trust to the batch that just ran, and ordering a snapshot against the
+event stream would need a generation the document intentionally lacks.
+
 ## Publishing
 
 The listener writes `D/listener/state.json` by creating a temporary file in the
@@ -227,10 +249,11 @@ consult the document (ADR-0044, `Provider.readObservationViews` in
 `provider/internal/provider/listenerviews.go`). They answer their `session.view`
 structure from it and a pane's liveness only when the document last saw that
 program running. A missing block, a `last_exit`, or an empty process snapshot
-answers nothing, so the op reads live. The document may therefore say "alive"
-for the freshness bound, but it may never say "dead"; `R7` is what makes that
-safe, and `R6` is what keeps a launch or a kill on a live read (`Start`'s
-already-running pre-check included).
+answers nothing, so the op reads live. A block the writer re-read inside the
+settle bound answers nothing too, so a just-changed block goes live (`R12`). The
+document may therefore say "alive" for the freshness bound, but it may never say
+"dead"; `R7` is what makes that safe, and `R6` is what keeps a launch or a kill
+on a live read (`Start`'s already-running pre-check included).
 
 Three reads stay live even for those ops, because the document holds none of
 them: `session.list_clients` for `is-attached`, `block.format` and the

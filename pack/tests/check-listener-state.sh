@@ -48,8 +48,14 @@ driver=$repo/pack/tests/listener-script.lua
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/listener-script.XXXXXX")
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 mkdir -p "$scratch/listener"
+# A state directory whose temporary path is a non-empty directory: the
+# listener's publish cannot open it, and its error cleanup cannot remove it,
+# which is how the driver exercises a permanently failing publish.
+mkdir -p "$scratch/frozen/listener/state.json.tmp"
+: > "$scratch/frozen/listener/state.json.tmp/keep"
 GC_LISTENER_SCRIPT_TMP=$scratch
-export GC_LISTENER_SCRIPT_TMP
+GC_LISTENER_CAPTURE=$scratch/captured-state.json
+export GC_LISTENER_SCRIPT_TMP GC_LISTENER_CAPTURE
 
 run_driver() {
 	GC_LISTENER_SCRIPT_TMP=$scratch "$@" || exit 1
@@ -73,6 +79,20 @@ if [ "$driver_ran" -eq 0 ]; then
 		run_driver rex do "$driver"
 		echo "check-listener-state: ran the codec and the driver under rex do"
 		driver_ran=1
+	fi
+fi
+
+# The driver saves the document it published after the projection assertions.
+# Parse it with the real Go reader when Go is available, so the writer and the
+# reader are checked against each other rather than only against the fixture.
+if [ "$driver_ran" -eq 1 ]; then
+	if [ -f "$GC_LISTENER_CAPTURE" ] && command -v go >/dev/null 2>&1; then
+		(cd "$repo/provider" && go test ./internal/listenerstate \
+			-run '^TestCapturedDocument$' -count=1) || exit 1
+		echo "check-listener-state: captured document passed listenerstate.Parse"
+	elif [ ! -f "$GC_LISTENER_CAPTURE" ]; then
+		echo "check-listener-state: the listener driver did not capture a document" >&2
+		exit 1
 	fi
 fi
 

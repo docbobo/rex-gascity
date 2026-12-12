@@ -112,6 +112,7 @@ local function new_host(options)
 		dirs = options.dirs or {},
 		heartbeat_mtime = options.heartbeat_mtime,
 		stat_style = options.stat_style,
+		block_errors = options.block_errors or {},
 	}
 	local real_exec = options.exec
 
@@ -159,6 +160,10 @@ local function new_host(options)
 		}
 		if method ~= "process" then
 			return nil, "unknown block method " .. tostring(method)
+		end
+		local injected = host.block_errors[args and args.block_id]
+		if injected ~= nil then
+			return nil, injected
 		end
 		local snapshot = host.processes[args and args.block_id]
 		if snapshot == nil then
@@ -493,8 +498,10 @@ do
 	pass("removal: a closed window disappears on re-read")
 end
 
--- (d) Process capture: every named field survives verbatim, a child and a
--- foreground are objects, and a blank home becomes null rather than "".
+-- (d) Process capture: the writer projects Rex's process object down to
+-- exactly pid, name, argv0 and path, a child and a foreground are objects, and
+-- home stays a string (blank becomes ""). An unprojected snapshot (user_id,
+-- user, invoked_path, cwd, script, command) must fail the key assertions.
 local capture_views = {
 	["rex-s-0001"] = make_view(3, {
 		make_window("win-1", "main", {
@@ -504,16 +511,36 @@ local capture_views = {
 		}),
 	}),
 }
+local process_info_keys = "argv0,name,path,pid"
 local capture_processes = {
 	b1 = make_process({
-		child = { command = { "vim", "notes.md" }, pid = 41 },
-		foreground = { command = { "vim", "notes.md" }, pgid = 41 },
-		ancestors = { { command = { "-bash" } }, { command = { "ssh", "host" } } },
+		child = {
+			command = { "vim", "notes.md" }, pid = 41, name = "vim", argv0 = "vim",
+			path = "/usr/bin/vim", user_id = 1000, user = "shady",
+			invoked_path = "/usr/bin/vim", cwd = "/home/shady", script = "/tmp/notes.md",
+		},
+		foreground = {
+			command = { "vim", "notes.md" }, pgid = 41, pid = 40, name = "vim", argv0 = "vim",
+			path = "/usr/bin/vim", user_id = 1000, user = "shady",
+			invoked_path = "/usr/bin/vim", cwd = "/home/shady",
+		},
+		ancestors = {
+			{
+				command = { "-bash" }, pid = 39, name = "bash", argv0 = "-bash",
+				path = "/bin/bash", user_id = 1000, user = "shady",
+				invoked_path = "/bin/bash", cwd = "/home/shady",
+			},
+			{
+				command = { "ssh", "host" }, pid = 38, name = "ssh", argv0 = "ssh",
+				path = "/usr/bin/ssh", user_id = 1000, user = "shady",
+				invoked_path = "/usr/bin/ssh", cwd = "/home/shady",
+			},
+		},
 	}),
 	b2 = make_process({
-		last_exit = { code = 3, signal = 0, at = "2026-12-08T13:00:00.000Z" },
+		last_exit = { exit_code = 3, error = "signal: killed" },
 	}),
-	b3 = make_process({ home = "" }),
+	b3 = make_process({ home = "   " }),
 }
 local capture_host = start(config, {
 	views = capture_views,
@@ -521,26 +548,45 @@ local capture_host = start(config, {
 	dirs = { [tmp] = true },
 })
 do
-	local captured = snapshot(capture_host, config)
+	local captured, captured_text = snapshot(capture_host, config)
 	expect("capture block keys", keys(captured.blocks), "b1,b2,b3")
 	local one = captured.blocks.b1.process
 	expect("capture process keys", keys(one), "ancestors,child,foreground,home,last_exit")
-	expect("capture child command", one.child.command[1], "vim")
-	expect("capture foreground pid", one.foreground.pgid, 41)
+	expect("capture child keys", keys(one.child), process_info_keys)
+	expect("capture child pid", one.child.pid, 41)
+	expect("capture child name", one.child.name, "vim")
+	expect("capture child argv0", one.child.argv0, "vim")
+	expect("capture child path", one.child.path, "/usr/bin/vim")
+	expect("capture foreground keys", keys(one.foreground), process_info_keys)
+	expect("capture foreground pid", one.foreground.pid, 40)
 	expect("capture ancestor count", #one.ancestors, 2)
-	expect("capture ancestor command", one.ancestors[2].command[1], "ssh")
+	for index, ancestor in ipairs(one.ancestors) do
+		expect("capture ancestor " .. index .. " keys", keys(ancestor), process_info_keys)
+	end
+	expect("capture ancestor argv0", one.ancestors[2].argv0, "ssh")
+	expect("capture ancestor path", one.ancestors[2].path, "/usr/bin/ssh")
 	expect("capture home", one.home, "/home/shady")
-	expect("capture last exit", captured.blocks.b2.process.last_exit.code, 3)
-	expect("capture blank home", state.is_null(captured.blocks.b3.process.home), true)
+	expect("capture last exit", captured.blocks.b2.process.last_exit.exit_code, 3)
+	expect("capture blank home", captured.blocks.b3.process.home, "")
 	expect("capture blank home ancestors", #captured.blocks.b3.process.ancestors, 0)
 	expect("capture block reads", counts(capture_host, "block.process"), 3)
 	expect("capture publish", capture_host.publishes, 1)
-	pass("capture: whole process snapshot, nullable fields")
+	local capture_path = os.getenv("GC_LISTENER_CAPTURE")
+	if capture_path ~= nil and capture_path ~= "" then
+		local out = assert(io.open(capture_path, "wb"))
+		out:write(captured_text)
+		out:close()
+	end
+	pass("capture: projected process objects, string home")
 end
 
 -- (f) One block's event re-reads that block and nothing else.
 do
-	capture_processes.b2 = make_process({ foreground = { command = { "tail", "-f", "log" } } })
+	capture_processes.b2 = make_process({ foreground = {
+		command = { "tail", "-f", "log" }, pid = 50, name = "tail", argv0 = "tail",
+		path = "/usr/bin/tail", user_id = 1000, user = "shady", invoked_path = "/usr/bin/tail",
+		cwd = "/home/shady",
+	} })
 	clear_calls(capture_host)
 	capture_host.publishes = 0
 	capture_host.fire("terminal.process_changed", { block_id = "b2" })
@@ -550,7 +596,8 @@ do
 	expect("block event session reads", counts(capture_host, "session.view"), 0)
 	expect("block event publishes", capture_host.publishes, 1)
 	local captured = snapshot(capture_host, config)
-	expect("block event applied", captured.blocks.b2.process.foreground.command[1], "tail")
+	expect("block event applied", captured.blocks.b2.process.foreground.argv0, "tail")
+	expect("block event keys", keys(captured.blocks.b2.process.foreground), process_info_keys)
 	pass("blocks: one event, one block re-read, one publish")
 end
 
@@ -588,35 +635,44 @@ do
 	pass("tick: republishes unchanged state and advances published_at")
 end
 
--- (i) A stale heartbeat ends the run with exit 3 and does not publish again.
+-- (i) A stale heartbeat ends the run with exit 0 and does not publish again.
 do
 	local tick_host = heartbeat_host({ heartbeat_mtime = clock - 31 })
 	snapshot(tick_host, config)
 	local before = snapshot(tick_host, config).published_at
 	tick_host.publishes = 0
 	advance(tick_host, 1.5)
-	expect("stale heartbeat stop", tick_host.stopped, 3)
+	expect("stale heartbeat stop", tick_host.stopped, 0)
 	expect("stale heartbeat publish", tick_host.publishes, 0)
 	expect("stale heartbeat published_at", snapshot(tick_host, config).published_at, before)
-	pass("heartbeat: staleness exits 3 without publishing")
-end
-
--- (j) A heartbeat the host cannot read never ends the run: three ticks, one
--- warning, and no stop.
-do
-	local tick_host = heartbeat_host({})
-	tick_host.publishes = 0
-	advance(tick_host, 4.5)
-	expect("unreadable heartbeat stop", tick_host.stopped, nil)
-	expect("unreadable heartbeat publishes", tick_host.publishes, 3)
-	local warned = false
+	local warnings = 0
 	for _, line in ipairs(tick_host.logs) do
 		if line:find("heartbeat", 1, true) then
-			warned = true
+			warnings = warnings + 1
 		end
 	end
-	expect("unreadable heartbeat warned", warned, true)
-	pass("heartbeat: unreadable stat keeps the listener up")
+	expect("stale heartbeat warnings", warnings, 1)
+	pass("heartbeat: staleness exits 0 without publishing")
+end
+
+-- (j) A heartbeat the host cannot read is stale by contract: one warning line,
+-- exit 0, and no publish after it.
+do
+	local tick_host = heartbeat_host({})
+	local before = snapshot(tick_host, config).published_at
+	tick_host.publishes = 0
+	advance(tick_host, 3)
+	expect("missing heartbeat stop", tick_host.stopped, 0)
+	expect("missing heartbeat publish", tick_host.publishes, 0)
+	expect("missing heartbeat published_at", snapshot(tick_host, config).published_at, before)
+	local warnings = 0
+	for _, line in ipairs(tick_host.logs) do
+		if line:find("heartbeat", 1, true) then
+			warnings = warnings + 1
+		end
+	end
+	expect("missing heartbeat warnings", warnings, 1)
+	pass("heartbeat: a missing heartbeat exits 0 after one warning")
 end
 
 -- (l) BSD stat spells mtime differently; the fallback must read it.
@@ -647,23 +703,470 @@ do
 	pass("tick: event publishes do not move the tick")
 end
 
--- (o) A failed seed leaves the file absent, then the next tick publishes an
--- empty document rather than exiting.
+-- (o) A failed seed publishes nothing; the next tick retries and publishes the
+-- complete document once the view is available.
 do
 	os.remove(state_path(config))
-	local tick_host = start(config, { views = {}, dirs = { [tmp] = true } })
+	local retry_host = start(config, {
+		views = {},
+		heartbeat_mtime = clock,
+		dirs = { [tmp] = true },
+	})
+	retry_host.publishes = 0
+	advance(retry_host, 1.5)
 	local missing = io.open(state_path(config), "rb")
 	if missing ~= nil then
 		missing:close()
-		fail("a failed seed still wrote a state file")
+		fail("a failed seed published an empty document")
 	end
+	expect("failed seed publishes nothing", retry_host.publishes, 0)
+	retry_host.views["rex-s-0001"] = make_view(4, { seed_windows[1] })
+	advance(retry_host, 1.5)
+	expect("recovered seed publishes", retry_host.publishes, 1)
+	local document = snapshot(retry_host, config)
+	expect("recovered seed session keys", keys(document.sessions), "rex-s-0001")
+	expect("recovered seed stopped", retry_host.stopped, nil)
+	pass("seed: a failed seed retries without publishing an empty document")
+end
+
+-- (m) A publish that cannot write its temporary file leaves no file behind,
+-- logs a warning and keeps the run alive.
+do
+	local frozen = tmp .. "/frozen"
+	local frozen_config = {
+		session = config.session,
+		state_dir = frozen,
+		heartbeat = frozen .. "/heartbeat",
+		build_id = config.build_id,
+		tick_ms = config.tick_ms,
+		stale_after = config.stale_after,
+	}
+	local frozen_host = start(frozen_config, {
+		views = { ["rex-s-0001"] = make_view(1, { seed_windows[1] }) },
+		processes = seed_processes,
+		heartbeat_mtime = clock,
+		dirs = { [frozen] = true },
+	})
+	frozen_host.fire("session_view_changed", { session_id = "rex-s-0001", revision = 2 })
+	advance(frozen_host, 3)
+	expect("blocked publish stops", frozen_host.stopped, nil)
+	local exists = io.open(frozen .. "/listener/state.json", "rb")
+	if exists ~= nil then
+		exists:close()
+		fail("a blocked publish created a state file")
+	end
+	local warned = false
+	for _, line in ipairs(frozen_host.logs) do
+		if line:find("publish failed", 1, true) then
+			warned = true
+		end
+	end
+	expect("blocked publish warned", warned, true)
+	pass("publish: a failed publish warns and keeps the run alive")
+end
+
+-- (k) The document the listener writes has the same key sets as the committed
+-- fixture: a schema change in either one has to change this case.
+local function first_entry(t)
+	local names = {}
+	for name in pairs(t) do
+		names[#names + 1] = name
+	end
+	table.sort(names)
+	return t[names[1]]
+end
+
+-- A view and process set that earlier cases have not rewritten.
+local function fresh_options()
+	return {
+		views = {
+			["rex-s-0001"] = make_view(7, {
+				make_window("win-1", "main", { make_block("b1", "shell"), make_block("b2", "logs") }),
+			}),
+		},
+		processes = { b1 = make_process(), b2 = make_process() },
+		heartbeat_mtime = clock,
+		dirs = { [tmp] = true },
+	}
+end
+
+do
+	local fixture = assert(state.decode(read(repo .. "/testdata/listener-state/state.v1.json")))
+	local shape_host = start(config, fresh_options())
+	local doc = snapshot(shape_host, config)
+	expect("fixture envelope keys", keys(doc), keys(fixture))
+	local session = doc.sessions["rex-s-0001"]
+	local fixture_session = fixture.sessions["rex-s-0001"]
+	if session == nil or fixture_session == nil then
+		fail("fixture comparison: the configured session is missing on one side")
+	end
+	expect("fixture session keys", keys(session), keys(fixture_session))
+	expect("fixture window keys", keys(session.windows[1]), keys(fixture_session.windows[1]))
+	expect("fixture layer keys", keys(session.windows[1].layers[1]), keys(fixture_session.windows[1].layers[1]))
+	expect("fixture block ref keys", keys(session.windows[1].layers[1].blocks[1]), keys(fixture_session.windows[1].layers[1].blocks[1]))
+	local entry = first_entry(doc.blocks)
+	local fixture_entry = first_entry(fixture.blocks)
+	expect("fixture block keys", keys(entry), keys(fixture_entry))
+	expect("fixture process keys", keys(entry.process), keys(fixture_entry.process))
+	pass("fixture: envelope, session and block key sets match state.v1.json")
+end
+
+-- (p) A publish is a rename: the temporary file is gone afterwards, after the
+-- seed publish and after a tick publish.
+do
+	local tmp_path = config.state_dir .. "/listener/state.json.tmp"
+	local shape_host = start(config, fresh_options())
+	local function no_temp(label)
+		local leftover = io.open(tmp_path, "rb")
+		if leftover ~= nil then
+			leftover:close()
+			fail(label .. " left state.json.tmp behind")
+		end
+	end
+	no_temp("the seed publish")
+	shape_host.heartbeat_mtime = clock
+	advance(shape_host, 1.5)
+	no_temp("a tick publish")
+	pass("publish: no state.json.tmp survives a publish")
+end
+
+-- (q) Once the run ends the last document stays as it was: it still decodes
+-- and published_at does not move, even though the wall clock moves on.
+do
+	local frozen_config = {
+		session = config.session,
+		state_dir = config.state_dir,
+		heartbeat = config.heartbeat,
+		build_id = config.build_id,
+		tick_ms = config.tick_ms,
+		stale_after = config.stale_after,
+	}
+	local stop_host = start(frozen_config, fresh_options())
+	local before_text = read(state_path(frozen_config))
+	local before = snapshot(stop_host, frozen_config).published_at
+	-- The provider stops touching the heartbeat, so the next tick ends the run.
+	stop_host.heartbeat_mtime = clock - 31
+	advance(stop_host, 1.5)
+	expect("stopped exit code", stop_host.stopped, 0)
+	advance(stop_host, 60)
+	local after, after_text = snapshot(stop_host, frozen_config)
+	expect("stopped published_at", after.published_at, before)
+	if after_text ~= before_text then
+		fail("a stopped listener rewrote the document")
+	end
+	pass("stop: a stopped listener leaves the last document untouched")
+end
+
+-- ---------------------------------------------------------------------------
+-- The heartbeat body names the provider's build id (BR-2, BR-3).
+
+local function write_heartbeat(body)
+	local file, err = io.open(config.heartbeat, "wb")
+	if file == nil then
+		fail("cannot write the heartbeat: " .. tostring(err))
+	end
+	file:write(body)
+	file:close()
+end
+
+local function count_logs(host, needle)
+	local total = 0
+	for _, line in ipairs(host.logs) do
+		if line:find(needle, 1, true) then
+			total = total + 1
+		end
+	end
+	return total
+end
+
+-- (u) A body naming this build keeps the listener running and publishing.
+do
+	write_heartbeat(config.build_id .. "\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
 	tick_host.publishes = 0
 	advance(tick_host, 1.5)
-	expect("failed seed tick publishes", tick_host.publishes, 1)
-	local document = snapshot(tick_host, config)
-	expect("failed seed sessions", keys(document.sessions), "")
-	expect("failed seed stopped", tick_host.stopped, nil)
-	pass("seed: a failed seed retries on the next tick")
+	expect("same-id body stop", tick_host.stopped, nil)
+	expect("same-id body publishes", tick_host.publishes, 1)
+	os.remove(config.heartbeat)
+	pass("heartbeat: a same-id body keeps publishing")
+end
+
+-- (v) A body naming another build exits 0 after one warning and freezes the
+-- last document (BR-2).
+do
+	write_heartbeat("2026.12.09+foreign\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
+	local before = snapshot(tick_host, config).published_at
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("foreign-id body stop", tick_host.stopped, 0)
+	expect("foreign-id body publishes", tick_host.publishes, 0)
+	expect("foreign-id body published_at", snapshot(tick_host, config).published_at, before)
+	expect("foreign-id body warnings", count_logs(tick_host, "build"), 1)
+	os.remove(config.heartbeat)
+	pass("heartbeat: a foreign build id exits 0 with one warning")
+end
+
+-- (w) An empty body is not an identity claim (BR-3).
+do
+	write_heartbeat("\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("empty body stop", tick_host.stopped, nil)
+	expect("empty body publishes", tick_host.publishes, 1)
+	os.remove(config.heartbeat)
+	pass("heartbeat: an empty body keeps the listener up")
+end
+
+-- (x) A body that is not a build id is not an identity claim (BR-3).
+do
+	write_heartbeat("garbage\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() })
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("unparseable body stop", tick_host.stopped, nil)
+	expect("unparseable body publishes", tick_host.publishes, 1)
+	os.remove(config.heartbeat)
+	pass("heartbeat: an unparseable body keeps the listener up")
+end
+
+-- (y) The mtime staleness rule keeps its priority over a foreign body.
+do
+	write_heartbeat("2026.12.09+foreign\n")
+	local tick_host = heartbeat_host({ heartbeat_mtime = os.time() - 31 })
+	tick_host.publishes = 0
+	advance(tick_host, 1.5)
+	expect("stale foreign stop", tick_host.stopped, 0)
+	expect("stale foreign publishes", tick_host.publishes, 0)
+	expect("stale foreign stale warning", count_logs(tick_host, "stale"), 1)
+	expect("stale foreign body warning", count_logs(tick_host, "names build"), 0)
+	os.remove(config.heartbeat)
+	pass("heartbeat: staleness still wins over a foreign body")
+end
+
+-- ---------------------------------------------------------------------------
+-- Writer publishes a definitively gone block (AC-1, AC-3): a storm in one
+-- coalesced batch, a definitive not_found, and a transient failure.
+
+-- expect_process_info compares one projected process object with the fake live
+-- snapshot. The writer projects exactly pid, name, argv0 and path; an absent
+-- object is state.null.
+local function expect_process_info(label, got, want)
+	if want == nil then
+		expect(label, got, state.null)
+		return
+	end
+	if got == state.null or type(got) ~= "table" then
+		fail(label .. ": got no process object, want one")
+	end
+	for _, field in ipairs({ "pid", "name", "argv0", "path" }) do
+		local value = want[field]
+		if value == nil then
+			value = ({ pid = 0, name = "", argv0 = "", path = "" })[field]
+		end
+		expect(label .. "." .. field, got[field], value)
+	end
+end
+
+-- expect_block compares a published block entry with the fake live process for
+-- that block. A nil fake process means the block is definitively gone and the
+-- document must have no entry.
+local function expect_block(label, entry, live)
+	if live == nil then
+		if entry ~= nil then
+			fail(label .. ": the document still lists a gone block")
+		end
+		return
+	end
+	if entry == nil then
+		fail(label .. ": the document lost a live block")
+	end
+	local process = entry.process
+	if process == state.null or type(process) ~= "table" then
+		fail(label .. ": the published process is not an object")
+	end
+	expect_process_info(label .. " child", process.child, live.child)
+	expect_process_info(label .. " foreground", process.foreground, live.foreground)
+	local ancestors = live.ancestors or {}
+	expect(label .. " ancestors", #process.ancestors, #ancestors)
+	for index = 1, #ancestors do
+		expect_process_info(label .. " ancestor " .. index, process.ancestors[index], ancestors[index])
+	end
+	if live.last_exit == nil then
+		expect(label .. " last_exit", process.last_exit, state.null)
+	else
+		expect(label .. " last_exit code", process.last_exit.exit_code, live.last_exit.exit_code)
+	end
+end
+
+-- (g2) A 50-block storm: every dirty block is re-read once in one batch and the
+-- published document equals the fake live state. A subset carries last_exit and
+-- another subset is gone from the process answer while its block stays in the
+-- view, so the entry is removed without the session view changing.
+do
+	local storm_refs = {}
+	local storm_processes = {}
+	for index = 1, 50 do
+		local block_id = string.format("s%02d", index)
+		storm_refs[index] = make_block(block_id, "storm-" .. index)
+		storm_processes[block_id] = make_process({
+			child = { pid = 1000 + index, name = "bash", argv0 = "bash", path = "/bin/bash" },
+			foreground = { pid = 2000 + index, name = "agent", argv0 = "claude", path = "/usr/bin/claude" },
+			ancestors = { { pid = 900, name = "rex", argv0 = "rex", path = "/usr/bin/rex" } },
+		})
+	end
+	local storm_views = {
+		["rex-s-0001"] = make_view(21, { make_window("win-storm", "storm", storm_refs) }),
+	}
+	local storm_host = start(config, {
+		views = storm_views,
+		processes = storm_processes,
+		heartbeat_mtime = os.time(),
+		dirs = { [tmp] = true },
+	})
+	expect("storm seed block reads", counts(storm_host, "block.process"), 50)
+	clear_calls(storm_host)
+	storm_host.publishes = 0
+	for index = 1, 50 do
+		local block_id = string.format("s%02d", index)
+		if index <= 10 then
+			storm_processes[block_id] = make_process({
+				child = { pid = 1100 + index, name = "bash", argv0 = "bash", path = "/bin/bash" },
+				foreground = { pid = 2100 + index, name = "agent", argv0 = "claude", path = "/usr/bin/claude" },
+				ancestors = { { pid = 900, name = "rex", argv0 = "rex", path = "/usr/bin/rex" } },
+				last_exit = { exit_code = index, error = "exit status " .. index },
+			})
+			storm_host.fire("terminal.process_changed", { block_id = block_id })
+		elseif index <= 15 then
+			storm_processes[block_id] = nil
+			storm_host.fire("terminal.child_exited", { block_id = block_id })
+		else
+			storm_processes[block_id] = make_process({
+				child = { pid = 1100 + index, name = "bash", argv0 = "bash", path = "/bin/bash" },
+				foreground = { pid = 3100 + index, name = "tail", argv0 = "tail", path = "/usr/bin/tail" },
+				ancestors = { { pid = 901, name = "rex", argv0 = "rex", path = "/usr/bin/rex" } },
+			})
+			storm_host.fire("terminal.process_changed", { block_id = block_id })
+		end
+	end
+	advance(storm_host, 0.05)
+	expect("storm publishes", storm_host.publishes, 1)
+	expect("storm block reads", counts(storm_host, "block.process"), 50)
+	local storm_document = snapshot(storm_host, config)
+	expect("storm session views", counts(storm_host, "session.view"), 0)
+	local storm_view_blocks = storm_document.sessions["rex-s-0001"].windows[1].layers[1].blocks
+	expect("storm view block count", #storm_view_blocks, 50)
+	for index = 1, 50 do
+		local block_id = string.format("s%02d", index)
+		expect_block("storm " .. block_id, storm_document.blocks[block_id], storm_processes[block_id])
+	end
+	-- A quiet tick republishes without another block read; only published_at
+	-- may move.
+	clear_calls(storm_host)
+	advance(storm_host, 1.5)
+	expect("storm quiet tick block reads", counts(storm_host, "block.process"), 0)
+	expect("storm quiet tick publishes", storm_host.publishes, 2)
+	local quiet_document = snapshot(storm_host, config)
+	expect("storm quiet tick block ids", keys(quiet_document.blocks), keys(storm_document.blocks))
+	for index = 1, 50 do
+		local block_id = string.format("s%02d", index)
+		expect_block("storm quiet " .. block_id, quiet_document.blocks[block_id], storm_processes[block_id])
+	end
+	pass("storm: 50 blocks, one batch, one publish, document equals the fake live state")
+end
+
+-- (g3) A definitive not_found removes the block entry in the same batch, while
+-- the block stays in the session view, so the removal came from the process
+-- answer and not from read_session.
+do
+	local gone_views = {
+		["rex-s-0001"] = make_view(31, {
+			make_window("win-gone", "gone", { make_block("g1", "gone") }),
+		}),
+	}
+	local gone_processes = {
+		g1 = make_process({
+			child = { pid = 7001, name = "bash", argv0 = "bash", path = "/bin/bash" },
+		}),
+	}
+	local gone_host = start(config, {
+		views = gone_views,
+		processes = gone_processes,
+		heartbeat_mtime = os.time(),
+		dirs = { [tmp] = true },
+	})
+	local seeded = snapshot(gone_host, config)
+	if seeded.blocks.g1 == nil then
+		fail("gone: the seed did not store the block entry")
+	end
+	gone_processes.g1 = nil
+	clear_calls(gone_host)
+	gone_host.publishes = 0
+	gone_host.fire("terminal.child_exited", { block_id = "g1" })
+	advance(gone_host, 0.05)
+	local gone_document = snapshot(gone_host, config)
+	expect("gone entry", gone_document.blocks.g1, nil)
+	expect("gone publishes", gone_host.publishes, 1)
+	expect("gone block reads", counts(gone_host, "block.process"), 1)
+	expect("gone session reads", counts(gone_host, "session.view"), 0)
+	local view_blocks = gone_document.sessions["rex-s-0001"].windows[1].layers[1].blocks
+	expect("gone view count", #view_blocks, 1)
+	expect("gone view block", view_blocks[1].block_id, "g1")
+	pass("gone: a definitive not_found removes the entry and publishes in the same batch")
+end
+
+-- (g4) A transport-like failure is transient: the previous entry and its
+-- read_at survive, exactly one warn is logged, and nothing is published. Once
+-- the read works again, the next event updates and publishes.
+do
+	local transient_views = {
+		["rex-s-0001"] = make_view(41, {
+			make_window("win-transient", "transient", { make_block("t1", "transient") }),
+		}),
+	}
+	local transient_processes = {
+		t1 = make_process({
+			foreground = { pid = 8001, name = "bash", argv0 = "bash", path = "/bin/bash" },
+		}),
+	}
+	local transient_host = start(config, {
+		views = transient_views,
+		processes = transient_processes,
+		heartbeat_mtime = os.time(),
+		dirs = { [tmp] = true },
+	})
+	local seeded = snapshot(transient_host, config)
+	if seeded.blocks.t1 == nil then
+		fail("transient: the seed did not store the block entry")
+	end
+	local before_read_at = seeded.blocks.t1.read_at
+	transient_host.block_errors.t1 = "connection refused: transport failure"
+	clear_calls(transient_host)
+	transient_host.publishes = 0
+	transient_host.logs = {}
+	transient_host.fire("terminal.process_changed", { block_id = "t1" })
+	advance(transient_host, 0.05)
+	local transient_document = snapshot(transient_host, config)
+	if transient_document.blocks.t1 == nil then
+		fail("transient: the previous entry was dropped")
+	end
+	expect("transient read_at", transient_document.blocks.t1.read_at, before_read_at)
+	expect("transient process", transient_document.blocks.t1.process.foreground.pid, 8001)
+	expect("transient publishes", transient_host.publishes, 0)
+	expect("transient warns", count_logs(transient_host, "block process t1 failed"), 1)
+	transient_host.block_errors.t1 = nil
+	transient_processes.t1 = make_process({
+		foreground = { pid = 8002, name = "tail", argv0 = "tail", path = "/usr/bin/tail" },
+	})
+	transient_host.logs = {}
+	transient_host.fire("terminal.process_changed", { block_id = "t1" })
+	advance(transient_host, 0.05)
+	transient_document = snapshot(transient_host, config)
+	expect("transient recovered publishes", transient_host.publishes, 1)
+	expect("transient recovered pid", transient_document.blocks.t1.process.foreground.pid, 8002)
+	expect("transient recovered warns", count_logs(transient_host, "block process t1 failed"), 0)
+	pass("transient: a non-not_found error keeps the entry, warns once, and retries")
 end
 
 os.time = real_time

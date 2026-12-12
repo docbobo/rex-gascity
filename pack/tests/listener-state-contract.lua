@@ -4,7 +4,9 @@
 -- pack/listener/state.lua are both supposed to read the same document. This
 -- script is the drift test: it decodes the committed fixture, re-encodes what
 -- it decoded, and compares key sets, value kinds and values against the
--- original. A rename or a type change on either side fails here.
+-- original. A rename or a type change on either side fails here. It also
+-- pins the string escapes: `\uXXXX` decodes to UTF-8, and an escape that
+-- names no Unicode scalar value is rejected.
 --
 -- It is plain Lua 5.1 and calls no rex.* API. Run it under `rex do`, a bare
 -- lua5.1, or `check-listener-state.sh`. One line per assertion group; the
@@ -240,6 +242,72 @@ end
 
 compare(state_value, round_trip, "state")
 pass("re-encode: same keys, kinds and values")
+
+-- A `\uXXXX` escape names a Unicode scalar value, not a byte. The contract
+-- does not restrict strings to ASCII, so the codec decodes the escape to its
+-- UTF-8 bytes and rejects an escape that names no scalar value (a lone
+-- surrogate, a truncated unit, a non-hex digit) instead of inventing a byte.
+local function decode_schema(escaped)
+	local decoded, decode_error = state.decode('{"schema":"' .. escaped .. '"}')
+	if decoded == nil then
+		return nil, decode_error
+	end
+	return decoded.schema
+end
+
+local values = {
+	{ escape = "\\u4e2d", expect = "\228\184\173", name = "U+4E2D" },
+	{ escape = "\\u00e9", expect = "\195\169", name = "U+00E9" },
+	{ escape = "\\u0041", expect = "A", name = "U+0041 (ASCII)" },
+	{ escape = "\\ud83d\\ude00", expect = "\240\159\152\128", name = "U+1F600 (surrogate pair)" },
+}
+for _, case in ipairs(values) do
+	local got = decode_schema(case.escape)
+	if got ~= case.expect then
+		fail("decode " .. case.escape .. " must yield the UTF-8 bytes of " .. case.name)
+	end
+end
+pass("decode: \\u escapes become UTF-8, including a surrogate pair")
+
+local key_holder = state.decode('{"schema":"v1","\\u4e2d":"\228\184\173"}')
+if key_holder == nil or key_holder["\228\184\173"] ~= "\228\184\173" then
+	fail("a \\u escape in a key must decode to UTF-8 like a value")
+end
+pass("decode: a \\u escape in an object key becomes UTF-8")
+
+local invalid = {
+	{ escape = "\\ud83d", name = "a lone high surrogate" },
+	{ escape = "\\ude00", name = "a lone low surrogate" },
+	{ escape = "\\ud83dx", name = "a high surrogate followed by text" },
+	{ escape = "\\ud83d\\u0041", name = "a high surrogate followed by a non-surrogate" },
+	{ escape = "\\u12g4", name = "a non-hex digit" },
+	{ escape = "\\u12", name = "a truncated unit" },
+}
+for _, case in ipairs(invalid) do
+	local got, decode_error = decode_schema(case.escape)
+	if got ~= nil or decode_error == nil then
+		fail("decode must reject " .. case.name .. " (" .. case.escape .. ")")
+	end
+end
+pass("decode: rejects a lone surrogate, a non-hex digit and a truncated unit")
+
+local unicode_document = '{"schema":"rex.listener.state.v1","build_id":"b","published_at":"t","sessions":{"s-1":{"label":"\\u4e2d\\u00e9"}},"blocks":{}}'
+local unicode_value, unicode_error = state.decode(unicode_document)
+if unicode_value == nil then
+	fail("decode of a document with escapes failed: " .. tostring(unicode_error))
+end
+if unicode_value.sessions["s-1"].label ~= "\228\184\173\195\169" then
+	fail("a decoded label must be the UTF-8 value, got " .. tostring(unicode_value.sessions["s-1"].label))
+end
+local unicode_encoded = state.encode(unicode_value)
+local unicode_back, unicode_back_error = state.decode(unicode_encoded)
+if unicode_back == nil then
+	fail("re-encoding a decoded label must decode again: " .. tostring(unicode_back_error))
+end
+if unicode_back.sessions["s-1"].label ~= "\228\184\173\195\169" then
+	fail("a label with escapes must round-trip as its UTF-8 value, got " .. tostring(unicode_back.sessions["s-1"].label))
+end
+pass("re-encode: a label decoded from escapes keeps its UTF-8 value")
 
 local torn = document:sub(1, math.floor(#document / 2))
 local torn_value, torn_err = state.decode(torn)

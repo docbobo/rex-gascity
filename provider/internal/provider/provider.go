@@ -218,6 +218,11 @@ type Provider struct {
 	// carry to be trusted (WithListenerBuildID). Empty means "no identity":
 	// every observation reads live.
 	listenerBuildID string
+
+	// listenerSpawner starts the per-city listener on demand (listener_spawn.go).
+	// nil means the real fork/exec spawner; tests replace it with
+	// WithListenerSpawner.
+	listenerSpawner listenerSpawner
 }
 
 // Option configures a Provider.
@@ -355,6 +360,7 @@ func New(city string, client rex.Client, opts ...Option) *Provider {
 	}
 	p.nudge.claimProbe = p.probeLiveClaim
 	p.townTab = townTabName(cityPin())
+	p.listenerSpawner = spawnListenerProcess
 	for _, opt := range opts {
 		opt(p)
 	}

@@ -66,6 +66,16 @@ func handshake() string {
 // instead. The pack's Makefile sets it to the version pack.toml declares.
 var buildVersion string
 
+// buildRevision and buildModified are optional ldflags stamps with the same
+// rule as buildVersion: a non-empty value wins over the build info, an empty
+// one leaves production resolution untouched. They exist so a test binary can
+// carry a deterministic <version>+<rev7> listener identity without a git
+// checkout (plan D2); no doctor-only environment variable is added.
+var (
+	buildRevision string
+	buildModified string
+)
+
 // versionReport is the `version` op's reply: the build identity the
 // rex-gascity-runtime:rex-binary doctor check compares against the pack's declared version.
 // Version is empty when the build carries no module version (a local build
@@ -106,6 +116,12 @@ func versionReportFrom(bi *debug.BuildInfo, override string) versionReport {
 	}
 	if v := strings.TrimSpace(override); v != "" {
 		rep.Version = v
+	}
+	if v := strings.TrimSpace(buildRevision); v != "" {
+		rep.Revision = v
+	}
+	if v := strings.TrimSpace(buildModified); v != "" {
+		rep.Modified = v == "true"
 	}
 	if rep.Version == "(devel)" {
 		rep.Version = ""
@@ -314,6 +330,9 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	// before the provider is built.
 	if op == "migrate" {
 		return runMigrate(ctx, rest, stdout, stderr, d)
+	}
+	if op == "listener" {
+		return runListenerDoctor(rest, stdout, stderr)
 	}
 	if op == "version" {
 		line, err := json.Marshal(versionReportFrom(currentBuildInfo(), buildVersion))
@@ -908,4 +927,147 @@ func opGetMeta(ctx context.Context, p rppProvider, args []string, _ io.Reader, o
 
 func opRemoveMeta(ctx context.Context, p rppProvider, args []string, _ io.Reader, _ io.Writer) error {
 	return p.RemoveMeta(ctx, args[0], args[1])
+}
+
+// runListenerDoctor is `gc-runtime-rex listener --doctor [--dry-run|--fix]`,
+// the row behind pack/doctor/rex-listener/run.sh. It reports the listener
+// lifecycle per city and never changes the state document.
+//
+// Exit codes: 0 consistent or never used (including a devel build), 1 a wedged
+// or wrong-build listener, 2 the state cannot be read or the arguments are
+// wrong.
+func runListenerDoctor(args []string, stdout, stderr io.Writer) int {
+	// The doctor asks the same question the provider answers: is this pid this
+	// build's listener? Both halves resolve the id from one expression, so they
+	// agree by construction. The idle window is the spawner's one rule too.
+	opts := provider.ListenerDoctorOptions{
+		CurrentBuildID: listenerBuildIDFrom(versionReportFrom(currentBuildInfo(), buildVersion)),
+		StaleAfter:     provider.ListenerStaleAfter(),
+	}
+	for _, arg := range args {
+		switch arg {
+		case "--doctor":
+		case "--dry-run":
+			opts.DryRun = true
+		case "--fix":
+			opts.Fix = true
+		default:
+			fmt.Fprintf(stderr, "gc-runtime-rex: listener: unexpected argument %q\n", arg)
+			return exitUnknown
+		}
+	}
+	rep, err := provider.ListenerDoctor(opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "gc-runtime-rex: listener: %v\n", err)
+		return exitUnknown
+	}
+	reportListenerDoctor(rep, stdout)
+	switch {
+	case rep.Failed():
+		return exitUnknown
+	case rep.Faults() > 0:
+		return exitFail
+	default:
+		return exitOK
+	}
+}
+
+// reportListenerDoctor renders one verdict line, then exactly one row per city.
+// A row carries the state token and every file the doctor inspected, with the
+// fault, note and bounded last log line on the same row (REQ-006). A city the
+// doctor could not inspect reports state=unreadable and error=...: it is not
+// one of the four listener states (REQ-001, REQ-007).
+func reportListenerDoctor(rep provider.ListenerDoctorReport, stdout io.Writer) {
+	faults := rep.Faults()
+	cleared := rep.Cleared()
+	switch {
+	case rep.Failed():
+		fmt.Fprintln(stdout, "the listener state could not be read for every city")
+	case len(rep.Cities) == 0:
+		fmt.Fprintln(stdout, "no city state to inspect for a listener")
+	case rep.CurrentBuildID == "":
+		fmt.Fprintln(stdout, "the provider has no build identity; the listener is not applicable")
+	case faults > 0:
+		fmt.Fprintf(stdout, "%d city listener(s) need attention\n", faults)
+	case cleared > 0 && rep.Fix && !rep.DryRun:
+		fmt.Fprintf(stdout, "%d city listener(s) were cleared of stale sidecars\n", cleared)
+	case cleared > 0:
+		fmt.Fprintf(stdout, "%d city listener(s) have stale sidecars a fix would remove\n", cleared)
+	default:
+		fmt.Fprintln(stdout, "every city listener is consistent, or was never needed yet")
+	}
+	for _, c := range rep.Cities {
+		fmt.Fprintln(stdout, listenerDoctorRow(c))
+		if len(c.Cleared) > 0 {
+			token := "would_clear="
+			if rep.Fix && !rep.DryRun {
+				token = "cleared="
+			}
+			fmt.Fprintf(stdout, "city %s: %s%s\n", c.City, token, strings.Join(c.Cleared, ","))
+		}
+	}
+	if rep.DryRun {
+		fmt.Fprintln(stdout, "run `gc doctor --fix` to remove stale listener sidecars")
+	}
+}
+
+// listenerDoctorRow renders one city's stable `state=`/`key=value` row. Paths
+// are always printed, including a missing heartbeat and log, so an operator
+// knows where to look. Thresholds appear on the rows that need attention.
+func listenerDoctorRow(c provider.ListenerCityDoctor) string {
+	documentAge := "unknown"
+	if c.Document {
+		documentAge = listenerAge(c.DocumentAge)
+	}
+	documentBuild := c.DocumentBuild
+	if documentBuild == "" {
+		documentBuild = "-"
+	}
+	heartbeatAge := "unknown"
+	if c.HasHeartbeat {
+		heartbeatAge = listenerAge(c.HeartbeatAge)
+	}
+	buildID := c.CurrentBuildID
+	if buildID == "" {
+		buildID = "-"
+	}
+	observed := c.ObservedBuildID
+	if observed == "" {
+		observed = "-"
+	}
+	var b strings.Builder
+	if c.Err != "" {
+		fmt.Fprintf(&b, "city %s: state=unreadable", c.City)
+	} else {
+		fmt.Fprintf(&b, "city %s: state=%s", c.City, c.State)
+	}
+	fmt.Fprintf(&b, " city=%s dir=%s pid=%d build_id=%s observed=%s",
+		c.City, c.Dir, c.Pid, buildID, observed)
+	fmt.Fprintf(&b, " document=%s age=%s document_build=%s",
+		c.DocumentPath, documentAge, documentBuild)
+	fmt.Fprintf(&b, " heartbeat=%s age=%s", c.HeartbeatPath, heartbeatAge)
+	fmt.Fprintf(&b, " log=%s bytes=%d", c.LogPath, c.LogBytes)
+	if c.State == provider.ListenerStateWedged || c.State == provider.ListenerStateWrongBuild {
+		fmt.Fprintf(&b, " max_age=%s stale_after=%s",
+			c.ThresholdMaxAge, c.ThresholdStaleAfter)
+	}
+	if c.Fault != "" {
+		fmt.Fprintf(&b, " fault=%q", c.Fault)
+	}
+	if c.Note != "" {
+		fmt.Fprintf(&b, " note=%q", c.Note)
+	}
+	if c.LastLog != "" {
+		fmt.Fprintf(&b, " last_log=%q", c.LastLog)
+	}
+	if c.Err != "" {
+		fmt.Fprintf(&b, " error=%q", c.Err)
+	}
+	return b.String()
+}
+
+// listenerAge renders a sidecar age for a doctor row. A negative age (a
+// future-dated document or heartbeat) keeps its sign.
+func listenerAge(d time.Duration) string {
+	return d.Round(100 * time.Millisecond).String()
 }

@@ -91,10 +91,25 @@ provider reads a file.
   - Idle exit: the script left when the heartbeat went stale.
   - Process state: 50 blocks, 0 stale against live after settling; seed read
     cost about 1–2 ms of script CPU per block; first file in 0.334 s from spawn.
-- Not verified: a sustained agent workload, event-to-file wall latency, the
+- Measured, not assumed (2026-12-11): the `enabled` condition is currently
+  **unreachable**, so the benefit is still unverified against the 0.8–1.1 s
+  baseline from #348. The delivered driver (`pack/tests/listener-bench.sh`;
+  runbook in `docs/listener.md` "Measure it") could not start the listener: the
+  shipped spawner passes `-s session:session:<uuid>` because it prefixes
+  `binding.SessionID`, which already carries the scheme
+  (`provider/internal/provider/listener_spawn.go:348`). `rex do` rejects that
+  target as an invalid session ID, so no document is published and every read
+  falls back live (docbobo/rex-gascity#388). What could be measured — host
+  `gas-city` (aarch64, Linux 7.3.5), scratch build `2026.12.01+4c5dbb7`, one
+  city session / 3 windows / 8 blocks, listener disabled
+  (`GC_REX_LISTENER_SPAWN=0 GC_REX_LISTENER_MAX_AGE=0`), N=30 — is median
+  1658.8 ms, p95 1970.5 ms, max 2088.4 ms. That is above the #348 baseline, but
+  it is not evidence for or against the listener. Re-run `--latency` once #388
+  is fixed.
+- Still unverified: a sustained agent workload, event-to-file wall latency, the
   rate of `process_changed` under real tool use (our 5-minute sample was
-  dominated by short-lived blocks), and the Go side (reading, locking, spawning,
-  the version check).
+  dominated by short-lived blocks), and the enabled half of the Go side
+  (reading, locking, spawning, the version check).
 
 ## Alternatives rejected
 

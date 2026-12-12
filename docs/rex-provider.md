@@ -221,6 +221,58 @@ A supervisor or controller resolves the provider with its own `PATH`, so the
 directory that holds `gc-runtime-rex` must be on that environment's `PATH`, not
 just your interactive shell's.
 
+#### Per-city listener
+
+A second check, `rex-gascity-runtime:rex-listener` (from
+`pack/doctor/rex-listener/`), covers the long-lived per-city listener that
+publishes `D/listener/state.json`. `docs/listener.md` is the runbook; this is
+what the row reports.
+
+```sh
+gc doctor --check rex-gascity-runtime:rex-listener
+gc doctor --check rex-gascity-runtime:rex-listener --fix
+```
+
+It walks every city state dir (no `--city` is needed) and prints one row per
+city with exactly one `state=` token:
+
+| `state=` | Meaning | Exit |
+| --- | --- | --- |
+| `running` | A verified live listener of this build published a readable, current-build document inside `GC_REX_LISTENER_MAX_AGE` and keeps a heartbeat inside `GC_REX_LISTENER_STALE_AFTER`. | 0 |
+| `stopped` | No verified live listener and no current-build fresh document to serve: never needed, exited after idle, pid gone or reused, sidecar debris, or `GC_REX_LISTENER_SPAWN` off. | 0 |
+| `wedged` | A verified live, same-build listener exists but the document is missing, unparsable, future-dated, older than the reader bound, or the heartbeat is missing or older than the idle window. | 1 |
+| `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's. Both ids are shown. | 1 |
+
+Precedence is wrong-build, then wedged, then running, then stopped. A city
+whose state cannot be read is not one of the four: it reports the failing path
+and reason and contributes exit 2 after the walk. The walk never aborts, so one
+unreadable city does not hide the others.
+
+Every row names the evidence it inspected: the pid record and whether the pid
+is a live listener of this build, the current `build_id` and `observed` build
+id, and the absolute paths of `D/listener/state.json`, `D/listener/heartbeat`
+and `D/listener/listener.log`, with the document and heartbeat ages and the
+log's byte size and bounded last line. Missing files still print their paths.
+A non-healthy row also prints the freshness and idle bounds in force. Document
+contents are never printed, and the row is stable and greppable (`state=`,
+`build_id=`, `observed=`, absolute paths).
+
+The row exits `0` when every city is `running` or `stopped` (or no city state
+exists), `1` when any city is `wedged` or `wrong-build`, and `2` when the state
+base or a city cannot be read or the provider cannot be resolved. The check
+path is read-only: no signal, no process kill, no write under `D`, and no
+listener is created. `--fix` removes `listener.pid`, `heartbeat` and
+`listener.log` only for a city with no verified live listener and no fresh
+document; it never removes or rewrites `state.json`, never signals a process,
+re-runs the classifier after the removal, and a second run removes nothing. A
+`--dry-run` lists what it would remove and keeps the check's exit code.
+
+A devel build with no `version+revision` identity starts no listener and trusts
+none, so every city reports `stopped`/not applicable with a note that the
+provider has no build identity, exit `0`; it is never `wrong-build`. A city
+whose spawner is switched off is likewise `stopped` with an explanatory note,
+not a fault.
+
 #### Version match
 
 gc resolves and handshakes the provider but never compares the binary it
@@ -661,6 +713,10 @@ the widened read honest.
 | `GC_EXEC_CITY_PATH` | unset | gc's per-op city path; names the city by its last path component when `GC_EXEC_CITY_NAME` is unset |
 | `GC_REX_CITY` | `"default"` | Pins the canonical city namespace for the `[city] <city>` Rex session label and sidecar state subdirectory; also removes all fallback read namespaces |
 | `GC_REX_STATE_DIR` | `$XDG_STATE_HOME/rex-gascity` or `~/.local/state/rex-gascity` | Overrides the base directory for per-city sidecar state |
+| `GC_REX_LISTENER_SPAWN` | on | `0`, `false` or `off` (case-insensitive) stops the provider from starting the per-city listener; reads stay live and no sidecar is touched |
+| `GC_REX_LISTENER_MAX_AGE` | `3s` | How old a `published_at` the provider accepts from the listener document; a Go duration or bare seconds, and `0` disables serving from the document so every read goes live |
+| `GC_REX_LISTENER_SCRIPT` | `$GC_PACK_DIR/listener/listener.lua` | Explicit path of the listener script to start |
+| `GC_REX_LISTENER_STALE_AFTER` | `600` | Idle seconds handed to a started listener before it exits; clamped to `[60, 86400]` |
 
 ### Start-config `GC_*` environment
 
@@ -894,6 +950,7 @@ live pane as a dead/zombie seat and closes the session bead without issuing
 - **Unimplemented operations exit 2**: `exec`, `provision`, and `watch-startup` are not implemented and exit with code `2` per RPP v0. `copy-to` is not registered, so it also exits 2. `server-stop` is registered but exits 2 when the city carries no ownership record (ADR-0026), so a city on the shared server never signals it. At `v1.5.1`, gc's exec `CopyTo` runs `copy-to` best-effort (`internal/runtime/exec/exec.go:793-797`). The retired parity doc said gc never sends it. Whether a 1.5.1 city reaches that call for an exec provider is `unverified`. When `watch-startup` is unsupported, gc falls back to `runtime.AcceptStartupDialogs` over `peek` and `send-keys` (`internal/runtime/exec/exec.go:376-380` at `v1.5.1`). ADR-0009 records why `start` stays welded.
 - **`attach` is a hint, not a pty passthrough (GCREX-20)**: gc 1.5.1 calls `attach` from `gc session attach` and `gc session new` through `runWithTTY`, which does not apply the exit-2-is-success rule, so a Rex-backed session cannot answer exit 2 without failing the command. The provider registers `attach` and always exits 0, printing a one-line hint. Without `GC_REX_SERVER` the hint opens the Rex app and names the session. With `GC_REX_SERVER` set the session lives on a city-owned server, not the app's ambient one, so the hint names that server and points at Add Remote Host; it never suggests an in-terminal attach command, which Rex does not have. The app can reach a non-default server: Add Remote Host takes a Unix socket path when the app runs on that host, and a remote machine reaches it through a network listener or SSH (Rex's Remote Access reference). It reads no Rex state, so an unknown session and an unreachable server succeed too. No `tty.attach` capability is declared: this is a hint path, not an interactive connection.
 - **The three polled read ops answer from the listener document (ADR-0044)**: `is-running`, `is-attached` and `get-last-activity` build their memo through `Provider.readObservationViews` (`provider/internal/provider/listenerviews.go`), so a fresh, build-matching `D/listener/state.json` (`docs/listener-state.md`) answers their `session.view` structure and their running-pane liveness without a `rex` launch. Only a cached **running** reading is reused: a missing block, a `last_exit` or an empty process snapshot still reads live, because a cache may say "alive" for the freshness bound but never "dead". Mutating paths keep live reads — the `Start` already-running pre-check goes through `isRunningLive` — so a stale document cannot suppress a launch or a kill (`TestMutatingOpsNeverReadTheListenerFile`).
+- **The provider starts the listener on demand and it exits when idle (ADR-0045)**: the same read-only path touches `D/listener/heartbeat` and, unless `GC_REX_LISTENER_SPAWN` is off, elects one starter under `D/listener/spawn.lock` and runs `rex do -s session:<id> <script>` detached, logging to `D/listener/listener.log` and recording `D/listener/listener.pid`. The election winner retires a recorded listener of another build first, after checking the pid's `/proc` start ticks and command line, so a stale pid is never signalled. A devel build (no `version+revision` identity) never starts one. A failed spawn is a warning, never a failed read. The script exits on its own when the heartbeat ages past `GC_REX_LISTENER_STALE_AFTER` (default 600 s), so nothing has to stop it. Runbooks: `docs/listener.md`; doctor row: `rex-gascity-runtime:rex-listener` (`pack/doctor/rex-listener/`, `gc-runtime-rex listener --doctor [--dry-run|--fix]`), which classifies every city as `running`, `stopped`, `wedged` or `wrong-build` with the pid, build ids, document, heartbeat and log as evidence (see [Per-city listener](#per-city-listener)), and whose `--fix` drops only the sidecars of a city with no live listener and no fresh document.
 - **`nudge` is busy-gated on the agent's OSC 7501 status (GCREX-16, GCREX-21)**: the pane program emits OSC 7501 status frames (Pi does; gc-managed Pi panes report `idle`/`working`/…), and Rex stores them as `program_status`. `nudge` reads the newest record before it types. A `working` pane answers the `busy` input outcome. A `blocked` pane answers `pending_interaction` and names the blocked kind. Both exit 80 and type nothing (`provider/internal/provider/pane_delivery.go`, `input.go`; `TestNudgeBusyIsBusyOutcome`, `TestNudgeBlockedIsPendingInteraction`). A program that reports no status is not gated.
 - **Teardown leaves a shared server and the session intact**: Stopping agents closes only city-owned blocks (`rex block close`) and never stops the shared Rex server. After the last pane closes, the empty canonical `[city] <city>` session is left in place — the live probe lists the server-wide Rex app client on every session, which is the approved skip branch — and the next `StartNew` reuses it (`docs/REX-CONTRACT.md` §12). A city-owned server is the one exception: when the city's ownership record names its pid, `server-stop` sends that pid `SIGTERM` and Rex saves its sessions before exiting (ADR-0026).
 
