@@ -39,16 +39,16 @@ The doctor row reports either setting:
 
 ```sh
 gc doctor --check rex-gascity-runtime:rex-listener --verbose
-gc doctor --check rex-gascity-runtime:rex-listener --fix --verbose
 ```
 
 gc prints only the check's first line unless `--verbose` is passed; the
 per-city rows are the details, so `--verbose` is how the evidence is shown. A
-city that never needed a listener is `state=stopped` and exits 0; a disabled
-hook is not a fault. Switching the spawner off is not a state of its own: a
-live same-build listener it leaves behind still reports `running`, and the row
-carries no spawn-disabled note. The row and its evidence are described under
-[The doctor row](#the-doctor-row).
+city that never needed a listener, or whose spawner is switched off, is
+`state=stopped` and exits 0; a disabled hook is not a fault. Switching the
+spawner off is not a state of its own: a live same-build listener it leaves
+behind still reports `running`, and the row carries no spawn-disabled note. The
+row and its evidence are described under [The doctor row](#the-doctor-row),
+including the explicit cleanup command for a stopped city's sidecar debris.
 
 ## Run it by hand
 
@@ -340,10 +340,22 @@ started nor trusted, so every city reports `stopped`/not applicable with a note
 that the provider has no build identity, and the row exits 0. It is never
 `wrong-build`.
 
-`gc doctor --fix` removes `listener.pid`, `heartbeat` and `listener.log` only
-for a city with no verified live listener and no fresh document. It never
-removes or rewrites `state.json`, never signals a process, re-asks the
-classifier after the removal, and a second run removes nothing.
+To remove stale sidecars, run the explicit cleanup command:
+
+```sh
+sh pack/doctor/rex-listener/cleanup.sh
+```
+
+It removes `listener.pid`, `heartbeat` and `listener.log` only for a city with
+no verified live listener and no fresh document. It never removes or rewrites
+`state.json`, never signals a process, re-asks the classifier after the removal,
+and a second run removes nothing.
+
+Do not rely on `gc doctor --fix` for this. gc runs the check first and dispatches
+a pack's fix script only when the check returns non-OK
+(`gascity internal/doctor/doctor.go:121`), and a stopped city -- the only city a
+cleanup targets -- is OK and exits 0, so the gate never reaches the removal. The
+dry-run output names the cleanup command for the same reason.
 
 `pack/tests/listener-live.sh` is the opt-in live check
 (`GC_REX_LISTENER_LIVE=1 REX_SESSION=session:<id>`); the deterministic driver is
