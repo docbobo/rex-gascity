@@ -240,14 +240,16 @@ is needed) and prints one row per city with exactly one `state=` token:
 | `state=` | Meaning | Exit |
 | --- | --- | --- |
 | `running` | A verified live listener of this build published a readable, current-build document inside `GC_REX_LISTENER_MAX_AGE` and keeps a heartbeat inside `GC_REX_LISTENER_STALE_AFTER`. | 0 |
-| `stopped` | No verified live listener and no current-build fresh document to serve: never needed, exited after idle, pid gone or reused, or sidecar debris. | 0 |
+| `stopped` | No verified live listener: never needed, exited after idle, pid gone or reused, sidecar debris, or `GC_REX_LISTENER_SPAWN` off. | 0 |
 | `wedged` | A verified live, same-build listener exists but the document is missing, unparsable, future-dated, older than the reader bound, or the heartbeat is missing or older than the idle window. | 1 |
 | `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's. Both ids are shown. | 1 |
 
-Precedence is wrong-build, then wedged, then running, then stopped. A city
-whose state cannot be read is not one of the four: it reports the failing path
-and reason and contributes exit 2 after the walk. The walk never aborts, so one
-unreadable city does not hide the others.
+Precedence is wrong-build, then wedged, then running, then stopped. A fresh
+document is not a state of its own: a city whose last current-build document is
+still inside the freshness bound but whose writer is gone is `stopped`, not
+`running`. A city whose state cannot be read is not one of the four: it reports
+the failing path and reason and contributes exit 2 after the walk. The walk
+never aborts, so one unreadable city does not hide the others.
 
 Every row names the evidence it inspected: the pid record and whether the pid
 is a live listener of this build, the current `build_id` and `observed` build
