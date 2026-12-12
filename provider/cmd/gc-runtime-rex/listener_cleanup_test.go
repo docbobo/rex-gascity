@@ -37,3 +37,25 @@ func TestListenerCleanupHintFallsBackToProviderCommand(t *testing.T) {
 		t.Fatalf("hint still points at the gated gc doctor --fix: %q", got)
 	}
 }
+
+// TestListenerCleanupHintPreservesWhitespace proves the configured directory is
+// named exactly as the runtime exported it. Trimming decides only whether the
+// variable is blank; it must not rewrite the path the hint names.
+func TestListenerCleanupHintPreservesWhitespace(t *testing.T) {
+	t.Setenv("GC_REX_PACK_DIR", "")
+	t.Setenv("GC_PACK_DIR", "/tmp/rex ")
+	want := "sh " + filepath.Join("/tmp/rex ", "doctor", "rex-listener", "cleanup.sh")
+	if got := listenerCleanupHint(); got != want {
+		t.Fatalf("listenerCleanupHint() = %q, want %q", got, want)
+	}
+}
+
+// TestListenerCleanupHintTreatsWhitespaceOnlyAsUnset proves a blank-looking
+// value still falls through to the provider's own fix form.
+func TestListenerCleanupHintTreatsWhitespaceOnlyAsUnset(t *testing.T) {
+	t.Setenv("GC_REX_PACK_DIR", "")
+	t.Setenv("GC_PACK_DIR", " \t ")
+	if got, want := listenerCleanupHint(), "gc-runtime-rex listener --doctor --fix"; got != want {
+		t.Fatalf("listenerCleanupHint() = %q, want %q", got, want)
+	}
+}
