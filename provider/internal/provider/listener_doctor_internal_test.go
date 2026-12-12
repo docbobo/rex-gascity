@@ -440,6 +440,45 @@ func TestListenerDoctorHugeMaxAgeDoesNotWedge(t *testing.T) {
 	}
 }
 
+// TestListenerDoctorZeroMaxAgeSkipsTheAgeTest pins the exception the three
+// state tables document: the doctor is not the reader. With
+// GC_REX_LISTENER_MAX_AGE=0 the reader never opens the document
+// (TestListenerKillSwitchNeverOpensTheDocument), but the classifier only skips
+// its age test, so a verified live same-build listener with a heartbeat inside
+// the idle window still reports running while its valid current-build document
+// is an hour old. The age stays visible as evidence and is not a fault.
+func TestListenerDoctorZeroMaxAgeSkipsTheAgeTest(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	c.liveListener(t, testListenerBuildID)
+	c.document(t, testListenerBuildID, c.now.Add(-time.Hour))
+	c.heartbeat(t, time.Second)
+	t.Setenv(listenerMaxAgeEnv, "0")
+
+	rep, byCity := doctorRows(t, c.options())
+	row := byCity["atlas"]
+	if rep.Faults() != 0 {
+		t.Fatalf("faults = %d (%+v), want 0 with the bound disabled", rep.Faults(), row)
+	}
+	if row.State != ListenerStateRunning {
+		t.Errorf("state = %q, want running: the disabled bound skips the age test", row.State)
+	}
+	if row.ThresholdMaxAge != 0 {
+		t.Errorf("ThresholdMaxAge = %v, want 0", row.ThresholdMaxAge)
+	}
+	if row.DocumentFresh {
+		t.Errorf("DocumentFresh = true, want false: the disabled bound leaves every document stale to the reader")
+	}
+	if row.DocumentAge < 59*time.Minute {
+		t.Errorf("DocumentAge = %v, want about an hour", row.DocumentAge)
+	}
+	if row.Fault != "" {
+		t.Errorf("fault = %q, want none: an old document is not a fault with the bound disabled", row.Fault)
+	}
+	if strings.Contains(row.Note, "max_age") {
+		t.Errorf("note = %q, want no max_age complaint", row.Note)
+	}
+}
+
 // TestListenerDoctorFixIsBoundedAndIdempotent is REQ-008: --dry-run removes
 // nothing, --fix drops only the sidecars of stopped debris, state.json and a
 // running city's files survive, and a second fix removes nothing.

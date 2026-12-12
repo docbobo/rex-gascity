@@ -248,6 +248,17 @@ whose state cannot be read is not one of the four: it reports the failing path
 and reason and contributes exit 2 after the walk. The walk never aborts, so one
 unreadable city does not hide the others.
 
+`GC_REX_LISTENER_MAX_AGE=0` is the one exception to the age test, and the row is
+not the reader. With the bound at `0` the provider never opens the document —
+every read goes live (`provider/internal/provider/listenerviews.go:236-238`) —
+while the row still reads it and skips only the age check
+(`provider/internal/provider/listener_doctor.go:315-324`). A verified live
+same-build listener with a heartbeat inside `GC_REX_LISTENER_STALE_AFTER`
+therefore reports `running` even when its valid, current-build document is an
+hour old. The document age is still printed as evidence and is not a fault; the
+`wedged` cause "older than the reader bound" applies only while a positive bound
+is in force (`provider/internal/provider/listener_doctor.go:349-351`).
+
 Every row names the evidence it inspected: the pid record and whether the pid
 is a live listener of this build, the current `build_id` and `observed` build
 id, and the absolute paths of `D/listener/state.json`, `D/listener/heartbeat`
