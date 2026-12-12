@@ -525,3 +525,55 @@ func TestListenerDoctorFixKeepsFreshDocument(t *testing.T) {
 		t.Errorf("the pid record of a fresh-document city was removed: %v", err)
 	}
 }
+
+// TestListenerDoctorFixRecollectsAfterPartialCleanup pins the partial-cleanup
+// follow-up on docbobo/rex-gascity#391: when one sidecar cannot be removed,
+// the sidecars that were removed must stop being reported. The row keeps the
+// removal error and the cleared list, so the CLI still exits 2 and names the
+// sidecar it could not remove.
+func TestListenerDoctorFixRecollectsAfterPartialCleanup(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	c.pid(t, doctorDeadPid, doctorOtherBuildID)
+	c.logFile(t, "boom\n")
+
+	// A heartbeat path that is a nonempty directory: os.Stat sees it, but
+	// os.Remove refuses it. The pid record and the log are removed normally.
+	heartbeatDir := filepath.Join(c.dir, "listener", "heartbeat")
+	if err := os.MkdirAll(heartbeatDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(heartbeatDir, "keep"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := c.options()
+	opts.Fix = true
+	rep, byCity := doctorRows(t, opts)
+	row := byCity["atlas"]
+	if row.Err == "" {
+		t.Fatalf("a refused removal must report an error: %+v", row)
+	}
+	if !rep.Failed() {
+		t.Errorf("a partial cleanup must still fail the report (exit 2): %+v", rep.Cities)
+	}
+	if got := strings.Join(row.Cleared, ","); got != "listener.pid,listener.log" {
+		t.Fatalf("cleared = %v, want the pid and the log only", row.Cleared)
+	}
+	if row.Pid != 0 || row.PidBuildID != "" || row.ProcessAlive || row.Identity {
+		t.Errorf("the row still reports the removed pid: pid=%d build=%q alive=%v identity=%v",
+			row.Pid, row.PidBuildID, row.ProcessAlive, row.Identity)
+	}
+	if row.LogBytes != 0 || row.LastLog != "" {
+		t.Errorf("the row still reports the removed log: bytes=%d last=%q",
+			row.LogBytes, row.LastLog)
+	}
+	if !row.HasHeartbeat {
+		t.Errorf("the refused heartbeat must keep its evidence: %+v", row)
+	}
+	if _, err := os.Stat(listenerPidPath(c.dir)); !os.IsNotExist(err) {
+		t.Errorf("the pid record survived --fix: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(c.dir, "listener", "listener.log")); !os.IsNotExist(err) {
+		t.Errorf("the log survived --fix: %v", err)
+	}
+}
