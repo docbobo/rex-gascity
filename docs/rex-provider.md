@@ -234,8 +234,12 @@ gc doctor --check rex-gascity-runtime:rex-listener --fix --verbose
 ```
 
 gc prints only the check's first line unless `--verbose` is passed, so the
-per-city rows need it to be shown. It walks every city state dir (no `--city`
-is needed) and prints one row per city with exactly one `state=` token:
+per-city rows need it to be shown. The provider command
+`gc-runtime-rex listener --doctor` walks every city state dir (no `--city` is
+needed) and prints one row per city with exactly one `state=` token. The `Exit`
+column below is that command's exit code; gc reads the pack adapter's code
+instead (see [Which command exposes which codes]
+(#which-command-exposes-which-codes)):
 
 | `state=` | Meaning | Exit |
 | --- | --- | --- |
@@ -260,15 +264,35 @@ A non-healthy row also prints the freshness and idle bounds in force. Document
 contents are never printed, and the row is stable and greppable (`state=`,
 `build_id=`, `observed=`, absolute paths).
 
-The row exits `0` when every city is `running` or `stopped` (or no city state
-exists), `1` when any city is `wedged` or `wrong-build`, and `2` when the state
-base or a city cannot be read or the provider cannot be resolved. The check
-path is read-only: no signal, no process kill, no write under `D`, and no
-listener is created. `--fix` removes `listener.pid`, `heartbeat` and
-`listener.log` only for a city with no verified live listener and no fresh
-document; it never removes or rewrites `state.json`, never signals a process,
-re-runs the classifier after the removal, and a second run removes nothing. A
-`--dry-run` lists what it would remove and keeps the check's exit code.
+`gc-runtime-rex listener --doctor` exits `0` when every city is `running` or
+`stopped` (or no city state exists), `1` when any city is `wedged` or
+`wrong-build`, and `2` when the state base or a city cannot be read or the
+provider cannot be resolved. The check path is read-only: no signal, no process
+kill, no write under `D`, and no listener is created. `--fix` removes
+`listener.pid`, `heartbeat` and `listener.log` only for a city with no verified
+live listener and no fresh document; it never removes or rewrites `state.json`,
+never signals a process, re-runs the classifier after the removal, and a second
+run removes nothing. A `--dry-run` lists what it would remove and keeps the
+provider's exit code.
+
+#### Which command exposes which codes
+
+The provider and gc use different exit-code contracts, and a wedge must gate
+`gc doctor` rather than pass as advice:
+
+- `gc-runtime-rex listener --doctor [--dry-run|--fix]` — the provider. Exits
+  `0` when every city is `running`/`stopped`, `1` when any city is `wedged` or
+  `wrong-build`, `2` when the state base or a city cannot be read or the
+  provider cannot be resolved.
+- `gc doctor --check rex-gascity-runtime:rex-listener` — the pack check. gc's
+  pack protocol is `0` OK, `1` warning, `2` error, and only an error fails the
+  run, so `run.sh` maps the provider's fault (`1`) and read error (`2`) onto
+  gc's error (`2`): a wedged or wrong-build listener makes `gc doctor` exit
+  non-zero. The check never reports the provider's fault as gc's warning.
+
+`gc doctor` runs the check script with no arguments and invokes `fix.sh` for a
+non-OK result; both scripts apply the same mapping. `docs/listener.md` records
+the same distinction under its `The doctor row` heading.
 
 A devel build with no `version+revision` identity starts no listener and trusts
 none, so every city reports `stopped`/not applicable with a note that the
