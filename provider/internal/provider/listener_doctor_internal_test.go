@@ -395,6 +395,40 @@ func TestListenerDoctorUnreadableCityDoesNotHideOthers(t *testing.T) {
 	}
 }
 
+// TestListenerDoctorUnreadableCityKeepsCurrentBuildID is the docbobo/rex-gascity#391
+// CodeRabbit follow-up: an unreadable city still carries the report's known
+// current build id, so the CLI row prints build_id=<id> like its healthy
+// siblings. The observed build stays unknown, because no document was read.
+func TestListenerDoctorUnreadableCityKeepsCurrentBuildID(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	broken := filepath.Join(c.base, "broken")
+	if err := os.MkdirAll(broken, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeCityVersion(broken, StateVersion); err != nil {
+		t.Fatal(err)
+	}
+	// A regular file where the bindings dir belongs makes HasState fail.
+	if err := os.WriteFile(filepath.Join(broken, "bindings"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, byCity := doctorRows(t, c.options())
+	row, ok := byCity["broken"]
+	if !ok {
+		t.Fatalf("broken row missing")
+	}
+	if row.Err == "" {
+		t.Fatalf("broken row = %+v, want an inspection error", row)
+	}
+	if row.CurrentBuildID != testListenerBuildID {
+		t.Errorf("CurrentBuildID = %q, want %q", row.CurrentBuildID, testListenerBuildID)
+	}
+	if row.ObservedBuildID != "" {
+		t.Errorf("ObservedBuildID = %q, want empty for an unreadable city", row.ObservedBuildID)
+	}
+}
+
 // TestListenerDoctorInvalidMaxAgeReportsNote is REQ-014: the doctor uses the
 // reader's ResolveMaxAge and reports an invalid value as a note, not a fault.
 func TestListenerDoctorInvalidMaxAgeReportsNote(t *testing.T) {
