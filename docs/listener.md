@@ -218,6 +218,9 @@ from the mtime:
   Anything that fails the form above is not a build id — a bare token such as
   `garbage`, a token containing whitespace, or a timestamp such as the
   `20261211T0751Z` form. Such a body is silently ignored, not an exit.
+- A heartbeat that is not a regular file is never opened: a FIFO or a device
+  could block the tick, so its body is not read and it is no claim. The
+  provider only writes a regular file here.
 
 The mtime staleness rule keeps its current meaning and priority — a stale
 heartbeat still wins, whatever the body says.
