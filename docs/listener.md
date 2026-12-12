@@ -228,3 +228,103 @@ process and never removes `state.json`; a second run removes nothing.
 `pack/tests/listener-live.sh` is the opt-in live check
 (`GC_REX_LISTENER_LIVE=1 REX_SESSION=session:<id>`); the deterministic driver is
 `pack/tests/check-listener-state.sh`.
+
+## Measure it
+
+`pack/tests/listener-bench.sh` drives the acceptance measurement of the listener
+(ADR-0043, issue #360): it compares `gc session list` with the listener disabled
+and enabled, measures event-to-file latency, and records a sustained event rate.
+It is a measurement, not a test: it never runs in CI, and every mode but
+`--summary`, `--summary-ns` and `--print-condition` needs a live Rex server and a
+populated city.
+Opt in with `GC_REX_LISTENER_BENCH=1`; without it the driver refuses before it
+reads anything. `pack/tests/check-listener-bench.sh` proves the deterministic
+half (the arithmetic and the preconditions) and is the part CI runs.
+
+The measured binary must be the one under test. Build it from a **clean
+committed** worktree. The provider is the script the pack's `gc-runtime-rex`
+entry point execs, and that entry point caches under **its own** pack version,
+so build into the version dir of the pack the target city resolves into an
+isolated cache (`pack/bin/_lib.sh:11-18`):
+
+```sh
+# <pack> is the pack the target city resolves (for a city that imports this
+# repo, the cached checkout of the imported pack), not necessarily this
+# worktree. The shim there reads its own pack.toml version.
+export GC_RUNTIME_CACHE_DIR=${TMPDIR:-/tmp}/listener-bench-cache
+pack=<abs path to the pack the city resolves>
+ver=$(. "$pack/bin/_lib.sh"; gc_pack_version "$pack")
+bin=$(. "$pack/bin/_lib.sh"; gc_runtime_bin_dir "$ver")
+mkdir -p "$bin"
+go -C provider build -ldflags "-X main.buildVersion=$ver" \
+	-o "$bin/gc-runtime-rex" ./cmd/gc-runtime-rex
+"$bin/gc-runtime-rex" version   # expect "version":"$ver" and a 7-char revision
+```
+
+Building only under *this* worktree's version is not enough when the city
+imports the pack from elsewhere: the shim never looks there. Confirm the
+identity before measuring; a devel or dirty build gets no identity, so it never
+starts a listener and cannot produce the enabled condition. Record the commit,
+the binary's `sha256sum`, the identity string and `uname -a` with the results.
+
+Assert the identity is non-empty before measuring: a devel or dirty build gets
+no identity, so it never starts a listener and cannot produce the enabled
+condition. Record the commit, the binary's `sha256sum`, the identity string and
+`uname -a` with the results.
+
+### The two conditions
+
+| Condition | Env |
+| --- | --- |
+| disabled | `GC_REX_LISTENER_SPAWN=0 GC_REX_LISTENER_MAX_AGE=0` |
+| enabled | `GC_REX_LISTENER_SPAWN=1 GC_REX_LISTENER_MAX_AGE=3s` (defaults) |
+
+Both switches are needed for the disabled condition: `SPAWN=0` keeps a writer
+from starting, and `MAX_AGE=0` makes the reader treat any document as stale
+(`provider/internal/provider/listenerviews.go:202-214`). `--print-condition
+disabled|enabled` prints the exact environment for either condition.
+
+The switches only matter if they reach the provider. The driver sets
+`GC_NO_API=1` on every measured run so `gc` answers locally and spawns the
+provider itself, inheriting the two variables. Without it a long-lived
+`gc supervisor` answers `gc session list` and the switches never leave the
+calling shell. If you run `gc session list` by hand for a cross-check, set
+`GC_NO_API=1` for the same reason.
+
+### The run
+
+```sh
+# Interleaved `gc session list` distribution, disabled vs enabled. Two blocks,
+# each with one discarded warm-up run per condition, then 30 recorded runs.
+GC_REX_LISTENER_BENCH=1 REX_SESSION=session:<id> sh pack/tests/listener-bench.sh --latency >latency.tsv
+
+# Event-to-file latency for one view change and one process change (>=20 samples
+# per kind). Mutates only the measurement session.
+GC_REX_LISTENER_BENCH=1 REX_SESSION=session:<id> \
+	GC_REX_LISTENER_BENCH_ALLOW_MUTATION=1 \
+	sh pack/tests/listener-bench.sh --event-latency
+
+# Sustained (>=600 s) event-rate capture; a scripted fallback runs when the city
+# is idle for the whole first minute.
+GC_REX_LISTENER_BENCH=1 REX_SESSION=session:<id> \
+	sh pack/tests/listener-bench.sh --rate
+
+# Report the actual session/window/block population.
+GC_REX_LISTENER_BENCH=1 REX_SESSION=session:<id> \
+	sh pack/tests/listener-bench.sh --populate
+```
+
+Minimums: at least 30 runs per condition and at least 600 s of capture. Discard
+one warm-up `gc session list` per block — the first enabled read after a quiet
+period pays the listener's first publish (about 0.3 s), which is not steady
+state. Before each enabled block, `--check-document` asserts the document
+exists, is fresh and carries the measured build id; a stale or foreign document
+makes the enabled run invalid rather than silently measuring the live path. The
+driver reports median, p95 and max per condition with the run count and the
+population, so the comparison against the 0.8–1.1 s baseline from issue #348 is
+explicit.
+
+The numbers, the raw logs and the exact commands go into ADR-0043's
+`## Consequences` (replacing the "Not verified" bullet) and the artifact root;
+the committed driver, not a host-specific fixture, is what makes them
+reproducible.
