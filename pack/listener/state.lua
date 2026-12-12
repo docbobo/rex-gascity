@@ -301,7 +301,7 @@ function M.decode(text)
 	if i <= n then
 		return err("trailing data at byte " .. i)
 	end
-	if type(result) ~= "table" or M.is_array(result) then
+	if type(result) ~= "table" or result == M.null or M.is_array(result) then
 		return err("document is not an object")
 	end
 	return result
