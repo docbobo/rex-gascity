@@ -91,25 +91,49 @@ provider reads a file.
   - Idle exit: the script left when the heartbeat went stale.
   - Process state: 50 blocks, 0 stale against live after settling; seed read
     cost about 1–2 ms of script CPU per block; first file in 0.334 s from spawn.
-- Measured, not assumed (2026-12-11): the `enabled` condition is currently
-  **unreachable**, so the benefit is still unverified against the 0.8–1.1 s
-  baseline from #348. The delivered driver (`pack/tests/listener-bench.sh`;
-  runbook in `docs/listener.md` "Measure it") could not start the listener: the
-  shipped spawner passes `-s session:session:<uuid>` because it prefixes
-  `binding.SessionID`, which already carries the scheme
-  (`provider/internal/provider/listener_spawn.go:348`). `rex do` rejects that
-  target as an invalid session ID, so no document is published and every read
-  falls back live (docbobo/rex-gascity#388). What could be measured — host
-  `gas-city` (aarch64, Linux 7.3.5), scratch build `2026.12.01+4c5dbb7`, one
-  city session / 3 windows / 8 blocks, listener disabled
-  (`GC_REX_LISTENER_SPAWN=0 GC_REX_LISTENER_MAX_AGE=0`), N=30 — is median
-  1658.8 ms, p95 1970.5 ms, max 2088.4 ms. That is above the #348 baseline, but
-  it is not evidence for or against the listener. Re-run `--latency` once #388
-  is fixed.
-- Still unverified: a sustained agent workload, event-to-file wall latency, the
-  rate of `process_changed` under real tool use (our 5-minute sample was
-  dominated by short-lived blocks), and the enabled half of the Go side
-  (reading, locking, spawning, the version check).
+- Measured, not assumed (2026-12-12): the `enabled` condition now works, and
+  the listener is a large win over the shipped path. Host `gas-city` (aarch64,
+  Linux 7.3.5), the #389 build `2026.12.01+3eb6198` (sha256
+  `dd5270118342c27b0c65ae48778f5918b652087d9de39177f193737f0a639f14`), one city
+  session / 3 windows / 9 blocks. The driver ran its documented commands
+  (`GC_REX_LISTENER_BENCH=1 REX_SESSION=session:<id> sh
+  pack/tests/listener-bench.sh --latency|--event-latency|--rate`), `--latency`
+  as N=30 per condition per interleaved block, two blocks with one warm-up
+  discarded each (N=60 total):
+  - disabled (`GC_REX_LISTENER_SPAWN=0 GC_REX_LISTENER_MAX_AGE=0`): median
+    1596.1 ms, p95 2435.7 ms, max 4607.9 ms.
+  - enabled (`GC_REX_LISTENER_SPAWN=1 GC_REX_LISTENER_MAX_AGE=3s`): median
+    1099.4 ms, p95 1353.6 ms, max 1555.7 ms.
+
+  That is a 1.45× median and 1.8× p95 improvement over the disabled condition.
+  The enabled median **reaches, but does not beat, the 0.8–1.1 s band from
+  #348**: 1099.4 ms is 0.6 ms inside the 1.1 s ceiling, well inside the
+  954–1556 ms run-to-run spread, and it is above the 0.7–0.8 s forced-local
+  figure #348 recorded for the same `GC_NO_API=1` command the driver runs. The
+  listener removes the per-read `rex` launch cost (the disabled median sits
+  0.5 s above the ceiling), but the residual is at the top of the band. A 1.45×
+  win does not justify reopening the ADR's *decision*; the absolute number is a
+  judgement call, so it is filed as a follow-up decision rather than passed
+  silently.
+  `--event-latency` (N=20 per kind) put a view change at median 57.9 ms / p95
+  66.2 ms / max 70.6 ms and a process change at median 12.7 ms / p95 30.9 ms /
+  max 33.3 ms. A 600 s `--rate` capture of the session counted 16
+  `session_view_changed`, 8 `terminal.process_changed`, 1 `terminal.child_exited`
+  and 1184 `progress_report`.
+- Two things had to be true for the enabled run to be reachable, and both are
+  now recorded so the next run does not rediscover them. First, the measured
+  binary must be built into the version directory the *resolved* pack's shim
+  reads (`GC_RUNTIME_CACHE_DIR`), and the provider must be able to resolve the
+  in-tree listener script (`GC_REX_PACK_DIR`) because the resolved pack predates
+  it. Second, `pack/listener/listener.lua` ended with `return M` on both the
+  `require` and the `rex do` paths; `rex do` encodes the chunk's return value,
+  so the first publish was followed by `cannot encode Lua function as JSON` and
+  the process exited (`pack/tests/listener-script.lua` now drives that chunk
+  contract). The chunk returns nothing on the `rex do` path; `require` still
+  returns the module. This was the last of the three bugs #388/#389 left open.
+- Still unverified: hosts other than the one above, city sizes other than one
+  session / 3 windows / 9 blocks, and captures longer than 600 s. The numbers
+  here are one host, one build and one session.
 
 ## Alternatives rejected
 

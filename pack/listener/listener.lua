@@ -464,8 +464,15 @@ end
 
 -- `rex do` runs this file as a chunk; `require` passes a module name. Only the
 -- former starts the listener, so a test can load it and drive M.run directly.
+--
+-- `rex do` encodes the chunk's return value as JSON, so the chunk must return
+-- nothing on the `rex do` path: returning the module would encode its functions
+-- (`cannot encode Lua function as JSON`) and kill the listener right after its
+-- first publish. `require` still gets M, because its call passes the module
+-- name and skips the run.
 if ... == nil then
 	M.run(M.config_from_env())
+	return
 end
 
 return M
