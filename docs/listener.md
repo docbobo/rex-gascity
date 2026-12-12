@@ -316,9 +316,9 @@ absolute paths), and a dead pid record of another build is debris and reads as
 
 `gc-runtime-rex listener --doctor` exits 0 when every city is `running` or
 `stopped` (or no city state exists), 1 when any city is `wedged` or
-`wrong-build`, and 2 when the state base or a city cannot be read or the
-provider cannot be resolved. The walk never aborts on one unreadable city, and
-one bad city never hides another's row.
+`wrong-build`, and 2 when the state base or a city cannot be read. The walk
+never aborts on one unreadable city, and one bad city never hides another's
+row.
 
 #### Which command exposes which codes
 
@@ -330,6 +330,13 @@ Because a wedged or wrong-build listener is a fault an operator has to act on,
 (`2`), so `gc doctor` exits non-zero for a wedge rather than reporting it as a
 warning. gc runs the check script with no arguments and invokes `fix.sh` for a
 non-OK result; both scripts apply the mapping.
+
+The resolution exit is the adapter's, not the provider's. `run.sh` and
+`fix.sh` resolve the provider before they run it (through `provider.sh`), and
+when that fails — no `gc-runtime-rex` on `PATH`, no cached binary for the pack
+version, or a path that is not executable — the script reports the cause and
+exits 2 itself. The provider never runs in those cases, so that code is the
+adapter's, and no provider exit stands for a resolution failure.
 
 The check is read-only. It never writes under `D`, never creates a listener,
 and never signals a process. `--dry-run` is that same read-only path and keeps

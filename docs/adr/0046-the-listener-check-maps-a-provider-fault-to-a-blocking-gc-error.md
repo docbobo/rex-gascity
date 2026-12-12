@@ -10,8 +10,10 @@ It resolves the provider and runs `gc-runtime-rex listener --doctor
 [--dry-run|--fix]` (`provider/internal/provider/listener_doctor.go`). The
 provider classifies every city `running`/`stopped`/`wedged`/`wrong-build` and
 keeps its own exit contract, documented in `docs/rex-provider.md`: `0` healthy,
-`1` a wedge or a build mismatch, `2` the state base or a city cannot be read or
-the provider cannot be resolved.
+`1` a wedge or a build mismatch, `2` the state base or a city cannot be read.
+Resolution is not part of the provider's contract: `run.sh` resolves the
+provider before it runs it, and when that fails it reports the cause and exits
+`2` itself, so the provider never runs and cannot return that code.
 
 gc reads a pack check's exit code as its pack protocol instead: `0` OK, `1` an
 advisory warning, `2` an error, and only an error fails the run
