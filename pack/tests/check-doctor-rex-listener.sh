@@ -301,6 +301,12 @@ assert_contains "$work/base-error.out" "$work/state-file" "failing state base pa
 assert_contains "$work/base-error.out" "not a directory" "failing state base reason"
 
 state_base=$work/state-running
+# Refresh the running fixture: the intervening cases above may have taken longer
+# than the three-second freshness bound, which would make the doctor report the
+# live city as wedged instead of running.
+stamp=$(now)
+write_doc "$city" "$build_id" "$stamp"
+printf '%s\n' "$build_id" >"$city/listener/heartbeat"
 run "$build" "$work/after-base-error.out" 0 listener --doctor
 assert_contains "$work/after-base-error.out" "city running:" "fixtures after the unreadable base"
 
