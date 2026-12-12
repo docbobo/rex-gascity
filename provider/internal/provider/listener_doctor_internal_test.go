@@ -29,6 +29,11 @@ type doctorCity struct {
 
 func newDoctorCity(t *testing.T, name string) *doctorCity {
 	t.Helper()
+	// Pin the freshness bound so the operator's GC_REX_LISTENER_MAX_AGE cannot
+	// decide whether a one-second-old fixture document reads as fresh (0
+	// disables the reader bound). Tests that exercise another bound override
+	// this after the fixture is built.
+	t.Setenv(listenerMaxAgeEnv, listenerstate.DefaultMaxAge.String())
 	base := migrateBase(t)
 	return addDoctorCity(t, base, time.Now(), name)
 }
@@ -518,6 +523,32 @@ func TestListenerDoctorFixKeepsFreshDocument(t *testing.T) {
 	opts := c.options()
 	opts.Fix = true
 	rep, _ := doctorRows(t, opts)
+	if rep.Cleared() != 0 {
+		t.Fatalf("fix cleared a city with a fresh document: %+v", rep.Cities)
+	}
+	if _, err := os.Stat(listenerPidPath(c.dir)); err != nil {
+		t.Errorf("the pid record of a fresh-document city was removed: %v", err)
+	}
+}
+
+// TestListenerDoctorFixturePinsMaxAge is the regression for the CodeRabbit
+// finding on #391: the shared doctor fixture must not inherit the operator's
+// GC_REX_LISTENER_MAX_AGE. With the ambient bound at 0 a one-second-old
+// document reads as not fresh, which both fails the classifier's freshness
+// assertion and lets --fix remove a fresh-document city's pid record.
+func TestListenerDoctorFixturePinsMaxAge(t *testing.T) {
+	t.Setenv(listenerMaxAgeEnv, "0")
+	c := newDoctorCity(t, "atlas")
+	c.pid(t, doctorDeadPid, testListenerBuildID)
+	c.document(t, testListenerBuildID, c.now.Add(-time.Second))
+	c.heartbeat(t, time.Second)
+
+	opts := c.options()
+	opts.Fix = true
+	rep, byCity := doctorRows(t, opts)
+	if !byCity["atlas"].DocumentFresh {
+		t.Error("DocumentFresh = false, want the fixture's default bound")
+	}
 	if rep.Cleared() != 0 {
 		t.Fatalf("fix cleared a city with a fresh document: %+v", rep.Cities)
 	}
