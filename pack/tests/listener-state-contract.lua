@@ -384,4 +384,33 @@ for _, text in ipairs(rejected) do
 end
 pass("numbers: rejects leading zeros and incomplete fractions/exponents")
 
+-- Kept from the non-finite-number fix (#365): num() normalizes the literal
+-- before tonumber, so the stub covers the normalized forms it passes.
+-- On Lua 5.4 an overflowing numeral is not nil: tonumber("1e999") is
+-- math.huge. A decoder that returns it accepts a document the encoder then
+-- refuses to write. Simulate the 5.4 result so the assertion holds on every
+-- interpreter the check runs under.
+local real_tonumber = tonumber
+local overflow = {
+	["1e999"] = math.huge,
+	["-1e999"] = -math.huge,
+	["1.0e999"] = math.huge,
+	["-1.0e999"] = -math.huge,
+}
+_G.tonumber = function(s)
+	if overflow[s] ~= nil then
+		return overflow[s]
+	end
+	return real_tonumber(s)
+end
+for _, literal in ipairs({ "1e999", "-1e999" }) do
+	local value, err = state.decode('{"n":' .. literal .. '}')
+	if value ~= nil or err == nil then
+		_G.tonumber = real_tonumber
+		fail("a non-finite decoded number (" .. literal .. ") must return nil and an error")
+	end
+end
+_G.tonumber = real_tonumber
+pass("rejects a non-finite number")
+
 os.exit(0)
