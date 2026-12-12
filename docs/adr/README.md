@@ -18,7 +18,7 @@ make adr TITLE="the pane lock is per session"
 That writes `docs/adr/NNNN-the-pane-lock-is-per-session.md` from `template.md`
 and prints its path. Fill it in, then add its row below.
 
-- Statuses: `Proposed`, `Accepted`, `Superseded by ADR-NNNN`, `Rejected`.
+- Statuses: `Proposed`, `Accepted`, `Superseded by ADR-NNNN`, `Reopened`, `Rejected`.
 - Date the decision, not the backfill. Mark `(backfilled)` when the two differ.
 - Keep it to about a page. Link the longer standing documents
   (`docs/rex-provider.md`, `docs/REX-CONTRACT.md`) rather than copying them.
@@ -72,6 +72,6 @@ live in the `AGENTS.md` files.
 | [0040](0040-one-gate-seam-for-the-pre-input-checks.md) | One gate seam for the pre-input checks | Proposed |
 | [0041](0041-the-rex-label-module-owns-every-grammar.md) | The Rex label module owns every grammar | Accepted |
 | [0042](0042-dedupe-session-views-per-observation.md) | One `SessionView` per addressed session id per observation | Accepted |
-| [0043](0043-a-per-city-listener-publishes-rex-state-to-a-file.md) | A per-city listener publishes Rex state to a file | Accepted |
+| [0043](0043-a-per-city-listener-publishes-rex-state-to-a-file.md) | A per-city listener publishes Rex state to a file | Reopened |
 | [0044](0044-the-listener-document-answers-read-only-observations.md) | The listener document answers read-only observations, and only a running reading is reused | Accepted |
 | [0045](0045-the-provider-starts-the-listener-on-demand-and-it-exits-when-idle.md) | The provider starts the listener on demand and it exits when idle | Accepted |

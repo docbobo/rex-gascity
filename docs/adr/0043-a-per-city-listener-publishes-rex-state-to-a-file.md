@@ -1,6 +1,6 @@
 # 0043. A per-city listener publishes Rex state to a file
 
-- Status: Accepted
+- Status: Reopened (2026-12-12)
 - Date: 2026-12-08
 
 ## Context
@@ -111,10 +111,9 @@ provider reads a file.
   954–1556 ms run-to-run spread, and it is above the 0.7–0.8 s forced-local
   figure #348 recorded for the same `GC_NO_API=1` command the driver runs. The
   listener removes the per-read `rex` launch cost (the disabled median sits
-  0.5 s above the ceiling), but the residual is at the top of the band. A 1.45×
-  win does not justify reopening the ADR's *decision*; the absolute number is a
-  judgement call, so it is filed as a follow-up decision rather than passed
-  silently.
+  0.5 s above the ceiling), but the residual is at the top of the band. The
+  result reaches but does not beat the baseline, so #360's reopen trigger fires
+  and this decision is reopened (see "Reopened" below).
   `--event-latency` (N=20 per kind) put a view change at median 57.9 ms / p95
   66.2 ms / max 70.6 ms and a process change at median 12.7 ms / p95 30.9 ms /
   max 33.3 ms. A 600 s `--rate` capture of the session counted 16
@@ -134,6 +133,35 @@ provider reads a file.
 - Still unverified: hosts other than the one above, city sizes other than one
   session / 3 windows / 9 blocks, and captures longer than 600 s. The numbers
   here are one host, one build and one session.
+
+## Reopened (2026-12-12)
+
+Issue #360 measures the listener against the 0.8-1.1 s baseline from #348 and
+requires: if the listener does not beat the baseline, this ADR is reopened. The
+enabled median above (1099.4 ms) reaches, but does not beat, that baseline, so
+the trigger fired. The decision is reopened for reassessment rather than left
+`Accepted` with a deferred follow-up.
+
+Reopening means the adoption decision is no longer settled on the measured
+performance. The measurement is one host, one build and one session, and the
+enabled median sits inside the run-to-run spread of both conditions, so the
+comparison is not decisive on its own. The reassessment is open; it is not made
+here. The directions on the table:
+
+- **Keep the listener and accept the residual.** It is still a 1.45x median /
+  1.8x p95 win over the shipped path, and no read pays a `rex` launch. Choosing
+  this needs an explicit amendment to #360's beat-the-baseline requirement; the
+  reopen does not assume that amendment.
+- **Keep the listener and close the residual.** The per-read launch is gone, so
+  the remaining cost sits in the provider's own read path, not in the listener.
+  That is a separate optimization, not a reason to keep this record `Accepted`.
+- **Fall back to the shipped path.** This removes the listener's long-lived
+  process, heartbeat and `gc doctor` surface, but restores the per-read launch
+  the listener was built to remove.
+
+The choice needs the maintainer. Until one of the directions is decided, the
+listener stays implemented (ADR-0044, ADR-0045) and this ADR stays `Reopened`,
+not `Accepted`.
 
 ## Alternatives rejected
 
