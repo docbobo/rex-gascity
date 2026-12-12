@@ -149,9 +149,9 @@ comparison is not decisive on its own. The reassessment is open; it is not made
 here. The directions on the table:
 
 - **Keep the listener and accept the residual.** It is still a 1.45x median /
-  1.8x p95 win over the shipped path, and no read pays a `rex` launch. Choosing
-  this needs an explicit amendment to #360's beat-the-baseline requirement; the
-  reopen does not assume that amendment.
+  1.8x p95 win over the shipped path, and no cached read pays a `rex` launch.
+  Choosing this needs an explicit amendment to #360's beat-the-baseline
+  requirement; the reopen does not assume that amendment.
 - **Keep the listener and close the residual.** The per-read launch is gone, so
   the remaining cost sits in the provider's own read path, not in the listener.
   That is a separate optimization, not a reason to keep this record `Accepted`.
