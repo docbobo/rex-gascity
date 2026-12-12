@@ -208,8 +208,9 @@ and why the pre-tag readers stay until the city is migrated, is
 A further check, `rex-gascity-runtime:rex-listener` (from
 `pack/doctor/rex-listener/`), covers the long-lived per-city listener that
 publishes `<state-dir>/listener/state.json`. Run
-`gc doctor --check rex-gascity-runtime:rex-listener` for the read-only report,
-or add `--fix` to drop dead sidecars.
+`gc doctor --check rex-gascity-runtime:rex-listener --verbose` for the read-only
+report. gc prints only the first line unless `--verbose` is passed, so the
+per-city rows are shown only with it. Add `--fix` to drop dead sidecars.
 
 The row walks every city state dir and names exactly one state per city:
 

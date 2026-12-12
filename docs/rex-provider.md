@@ -229,12 +229,13 @@ publishes `D/listener/state.json`. `docs/listener.md` is the runbook; this is
 what the row reports.
 
 ```sh
-gc doctor --check rex-gascity-runtime:rex-listener
-gc doctor --check rex-gascity-runtime:rex-listener --fix
+gc doctor --check rex-gascity-runtime:rex-listener --verbose
+gc doctor --check rex-gascity-runtime:rex-listener --fix --verbose
 ```
 
-It walks every city state dir (no `--city` is needed) and prints one row per
-city with exactly one `state=` token:
+gc prints only the check's first line unless `--verbose` is passed, so the
+per-city rows need it to be shown. It walks every city state dir (no `--city`
+is needed) and prints one row per city with exactly one `state=` token:
 
 | `state=` | Meaning | Exit |
 | --- | --- | --- |

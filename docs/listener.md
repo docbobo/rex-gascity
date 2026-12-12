@@ -33,11 +33,13 @@ place: the next read behaves as configured, and no cleanup is implied.
 The doctor row reports either setting:
 
 ```sh
-gc doctor --check rex-gascity-runtime:rex-listener
-gc doctor --check rex-gascity-runtime:rex-listener --fix
+gc doctor --check rex-gascity-runtime:rex-listener --verbose
+gc doctor --check rex-gascity-runtime:rex-listener --fix --verbose
 ```
 
-A city that never needed a listener, or whose spawner is switched off, is
+gc prints only the check's first line unless `--verbose` is passed; the
+per-city rows are the details, so `--verbose` is how the evidence is shown. A
+city that never needed a listener, or whose spawner is switched off, is
 `state=stopped` and exits 0; a disabled hook is not a fault. The row and its
 evidence are described under [The doctor row](#the-doctor-row).
 
