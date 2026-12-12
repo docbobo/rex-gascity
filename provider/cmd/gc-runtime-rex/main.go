@@ -973,20 +973,37 @@ func runListenerDoctor(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
+// executablePath resolves the running provider's own path. It is a variable so
+// a test can prove both the path form and the fallback when the platform cannot
+// answer.
+var executablePath = os.Executable
+
 // listenerCleanupHint names the command that removes stale listener sidecars.
 // `gc doctor --fix` dispatches a pack's fix script only after the check returns
 // non-OK (gascity internal/doctor/doctor.go:121), and a stopped city -- the
 // only city a cleanup targets -- is OK and exits 0, so the fix gate never
 // reaches the removal. The hint names the direct cleanup instead: the pack
 // script when the pack root is known (the shim exports GC_REX_PACK_DIR, gc
-// exports GC_PACK_DIR to pack scripts), else the provider's own fix form.
+// exports GC_PACK_DIR to pack scripts), else the provider's own fix form. That
+// form names the running executable's path: the provider may be invoked by
+// absolute path with its directory off PATH, where a bare name would not run.
 func listenerCleanupHint() string {
 	for _, env := range []string{"GC_REX_PACK_DIR", "GC_PACK_DIR"} {
 		if dir := strings.TrimSpace(os.Getenv(env)); dir != "" {
 			return "sh " + filepath.Join(dir, "doctor", "rex-listener", "cleanup.sh")
 		}
 	}
-	return "gc-runtime-rex listener --doctor --fix"
+	exe, err := executablePath()
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return "gc-runtime-rex listener --doctor --fix"
+	}
+	return shellQuote(exe) + " listener --doctor --fix"
+}
+
+// shellQuote renders s as one POSIX shell word, so an executable path with a
+// space or quote still runs when an operator pastes the hint.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // reportListenerDoctor renders one verdict line, then exactly one row per city.
