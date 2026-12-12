@@ -436,10 +436,13 @@ assert_contains "$work/cleanup.out" "city healthy: state=stopped" "cleanup healt
 [ ! -f "$cleanup_healthy/listener/state.json" ] || fail "cleanup wrote a state document"
 
 # The dry-run hint names the pack entrypoint; without a pack root it falls back
-# to the provider command. Neither is the gated `gc doctor --fix`.
+# to the running provider, by path so a shell without its directory on PATH can
+# still run it. Neither is the gated `gc doctor --fix`.
 unset GC_REX_PACK_DIR GC_PACK_DIR || true
 GC_REX_STATE_DIR=$cleanup_base "$build" listener --doctor --dry-run >"$work/hint-fallback.out" 2>&1 || fail "fallback hint invocation failed"
-assert_contains "$work/hint-fallback.out" "gc-runtime-rex listener --doctor --fix" "dry-run fallback hint"
+assert_contains "$work/hint-fallback.out" "$build" "dry-run fallback hint names the running provider"
+assert_contains "$work/hint-fallback.out" "listener --doctor --fix" "dry-run fallback hint names the fix form"
+assert_absent "$work/hint-fallback.out" 'run `gc-runtime-rex listener' "dry-run fallback hint names a bare provider name"
 
 GC_REX_PACK_DIR=$repo/pack GC_REX_STATE_DIR=$cleanup_base \
   "$build" listener --doctor --dry-run >"$work/hint-pack.out" 2>&1 || fail "pack hint invocation failed"
