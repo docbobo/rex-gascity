@@ -38,12 +38,19 @@ local clock = 1796739143 -- fixed start so two publishes differ on a tick
 
 -- Publication counting: the listener writes state.json.tmp and renames it, so
 -- every publish opens that path exactly once. Counting the opens is the only
--- way to tell a publish from an unchanged file inside one virtual second.
+-- way to tell a publish from an unchanged file inside one virtual second. The
+-- heartbeat opens are counted too, so a case can prove the type check ran
+-- before the read: a non-regular entry must never be opened.
 local active_host = nil
+local heartbeat_path = tmp .. "/heartbeat"
 local real_open = io.open
 io.open = function(path, mode, ...)
-	if active_host ~= nil and type(path) == "string" and path:match("/state%.json%.tmp$") then
-		active_host.publishes = active_host.publishes + 1
+	if active_host ~= nil and type(path) == "string" then
+		if path:match("/state%.json%.tmp$") then
+			active_host.publishes = active_host.publishes + 1
+		elseif path == heartbeat_path then
+			active_host.heartbeat_opens = active_host.heartbeat_opens + 1
+		end
 	end
 	return real_open(path, mode, ...)
 end
@@ -105,6 +112,7 @@ local function new_host(options)
 		calls = {},
 		logs = {},
 		publishes = 0,
+		heartbeat_opens = 0,
 		timers = {},
 		stopped = nil,
 		views = options.views or {},
@@ -999,9 +1007,11 @@ do
 	write_heartbeat("2026.12.09+foreign\n")
 	local tick_host = heartbeat_host({ heartbeat_mtime = os.time(), heartbeat_regular = false })
 	tick_host.publishes = 0
+	tick_host.heartbeat_opens = 0
 	advance(tick_host, 1.5)
 	expect("non-regular heartbeat stop", tick_host.stopped, nil)
 	expect("non-regular heartbeat publishes", tick_host.publishes, 1)
+	expect("non-regular heartbeat opens", tick_host.heartbeat_opens, 0)
 	expect("non-regular heartbeat body warning", count_logs(tick_host, "build"), 0)
 	local checked_type = false
 	for _, argv in ipairs(tick_host.execs or {}) do
