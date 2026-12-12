@@ -24,7 +24,13 @@ dry-run output named that unreachable command.
 We keep the stopped-city exit contract and expose the cleanup as an explicit
 command: `sh pack/doctor/rex-listener/cleanup.sh`, which runs
 `gc-runtime-rex listener --doctor --fix` directly. The dry-run output names that
-command, and the runbook (`docs/listener.md`) points to it.
+command, and the runbook (`docs/listener.md`) points to it. The hint has two
+forms: when the pack root is known from `GC_REX_PACK_DIR` or `GC_PACK_DIR`, it
+names `sh '<pack>/doctor/rex-listener/cleanup.sh'`; with neither variable set it
+names the running provider's own path,
+`'<provider>' listener --doctor --fix`. Each path is one quoted shell word, so
+a path with spaces or quotes still runs. Neither form is the gated
+`gc doctor --fix`.
 
 ## Consequences
 
