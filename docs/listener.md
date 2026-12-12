@@ -304,15 +304,17 @@ still inside the freshness bound but whose writer is gone is `stopped`, not
 cannot be read at all is not one of the four: it reports the read error and
 contributes exit 2 after the walk.
 
-Each city row names the evidence it inspected: the pid (and whether it is a
-live listener of this build), the current and observed build ids, the absolute
-`state.json`, `heartbeat` and `listener.log` paths, the document and heartbeat
-ages, and the log's byte size with a bounded last line. Paths are printed even
-when the file is missing, so an operator knows where to look; document contents
-are never printed. Non-healthy rows also name the freshness and idle bounds in
-force. The row is stable and greppable (`state=`, `build_id=`, `observed=`,
-absolute paths), and a dead pid record of another build is debris and reads as
-`stopped`, not `wrong-build`.
+Each city row names the evidence it inspected: the pid and the absolute
+`listener.pid` path, whether the pid passed verification (`verified=[true|false]`,
+a live listener of this build, reported separately from the build match), the
+current and observed build ids, the absolute `state.json`, `heartbeat` and
+`listener.log` paths, the document and heartbeat ages, and the log's byte size
+with a bounded last line. Paths are printed even when the file is missing, so an
+operator knows where to look; document contents are never printed. Non-healthy
+rows also name the freshness and idle bounds in force. The row is stable and
+greppable (`state=`, `pid_path=`, `verified=`, `build_id=`, `observed=`, absolute
+paths), and a dead pid record of another build is debris and reads as `stopped`,
+not `wrong-build`.
 
 `gc-runtime-rex listener --doctor` exits 0 when every city is `running` or
 `stopped` (or no city state exists), 1 when any city is `wedged` or

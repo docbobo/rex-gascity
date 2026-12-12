@@ -1029,8 +1029,10 @@ func reportListenerDoctor(rep provider.ListenerDoctorReport, stdout io.Writer) {
 }
 
 // listenerDoctorRow renders one city's stable `state=`/`key=value` row. Paths
-// are always printed, including a missing heartbeat and log, so an operator
-// knows where to look. Thresholds appear on the rows that need attention.
+// are always printed, including a missing pid record, heartbeat and log, so an
+// operator knows where to look. `verified=` reports whether the pid is a
+// listener of this build, a separate field from the build match in
+// `build_id=`/`observed=`. Thresholds appear on the rows that need attention.
 func listenerDoctorRow(c provider.ListenerCityDoctor) string {
 	documentAge := "unknown"
 	if c.Document {
@@ -1058,8 +1060,8 @@ func listenerDoctorRow(c provider.ListenerCityDoctor) string {
 	} else {
 		fmt.Fprintf(&b, "city %s: state=%s", c.City, c.State)
 	}
-	fmt.Fprintf(&b, " city=%s dir=%s pid=%d build_id=%s observed=%s",
-		c.City, c.Dir, c.Pid, buildID, observed)
+	fmt.Fprintf(&b, " city=%s dir=%s pid=%d pid_path=%s verified=%t build_id=%s observed=%s",
+		c.City, c.Dir, c.Pid, c.PidPath, c.Identity, buildID, observed)
 	fmt.Fprintf(&b, " document=%s age=%s document_build=%s",
 		c.DocumentPath, documentAge, documentBuild)
 	fmt.Fprintf(&b, " heartbeat=%s age=%s", c.HeartbeatPath, heartbeatAge)

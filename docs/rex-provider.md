@@ -255,14 +255,16 @@ still inside the freshness bound but whose writer is gone is `stopped`, not
 the failing path and reason and contributes exit 2 after the walk. The walk
 never aborts, so one unreadable city does not hide the others.
 
-Every row names the evidence it inspected: the pid record and whether the pid
-is a live listener of this build, the current `build_id` and `observed` build
-id, and the absolute paths of `D/listener/state.json`, `D/listener/heartbeat`
-and `D/listener/listener.log`, with the document and heartbeat ages and the
-log's byte size and bounded last line. Missing files still print their paths.
-A non-healthy row also prints the freshness and idle bounds in force. Document
-contents are never printed, and the row is stable and greppable (`state=`,
-`build_id=`, `observed=`, absolute paths).
+Every row names the evidence it inspected: the pid and its absolute
+`listener.pid` path, whether the pid passed verification (`verified=`), a live
+listener of this build kept separate from the build match, the current
+`build_id` and `observed` build id, and the absolute paths of
+`D/listener/state.json`, `D/listener/heartbeat` and `D/listener/listener.log`,
+with the document and heartbeat ages and the log's byte size and bounded last
+line. Missing files still print their paths. A non-healthy row also prints the
+freshness and idle bounds in force. Document contents are never printed, and the
+row is stable and greppable (`state=`, `pid_path=`, `verified=`, `build_id=`,
+`observed=`, absolute paths).
 
 `gc-runtime-rex listener --doctor` exits `0` when every city is `running` or
 `stopped` (or no city state exists), `1` when any city is `wedged` or
