@@ -217,7 +217,7 @@ The row walks every city state dir and names exactly one state per city:
 | State | Meaning | Exit |
 | --- | --- | --- |
 | `running` | A verified live listener of this build published a fresh, current-build document and keeps a heartbeat inside the idle window. | 0 |
-| `stopped` | No verified live listener and no current-build fresh document: never needed, exited after idle, pid gone or reused, sidecar debris, or spawning switched off. | 0 |
+| `stopped` | No verified live listener and no current-build fresh document: never needed, exited after idle, pid gone or reused, or sidecar debris. | 0 |
 | `wedged` | A verified live, same-build listener exists but its document is missing, unparsable, future-dated, older than the reader bound, or its heartbeat is missing or older than the idle window. | 1 |
 | `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's; both ids are shown. | 1 |
 
@@ -231,9 +231,11 @@ resolved. The check writes nothing, creates no listener and signals no
 process.
 
 With `GC_REX_LISTENER_SPAWN` set to `0`, `false` or `off`, spawning and
-heartbeat touching are disabled and reads go live; the city reports `stopped`
-with an explanatory note, not a fault. A devel build with no `version+revision`
-identity also reports `stopped`/not applicable and exits 0.
+heartbeat touching are disabled. It does not stop a listener already running
+and does not reject its document: a city with a live same-build listener still
+reports `running`, and its fresh document is still served. Use
+`GC_REX_LISTENER_MAX_AGE=0` to force reads live. A devel build with no
+`version+revision` identity reports `stopped`/not applicable and exits 0.
 
 `--fix` removes `listener.pid`, `heartbeat` and `listener.log` only for a city
 with no verified live listener and no fresh document. It never removes or

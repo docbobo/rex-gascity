@@ -240,7 +240,7 @@ is needed) and prints one row per city with exactly one `state=` token:
 | `state=` | Meaning | Exit |
 | --- | --- | --- |
 | `running` | A verified live listener of this build published a readable, current-build document inside `GC_REX_LISTENER_MAX_AGE` and keeps a heartbeat inside `GC_REX_LISTENER_STALE_AFTER`. | 0 |
-| `stopped` | No verified live listener and no current-build fresh document to serve: never needed, exited after idle, pid gone or reused, sidecar debris, or `GC_REX_LISTENER_SPAWN` off. | 0 |
+| `stopped` | No verified live listener and no current-build fresh document to serve: never needed, exited after idle, pid gone or reused, or sidecar debris. | 0 |
 | `wedged` | A verified live, same-build listener exists but the document is missing, unparsable, future-dated, older than the reader bound, or the heartbeat is missing or older than the idle window. | 1 |
 | `wrong-build` | A verified live listener, or a fresh document, records a build id other than the running provider's. Both ids are shown. | 1 |
 
@@ -270,9 +270,10 @@ re-runs the classifier after the removal, and a second run removes nothing. A
 
 A devel build with no `version+revision` identity starts no listener and trusts
 none, so every city reports `stopped`/not applicable with a note that the
-provider has no build identity, exit `0`; it is never `wrong-build`. A city
-whose spawner is switched off is likewise `stopped` with an explanatory note,
-not a fault.
+provider has no build identity, exit `0`; it is never `wrong-build`. Switching
+the spawner off is not a state of its own: it stops new starts and heartbeat
+touches only, so a live same-build listener it leaves running still reports
+`running`, and no row carries a spawn-disabled note.
 
 #### Version match
 
@@ -714,7 +715,7 @@ the widened read honest.
 | `GC_EXEC_CITY_PATH` | unset | gc's per-op city path; names the city by its last path component when `GC_EXEC_CITY_NAME` is unset |
 | `GC_REX_CITY` | `"default"` | Pins the canonical city namespace for the `[city] <city>` Rex session label and sidecar state subdirectory; also removes all fallback read namespaces |
 | `GC_REX_STATE_DIR` | `$XDG_STATE_HOME/rex-gascity` or `~/.local/state/rex-gascity` | Overrides the base directory for per-city sidecar state |
-| `GC_REX_LISTENER_SPAWN` | on | `0`, `false` or `off` (case-insensitive) stops the provider from starting the per-city listener; reads stay live and no sidecar is touched |
+| `GC_REX_LISTENER_SPAWN` | on | `0`, `false` or `off` (case-insensitive) stops the provider from starting the per-city listener and from touching the heartbeat; it does not stop a listener already running or reject its document, so use `GC_REX_LISTENER_MAX_AGE=0` to force reads live |
 | `GC_REX_LISTENER_MAX_AGE` | `3s` | How old a `published_at` the provider accepts from the listener document; a Go duration or bare seconds, and `0` disables serving from the document so every read goes live |
 | `GC_REX_LISTENER_SCRIPT` | `$GC_PACK_DIR/listener/listener.lua` | Explicit path of the listener script to start |
 | `GC_REX_LISTENER_STALE_AFTER` | `600` | Idle seconds handed to a started listener before it exits; clamped to `[60, 86400]` |
