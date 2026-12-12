@@ -235,6 +235,17 @@ current-build document is still inside the freshness bound but whose writer is
 gone is `stopped`, not `running`. The check writes nothing, creates no listener
 and signals no process.
 
+`GC_REX_LISTENER_MAX_AGE=0` is the one exception to the age test, and the row is
+not the reader. With the bound at `0` the provider never opens the document —
+every read goes live (`provider/internal/provider/listenerviews.go:236-238`) —
+while the row still reads it and skips only the age check
+(`provider/internal/provider/listener_doctor.go:315-324`). A verified live
+same-build listener with a heartbeat inside the idle window therefore reports
+`running` even when its valid, current-build document is an hour old. The age
+stays visible as evidence and is not a fault; the `wedged` cause "older than the
+reader bound" applies only while a positive bound is in force
+(`provider/internal/provider/listener_doctor.go:349-351`).
+
 With `GC_REX_LISTENER_SPAWN` set to `0`, `false` or `off`, spawning and
 heartbeat touching are disabled. It does not stop a listener already running
 and does not reject its document: a city with a live same-build listener still
