@@ -278,7 +278,15 @@ stale record nor saves an adopted pane. A document published before a restart
 still lists the retired pane under the record's tab and pane label, so saving
 that adoption would replace the committed record of the pane that replaced it.
 A pane whose block is not the record's own is therefore not found in the
-document, and the live pass settles and saves the adoption.
+document.
+
+A document that does not hold the pane's session is a miss, not a verdict. The
+resolve repeats the read with a live-only memo (`liveRetryFor` in
+`provider/internal/provider/binding.go`), for `resolveLive` and `resolveFresh`
+alike and for the label scan a name with no stored binding falls back to. That
+live pass may write, so it is what drops the stale record or settles and saves
+the adoption; only it may report a pane stopped. A positive answer from the
+document still answers with no launch.
 
 The one kill switch is `GC_REX_LISTENER_MAX_AGE=0` (`R3`): every read goes live
 and the file is never opened. There is no second switch.
