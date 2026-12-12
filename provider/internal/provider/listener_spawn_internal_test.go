@@ -484,7 +484,7 @@ func TestListenerRetiresOtherBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	stub, _ := listenerStubScript(t, dir, "exit 0\n")
+	stub, counter := listenerStubScript(t, dir, "exit 0\n")
 	spec := listenerSpawnSpec{
 		Session:    "session:rex-s-0001",
 		StateDir:   dir,
@@ -498,6 +498,10 @@ func TestListenerRetiresOtherBuild(t *testing.T) {
 		t.Fatalf("spawn: %v", err)
 	}
 	waitFor(t, 3*time.Second, func() bool { return !listenerPidAlive(oldPid) })
+	// The spawner releases the replacement child, so this test must observe
+	// it run before it returns: a TempDir cleanup that won the race would
+	// find the stub's counter appearing underneath it ("directory not empty").
+	waitFor(t, 3*time.Second, func() bool { return strings.Count(readFileOrEmpty(counter), "\n") >= 1 })
 
 	rec, ok := readListenerPid(dir)
 	if !ok {
