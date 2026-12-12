@@ -349,9 +349,9 @@ sh pack/doctor/rex-listener/cleanup.sh
 ```
 
 It removes `listener.pid`, `heartbeat` and `listener.log` only for a city with
-no verified live listener and no fresh document. It never removes or rewrites
-`state.json`, never signals a process, re-asks the classifier after the removal,
-and a second run removes nothing.
+no verified live listener and no readable, fresh document. It never removes or
+rewrites `state.json`, never signals a process, re-asks the classifier after the
+removal, and a second run removes nothing.
 
 Do not rely on `gc doctor --fix` for this. gc runs the check first and dispatches
 a pack's fix script only when the check returns non-OK

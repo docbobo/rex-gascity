@@ -27,7 +27,7 @@
 # city a cleanup targets -- is OK and exits 0, so the removal never runs through
 # that gate; run cleanup.sh directly to drop a stopped city's sidecars. A fix
 # only drops the sidecars (pid file, heartbeat, log) of a city with no live
-# listener and no fresh document, and never removes state.json.
+# listener and no readable, fresh document, and never removes state.json.
 # Exit 0 when every city is consistent or the listener was never needed,
 # 1 on a fault, 2 when the provider cannot be resolved or the state cannot be
 # read.

@@ -16,7 +16,7 @@ import (
 // exactly one of the four contract states -- running, stopped, wedged or
 // wrong-build -- with the process, document, heartbeat and log it inspected. It
 // never signals a process; --fix only drops sidecars of a city that has no live
-// listener and no fresh document.
+// listener and no readable, fresh document.
 
 // The four listener states (REQ-001). They are the only classification tokens;
 // an inspection failure (ListenerCityDoctor.Err) is not a listener state.
@@ -394,10 +394,13 @@ func listenerDoctorNote(c ListenerCityDoctor, ageErr error) string {
 }
 
 // listenerDoctorClear is the bounded fix (REQ-008): only a stopped city whose
-// pid is not a verified live listener and whose document is not fresh loses its
-// sidecars. state.json is never removed and no process is ever signalled.
+// pid is not a verified live listener and whose document is readable and not
+// fresh loses its sidecars. A document that cannot be read leaves freshness
+// unknown — the devel build keeps its row stopped (REQ-012) — so it is not
+// debris and its sidecars stay. state.json is never removed and no process is
+// ever signalled.
 func listenerDoctorClear(c *ListenerCityDoctor, opts ListenerDoctorOptions, ageErr error) {
-	if c.Err != "" || c.State != ListenerStateStopped || c.Identity || c.DocumentFresh {
+	if c.Err != "" || c.State != ListenerStateStopped || c.Identity || c.DocumentErr != "" || c.DocumentFresh {
 		return
 	}
 	for _, path := range []string{c.PidPath, c.HeartbeatPath, c.LogPath} {
