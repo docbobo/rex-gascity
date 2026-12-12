@@ -75,3 +75,4 @@ live in the `AGENTS.md` files.
 | [0043](0043-a-per-city-listener-publishes-rex-state-to-a-file.md) | A per-city listener publishes Rex state to a file | Reopened |
 | [0044](0044-the-listener-document-answers-read-only-observations.md) | The listener document answers read-only observations, and only a running reading is reused | Accepted |
 | [0045](0045-the-provider-starts-the-listener-on-demand-and-it-exits-when-idle.md) | The provider starts the listener on demand and it exits when idle | Accepted |
+| [0046](0046-the-listener-check-maps-a-provider-fault-to-a-blocking-gc-error.md) | The listener check maps a provider fault to a blocking gc error | Accepted |

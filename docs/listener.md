@@ -286,7 +286,9 @@ step) re-check the pid's start ticks and command line before acting on it.
 rex-gascity-runtime:rex-listener`; all behavior is `gc-runtime-rex listener
 --doctor [--dry-run|--fix]` (`provider/internal/provider/listener_doctor.go`).
 It walks every city state dir and prints one `state=<token>` row per city,
-classified as exactly one of four states:
+classified as exactly one of four states. The `Exit` column is the provider
+command's code; gc reads the pack adapter's code instead (see [Which command
+exposes which codes](#which-command-exposes-which-codes)):
 
 | `state=` | Meaning | Exit |
 | --- | --- | --- |
@@ -312,14 +314,26 @@ force. The row is stable and greppable (`state=`, `build_id=`, `observed=`,
 absolute paths), and a dead pid record of another build is debris and reads as
 `stopped`, not `wrong-build`.
 
-Exit codes: 0 when every city is `running` or `stopped` (or no city state
-exists), 1 when any city is `wedged` or `wrong-build`, and 2 when the state base
-or a city cannot be read or the provider cannot be resolved. The walk never
-aborts on one unreadable city, and one bad city never hides another's row.
+`gc-runtime-rex listener --doctor` exits 0 when every city is `running` or
+`stopped` (or no city state exists), 1 when any city is `wedged` or
+`wrong-build`, and 2 when the state base or a city cannot be read or the
+provider cannot be resolved. The walk never aborts on one unreadable city, and
+one bad city never hides another's row.
+
+#### Which command exposes which codes
+
+`gc-runtime-rex listener --doctor` uses the provider's contract above. `gc
+doctor --check rex-gascity-runtime:rex-listener` uses gc's pack protocol
+instead: `0` is OK, `1` is a warning, and `2` is an error that fails the run.
+Because a wedged or wrong-build listener is a fault an operator has to act on,
+`run.sh` maps the provider's fault (`1`) and read error (`2`) onto gc's error
+(`2`), so `gc doctor` exits non-zero for a wedge rather than reporting it as a
+warning. gc runs the check script with no arguments and invokes `fix.sh` for a
+non-OK result; both scripts apply the mapping.
 
 The check is read-only. It never writes under `D`, never creates a listener,
 and never signals a process. `--dry-run` is that same read-only path and keeps
-the fault's exit code.
+the provider's exit code.
 
 On a devel build with no `version+revision` identity, a listener is neither
 started nor trusted, so every city reports `stopped`/not applicable with a note
