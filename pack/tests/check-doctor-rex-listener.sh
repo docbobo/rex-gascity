@@ -41,7 +41,15 @@ go -C "$repo/provider" build \
   -o "$build" ./cmd/gc-runtime-rex || fail "go build failed"
 
 devel=$work/gc-runtime-rex-devel
-go -C "$repo/provider" build -o "$devel" ./cmd/gc-runtime-rex || fail "devel go build failed"
+go -C "$repo/provider" build -buildvcs=false -o "$devel" ./cmd/gc-runtime-rex || fail "devel go build failed"
+
+# The devel fixture proves the identity-free path: it must carry no build
+# identity. On a clean checkout a plain `go build` stamps vcs.revision and
+# vcs.modified, so a devel build could read as a known build and never reach
+# the not-applicable note (CodeRabbit on #391). Assert the stamp is absent.
+if go version -m "$devel" | grep -q 'vcs\.revision'; then
+  fail "devel build carries a VCS stamp; build it with -buildvcs=false"
+fi
 
 # The scripts themselves must stay runnable; the provider answers, the scripts
 # only resolve it.
