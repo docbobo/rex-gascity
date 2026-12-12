@@ -1,4 +1,4 @@
-# 0046. Stopped-city listener cleanup is an explicit command, not a doctor fault
+# 0047. Stopped-city listener cleanup is an explicit command, not a doctor fault
 
 - Status: Proposed
 - Date: 2026-12-12
