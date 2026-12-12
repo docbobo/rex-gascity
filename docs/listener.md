@@ -43,12 +43,15 @@ evidence are described under [The doctor row](#the-doctor-row).
 
 ## Run it by hand
 
+Use a scratch state directory, not a city's live one:
+
 ```sh
-D=/path/to/city-state-dir
+D=$(mktemp -d)
 mkdir -p "$D/listener"
-touch "$D/listener/heartbeat"
-# In another shell, keep the heartbeat fresh, as the provider will:
-while :; do touch "$D/listener/heartbeat"; sleep 2; done
+: > "$D/listener/heartbeat"
+# Keep the heartbeat fresh from this shell, as the provider will:
+while :; do touch "$D/listener/heartbeat"; sleep 2; done &
+HEARTBEAT_PID=$!
 
 # GC_REX_LISTENER_BUILD_ID is the provider's build id, <version>+<revision>;
 # the heartbeat section below defines the form.
@@ -57,7 +60,34 @@ GC_REX_LISTENER_STATE_DIR="$D" \
 GC_REX_LISTENER_HEARTBEAT="$D/listener/heartbeat" \
 GC_REX_LISTENER_BUILD_ID="2026.12.02+669e4ae" \
 	rex do -s session:<id> pack/listener/listener.lua
+
+# When the listener exits, stop refreshing the heartbeat:
+kill "$HEARTBEAT_PID"
 ```
+
+The heartbeat starts empty because `: >` truncates it, and an empty body is not a
+claim: the listener keeps running while the mtime stays fresh. This is why the
+example must use a scratch state directory. Pointed at a live city, the
+truncation would clear the provider's claim first, so the listener would find no
+claim and keep running, and it would replace the live `listener/state.json` when
+it publishes at startup if the initial session read succeeds. Without the
+truncation, `touch` would preserve a foreign heartbeat body, so the listener
+would exit on a build mismatch, but only after that startup publish (see "The
+heartbeat").
+
+The `2026.12.02+669e4ae` above is only a placeholder in the scratch run. To use
+the provider's actual build id, run `gc-runtime-rex version` (the binary behind
+the pack's `bin/gc-runtime-rex`); it prints the build report:
+
+```json
+{"module":"github.com/docbobo/rex-gascity","version":"2026.12.02","revision":"669e4ae1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7"}
+```
+
+The build id is the report's `version` plus `+` plus the first seven characters
+of its `revision`, for example `2026.12.02+669e4ae`. A report with an empty
+`version`, an empty `revision` or `modified: true` has no build id (a devel or
+dirty build never starts a listener either), so leave the heartbeat empty and
+keep the placeholder there.
 
 `-s` scopes the script to the one session in `GC_REX_LISTENER_SESSION`. Without
 it the script would hear every session; the environment variable alone decides

@@ -771,22 +771,27 @@ for t in sh awk sed grep cut mkdir mktemp mv rm cp chmod dirname cat \
 done
 nd_path="$work/tools-nogh:$nodate"
 # The <=3 fetches SHARE one whole-fetch budget. With a real clock a slow-but-
-# SUCCESSFUL checksums fetch (5 s) consumes most of a 6 s budget, so the stalled
-# ASSET fetch is reaped at only the ~1 s remainder and the whole run ends near 6 s.
-# A fresh per-fetch budget would run 5+6 = 11 s. The timeout message names the
-# asset, which proves the asset request actually ran (FAKE_CURL_SLEEP never logs).
+# SUCCESSFUL checksums fetch (6 s) consumes most of a 10 s budget, so the stalled
+# ASSET fetch is reaped at only the ~4 s remainder and the whole run ends near
+# 10 s. A fresh per-fetch budget would run 6+10 = 16 s. The timeout message names
+# the asset, which proves the asset request actually ran (FAKE_CURL_SLEEP never
+# logs). The 6-of-10 shape keeps a 4 s cushion between the checksums fetch and
+# the budget: a runner that spends ~1 s before the first fetch (as the 08:00Z
+# pack-verify run on PR #383 did) still lets the slow checksums fetch SUCCEED,
+# where the earlier 5-of-6 shape reaped it and failed the case. The elapsed
+# bounds stay well inside both the shared (~10 s) and per-fetch (~16 s) totals.
 rm -rf "$work/cache"; reset_logs
 start=$(date +%s)
 rc=0
 out=$(env -i HOME="$work/home-budget" PATH="$nogh_path" \
     FAKE_UNAME_S=Darwin FAKE_UNAME_M=arm64 FAKE_RELEASE_DIR="$work/release" \
-    FAKE_CURL_SLEEP_CHECKSUMS=5 FAKE_CURL_SLEEP_ASSET=30 \
-    GC_RUNTIME_INSTALL_DIR="$work/cache" GC_RUNTIME_INSTALL_DEADLINE=6 \
+    FAKE_CURL_SLEEP_CHECKSUMS=6 FAKE_CURL_SLEEP_ASSET=30 \
+    GC_RUNTIME_INSTALL_DIR="$work/cache" GC_RUNTIME_INSTALL_DEADLINE=10 \
     sh "$installer" 2>&1) || rc=$?
 elapsed=$(( $(date +%s) - start ))
 [ "$rc" -eq 124 ] || fail "shared-budget case: exited $rc, want 124: [$out]"
-[ "$elapsed" -lt 9 ] || fail "shared-budget case: the fetches did not share one budget ($elapsed s; a per-fetch budget needs 5+6)"
-[ "$elapsed" -ge 5 ] || fail "shared-budget case: the slow checksums did not delay the run ($elapsed s)"
+[ "$elapsed" -lt 13 ] || fail "shared-budget case: the fetches did not share one budget ($elapsed s; a per-fetch budget needs 6+10)"
+[ "$elapsed" -ge 6 ] || fail "shared-budget case: the slow checksums did not delay the run ($elapsed s)"
 # die_budget names the asset even when the CHECKSUMS request timed out, so match
 # the "fetching <asset> for release" phrase: only the asset timeout prints it.
 printf '%s' "$out" | grep -q 'fetching gc-runtime-rex_darwin_arm64 for release' ||
