@@ -562,3 +562,47 @@ func TestListenerDoctorFixKeepsFreshDocument(t *testing.T) {
 		t.Errorf("the pid record of a fresh-document city was removed: %v", err)
 	}
 }
+
+// TestListenerDoctorFixKeepsUnreadableDocument is the bound on --fix for an
+// unreadable document: when the document cannot be parsed, freshness is
+// unknown, so a devel build (no build identity, row stopped/not-applicable,
+// REQ-012) must keep its sidecars. A city with no document at all is still
+// debris and is cleaned, so the guard checks the read error, not the verdict.
+func TestListenerDoctorFixKeepsUnreadableDocument(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	c.rawDocument(t, "{not json")
+	c.pid(t, doctorDeadPid, doctorOtherBuildID)
+	c.heartbeat(t, time.Hour)
+	c.logFile(t, "boom\n")
+
+	absent := addDoctorCity(t, c.base, c.now, "vega")
+	absent.pid(t, doctorDeadPid, doctorOtherBuildID)
+	absent.heartbeat(t, time.Hour)
+	absent.logFile(t, "boom\n")
+
+	opts := c.options()
+	opts.CurrentBuildID = "" // devel: no build identity
+	opts.Fix = true
+	rep, byCity := doctorRows(t, opts)
+
+	atlas := byCity["atlas"]
+	if atlas.State != ListenerStateStopped || atlas.Err != "" {
+		t.Fatalf("atlas row = %+v, want a devel stopped row", atlas)
+	}
+	if len(atlas.Cleared) != 0 {
+		t.Fatalf("fix cleared a city whose document is unreadable: %v", atlas.Cleared)
+	}
+	for _, name := range []string{"listener.pid", "heartbeat", "listener.log"} {
+		if _, err := os.Stat(filepath.Join(c.dir, "listener", name)); err != nil {
+			t.Errorf("%s was removed although freshness is unknown: %v", name, err)
+		}
+	}
+
+	vega := byCity["vega"]
+	if len(vega.Cleared) != 3 {
+		t.Fatalf("vega cleared %v, want the three sidecars of a document-less city", vega.Cleared)
+	}
+	if rep.Cleared() != 1 {
+		t.Errorf("Cleared() = %d, want 1", rep.Cleared())
+	}
+}
