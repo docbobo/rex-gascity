@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/docbobo/rex-gascity/internal/screen"
@@ -705,14 +704,14 @@ type draftGateDiagnostic struct {
 // recordDraftGate leaves <stateDir>/diagnostics/<name>-nudge-draft-gate.json.
 // It never changes the delivery result.
 func (p *Provider) recordDraftGate(b Binding, reason string) {
-	if p.ns.CanonicalDir() == "" || reason == "" {
+	if reason == "" {
 		return
 	}
 	name := unsafeNameChars.ReplaceAllString(string(b.Name), "_")
 	if name == "" {
 		return
 	}
-	_ = writeJSON(filepath.Join(p.ns.CanonicalDir(), "diagnostics", name+"-nudge-draft-gate.json"), draftGateDiagnostic{
+	p.diagnostic(b, "-nudge-draft-gate.json", draftGateDiagnostic{
 		Session: string(b.Name),
 		Reason:  reason,
 		At:      time.Now().UTC(),

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"time"
 	"unicode/utf8"
 
@@ -298,14 +297,10 @@ func millis(d time.Duration) int64 {
 // <stateDir>/diagnostics/<name>-startup-timing.json. It is best effort and
 // never changes the start result; an empty state dir writes nothing.
 func (p *Provider) writeStartupTimingDiagnostic(b Binding, t startupTiming) {
-	if p.ns.CanonicalDir() == "" {
-		return
-	}
 	for _, a := range b.Aliases {
 		t.Aliases = append(t.Aliases, string(a))
 	}
-	name := unsafeNameChars.ReplaceAllString(string(b.Name), "_")
-	_ = writeJSON(filepath.Join(p.ns.CanonicalDir(), "diagnostics", name+"-startup-timing.json"), t)
+	p.diagnostic(b, "-startup-timing.json", t)
 }
 
 // startupSecretReadWhy is the withhold reason a secret read records on the
