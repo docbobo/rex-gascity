@@ -982,7 +982,9 @@ func runListenerDoctor(args []string, stdout, stderr io.Writer) int {
 // exports GC_PACK_DIR to pack scripts), else the provider's own fix form.
 func listenerCleanupHint() string {
 	for _, env := range []string{"GC_REX_PACK_DIR", "GC_PACK_DIR"} {
-		if dir := strings.TrimSpace(os.Getenv(env)); dir != "" {
+		// Trim only to decide whether the variable is set. The path itself is
+		// named as exported: trimming it would name a different directory.
+		if dir := os.Getenv(env); strings.TrimSpace(dir) != "" {
 			return "sh " + filepath.Join(dir, "doctor", "rex-listener", "cleanup.sh")
 		}
 	}
