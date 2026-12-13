@@ -354,10 +354,14 @@ non-OK result; both scripts apply the mapping.
 
 The resolution exit is the adapter's, not the provider's. `run.sh` and
 `fix.sh` resolve the provider before they run it (through `provider.sh`), and
-when that fails — no `gc-runtime-rex` on `PATH`, no cached binary for the pack
-version, or a path that is not executable — the script reports the cause and
-exits 2 itself. The provider never runs in those cases, so that code is the
-adapter's, and no provider exit stands for a resolution failure.
+when that fails — no `gc-runtime-rex` on `PATH`, or a path that is not
+executable — the script reports the cause and exits 2 itself. A cold cache
+splits by mode: `run.sh` does not warm it, so a missing cached binary for the
+pack version is a resolution failure there and it exits 2; `fix.sh` warms the
+cache first (`doctor/rex-binary/fix.sh`) and exits 2 only if the warm-up fails
+or the binary is still missing afterwards. When either script exits 2 the
+provider never runs, so that code is the adapter's, and no provider exit stands
+for a resolution failure.
 
 The check is read-only. It never writes under `D`, never creates a listener,
 and never signals a process. `--dry-run` is that same read-only path and keeps
