@@ -760,3 +760,38 @@ func TestListenerDoctorFixturePinsMaxAge(t *testing.T) {
 		t.Errorf("the pid record of a fresh-document city was removed: %v", err)
 	}
 }
+
+// TestListenerDoctorIdentityUsesPort is REQ-006/AC-7: the doctor's
+// ProcessAlive and Identity evidence comes from the injected identity port, so
+// a foreign command line and a listener command line produce different rows
+// without starting a real process.
+func TestListenerDoctorIdentityUsesPort(t *testing.T) {
+	c := newDoctorCity(t, "atlas")
+	fake := newFakeProcIdent().add(42, fakeProc{
+		alive:   true,
+		ticks:   100,
+		cmdline: "bash -c sleep 30",
+	})
+	if err := writeListenerPidWith(fake, c.dir, 42, testListenerBuildID); err != nil {
+		t.Fatal(err)
+	}
+	opts := c.options()
+	opts.ident = fake
+
+	_, byCity := doctorRows(t, opts)
+	row := byCity["atlas"]
+	if !row.ProcessAlive {
+		t.Error("ProcessAlive = false, want the fake's live pid")
+	}
+	if row.Identity {
+		t.Error("Identity = true, want false for a foreign command line")
+	}
+
+	fake.procs[42].cmdline = "/usr/bin/rex do -s session:x /pack/listener/listener.lua"
+	_, byCity = doctorRows(t, opts)
+	row = byCity["atlas"]
+	if !row.ProcessAlive || !row.Identity {
+		t.Errorf("row = alive:%v identity:%v, want both true for a listener command line",
+			row.ProcessAlive, row.Identity)
+	}
+}

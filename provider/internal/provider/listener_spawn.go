@@ -66,6 +66,22 @@ type listenerSpawnSpec struct {
 	StaleAfter time.Duration
 	// Bin is the rex binary (argv[0]); empty means "rex" on PATH.
 	Bin string
+	// Ident answers process identity for this spawn. nil means the /proc
+	// adapter.
+	Ident procIdent
+	// RetireWait and RetirePoll bound the SIGTERM-to-SIGKILL escalation.
+	// Zero means the production 1s wait and 20ms poll.
+	RetireWait time.Duration
+	RetirePoll time.Duration
+}
+
+// identity returns the process-identity port this spawn uses, defaulting to the
+// /proc adapter.
+func (s listenerSpawnSpec) identity() procIdent {
+	if s.Ident != nil {
+		return s.Ident
+	}
+	return defaultProcIdent
 }
 
 // listenerSpawner starts one listener. The default is spawnListenerProcess; a
@@ -275,6 +291,7 @@ func (p *Provider) maybeSpawnListener(ctx context.Context, sid rex.SessionID) {
 		BuildID:    p.listenerBuildID,
 		StaleAfter: listenerStaleAfter(),
 		Bin:        os.Getenv(listenerBinEnv),
+		Ident:      p.listenerIdent,
 	}
 	if err := spawn(ctx, spec); err != nil {
 		p.logListenerOnce("spawn", err)
@@ -319,7 +336,7 @@ func spawnListenerProcess(_ context.Context, spec listenerSpawnSpec) error {
 	// Release leaves the child running after this short-lived op exits and
 	// stops the runtime from reaping it.
 	_ = cmd.Process.Release()
-	return writeListenerPid(spec.StateDir, pid, spec.BuildID)
+	return writeListenerPidWith(spec.identity(), spec.StateDir, pid, spec.BuildID)
 }
 
 // listenerCommand builds the child exactly once, so a test can assert the
@@ -381,7 +398,11 @@ func listenerPidPath(stateDir string) string {
 }
 
 func writeListenerPid(stateDir string, pid int, buildID string) error {
-	ticks, _ := procStartTicks(pid)
+	return writeListenerPidWith(defaultProcIdent, stateDir, pid, buildID)
+}
+
+func writeListenerPidWith(ident procIdent, stateDir string, pid int, buildID string) error {
+	ticks, _ := ident.StartTicks(pid)
 	body := fmt.Sprintf("pid=%d\nbuild_id=%s\nstart_ticks=%d\n", pid, buildID, ticks)
 	path := listenerPidPath(stateDir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -422,16 +443,22 @@ func readListenerPid(stateDir string) (listenerPidRecord, bool) {
 // line names a listener script. A failed check means the pid is informational
 // only and must never be signalled (REQ-013).
 func listenerIdentity(rec listenerPidRecord) bool {
-	if rec.Pid <= 0 || !listenerPidAlive(rec.Pid) {
+	return listenerIdentityWith(defaultProcIdent, rec)
+}
+
+// listenerIdentityWith is listenerIdentity through an explicit process-identity
+// port.
+func listenerIdentityWith(ident procIdent, rec listenerPidRecord) bool {
+	if rec.Pid <= 0 || !ident.Alive(rec.Pid) {
 		return false
 	}
 	if rec.StartTicks != 0 {
-		ticks, ok := procStartTicks(rec.Pid)
+		ticks, ok := ident.StartTicks(rec.Pid)
 		if !ok || ticks != rec.StartTicks {
 			return false
 		}
 	}
-	cmdline, ok := procCmdline(rec.Pid)
+	cmdline, ok := ident.Cmdline(rec.Pid)
 	if !ok {
 		return false
 	}
@@ -443,48 +470,6 @@ func listenerIdentity(rec listenerPidRecord) bool {
 // script's own path inside the pack ("listener/listener.lua").
 func listenerCmdline(cmdline string) bool {
 	return strings.Contains(cmdline, "listener.lua")
-}
-
-func listenerPidAlive(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-// procStartTicks reads field 22 of /proc/<pid>/stat: the start time in clock
-// ticks, which together with the pid identifies one process incarnation.
-func procStartTicks(pid int) (uint64, bool) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return 0, false
-	}
-	// comm may contain spaces and parentheses; everything after the last ')'
-	// is space-separated from field 3 (state) on.
-	text := string(data)
-	end := strings.LastIndex(text, ")")
-	if end < 0 || end+2 >= len(text) {
-		return 0, false
-	}
-	fields := strings.Fields(text[end+2:])
-	// fields[0] is field 3, so field 22 is fields[19].
-	if len(fields) < 20 {
-		return 0, false
-	}
-	ticks, err := strconv.ParseUint(fields[19], 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return ticks, true
-}
-
-func procCmdline(pid int) (string, bool) {
-	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-	if err != nil {
-		return "", false
-	}
-	return strings.ReplaceAll(string(data), "\x00", " "), true
 }
 
 // listenerFirstPublishGraceFloor is the cold-start window: a listener this
@@ -528,7 +513,8 @@ func retireListenerLocked(spec listenerSpawnSpec) bool {
 	if !ok {
 		return true
 	}
-	ours := listenerIdentity(rec)
+	ident := spec.identity()
+	ours := listenerIdentityWith(ident, rec)
 	if rec.BuildID == spec.BuildID && ours {
 		// Same build, still running: only a listener that has gone past its
 		// first-publish grace without publishing is a wedge (BR-5, BR-6).
@@ -547,13 +533,21 @@ func retireListenerLocked(spec listenerSpawnSpec) bool {
 	// A different build's script, or this build's wedged one, is still running.
 	// Its document is rejected by every read of this build, so retire it by an
 	// identity-checked SIGTERM (D2), then start ours.
-	_ = syscall.Kill(rec.Pid, syscall.SIGTERM)
-	deadline := time.Now().Add(time.Second)
-	for listenerPidAlive(rec.Pid) && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
+	_ = ident.Signal(rec.Pid, syscall.SIGTERM)
+	wait := spec.RetireWait
+	if wait <= 0 {
+		wait = time.Second
 	}
-	if listenerPidAlive(rec.Pid) {
-		_ = syscall.Kill(rec.Pid, syscall.SIGKILL)
+	poll := spec.RetirePoll
+	if poll <= 0 {
+		poll = 20 * time.Millisecond
+	}
+	deadline := time.Now().Add(wait)
+	for ident.Alive(rec.Pid) && time.Now().Before(deadline) {
+		time.Sleep(poll)
+	}
+	if ident.Alive(rec.Pid) {
+		_ = ident.Signal(rec.Pid, syscall.SIGKILL)
 	}
 	_ = os.Remove(listenerPidPath(spec.StateDir))
 	return true

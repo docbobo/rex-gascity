@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -370,6 +371,37 @@ func TestListenerSpawnSpecCarriesTheResolvedSession(t *testing.T) {
 	}
 }
 
+// TestListenerSpawnSpecCarriesIdentityPort is REQ-004/AC-1: the provider's
+// injected process-identity port reaches the spawn spec, so retirement and the
+// pid write use it instead of the /proc adapter.
+func TestListenerSpawnSpecCarriesIdentityPort(t *testing.T) {
+	resetListenerLog()
+	dir := t.TempDir()
+	t.Setenv(listenerScriptEnv, writeListenerScript(t, dir))
+	fake := newFakeProcIdent().add(42, fakeProc{alive: true})
+	var got []listenerSpawnSpec
+	p := New("acme", nil,
+		WithNamespace(NewNamespaceForDirs(dir)),
+		WithListenerBuildID(testListenerBuildID),
+		WithWarnings(new(bytes.Buffer)),
+		WithProcessIdentity(fake),
+		WithListenerSpawner(func(_ context.Context, spec listenerSpawnSpec) error {
+			got = append(got, spec)
+			return nil
+		}),
+	)
+	p.maybeSpawnListener(context.Background(), "session:rex-s-0001")
+	if len(got) != 1 {
+		t.Fatalf("spawner called %d times, want 1", len(got))
+	}
+	if got[0].Ident != procIdent(fake) {
+		t.Errorf("spec.Ident = %v, want the injected fake", got[0].Ident)
+	}
+	if got[0].identity() != procIdent(fake) {
+		t.Errorf("spec.identity() = %v, want the injected fake", got[0].identity())
+	}
+}
+
 // TestListenerSpawnFailsOpen is REQ-009/AC-5: a spawn failure changes no
 // answer.
 func TestListenerSpawnFailsOpen(t *testing.T) {
@@ -425,19 +457,19 @@ func TestListenerHeartbeatTouched(t *testing.T) {
 }
 
 // TestListenerPidIdentity is REQ-013: a pid that is not provably the listener
-// is never signalled, only dropped.
+// is never signalled, only dropped. The fake makes the decision independent of
+// the host, so there is no os.Getpid and no t.Skip.
 func TestListenerPidIdentity(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "listener"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	self := os.Getpid()
-	ticks, ok := procStartTicks(self)
-	if !ok {
-		t.Skip("no /proc start ticks on this host")
-	}
-	body := "pid=" + strconv.Itoa(self) + "\nbuild_id=old-build\nstart_ticks=" + strconv.FormatUint(ticks, 10) + "\n"
-	if err := os.WriteFile(listenerPidPath(dir), []byte(body), 0o644); err != nil {
+	fake := newFakeProcIdent().add(42, fakeProc{
+		alive:   true,
+		ticks:   100,
+		cmdline: "bash -c sleep 30",
+	})
+	if err := writeListenerPidWith(fake, dir, 42, "old-build"); err != nil {
 		t.Fatal(err)
 	}
 	spec := listenerSpawnSpec{
@@ -445,71 +477,110 @@ func TestListenerPidIdentity(t *testing.T) {
 		Script:    filepath.Join(dir, "listener", "listener.lua"),
 		Heartbeat: filepath.Join(dir, "listener", "heartbeat"),
 		BuildID:   "new-build",
+		Ident:     fake,
 	}
-	// The test binary is alive and its start ticks match, but its command line
-	// is not a listener: the pid must be treated as informational.
+	// The pid is alive with matching start ticks, but its command line is not
+	// a listener: the pid must be treated as informational.
 	if !retireListenerLocked(spec) {
 		t.Fatal("retireListenerLocked must allow a spawn")
 	}
 	if _, err := os.Stat(listenerPidPath(dir)); !os.IsNotExist(err) {
 		t.Errorf("pid file still present: %v", err)
 	}
+	if len(fake.signals) != 0 {
+		t.Errorf("recorded signals = %v, want none", fake.signals)
+	}
 }
 
-// TestListenerRetiresOtherBuild is D2/REQ-006: a listener of another build is
-// identity-checked and retired before the new script starts.
-func TestListenerRetiresOtherBuild(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(dir, "listener"), 0o755); err != nil {
-		t.Fatal(err)
+// TestListenerRetiresOtherBuildThroughPort is D2/REQ-006/AC-4: a listener of
+// another build is identity-checked and retired through the port, with no
+// child process and no shell script.
+func TestListenerRetiresOtherBuildThroughPort(t *testing.T) {
+	const oldBuild = "old-build"
+	const newBuild = "new-build"
+
+	newFake := func(dieOnTerm bool) *fakeProcIdent {
+		return newFakeProcIdent().
+			add(42, fakeProc{
+				alive:     true,
+				ticks:     100,
+				cmdline:   "/usr/bin/rex do -s session:x /pack/listener/listener.lua",
+				dieOnTerm: dieOnTerm,
+			}).
+			add(43, fakeProc{
+				alive:   true,
+				ticks:   200,
+				cmdline: "/usr/bin/rex do -s session:y /pack/listener/listener.lua",
+			})
 	}
-	oldScript := filepath.Join(dir, "old-listener.sh")
-	if err := os.WriteFile(oldScript, []byte("#!/bin/sh\nsleep 30\n"), 0o755); err != nil {
-		t.Fatal(err)
+	specFor := func(dir string, fake *fakeProcIdent) listenerSpawnSpec {
+		return listenerSpawnSpec{
+			Session:    "session:rex-s-0001",
+			StateDir:   dir,
+			Script:     filepath.Join(dir, "listener", "listener.lua"),
+			Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
+			BuildID:    newBuild,
+			StaleAfter: time.Minute,
+			Ident:      fake,
+		}
 	}
-	old := exec.Command(oldScript, filepath.Join(dir, "listener", "listener.lua"))
-	if err := old.Start(); err != nil {
-		t.Fatalf("start old listener: %v", err)
-	}
-	oldPid := old.Process.Pid
-	exited := make(chan struct{})
-	go func() {
-		_ = old.Wait()
-		close(exited)
-	}()
-	defer func() { _ = syscall.Kill(oldPid, syscall.SIGKILL) }()
-	defer func() { <-exited }()
-	waitFor(t, time.Second, func() bool { return listenerIdentity(listenerPidRecord{Pid: oldPid}) })
-	if err := writeListenerPid(dir, oldPid, "old-build"); err != nil {
-		t.Fatal(err)
+	signalList := func(fake *fakeProcIdent) []syscall.Signal {
+		out := make([]syscall.Signal, len(fake.signals))
+		for i, signal := range fake.signals {
+			out[i] = signal.Sig
+		}
+		return out
 	}
 
-	stub, counter := listenerStubScript(t, dir, "exit 0\n")
-	spec := listenerSpawnSpec{
-		Session:    "session:rex-s-0001",
-		StateDir:   dir,
-		Script:     filepath.Join(dir, "listener", "listener.lua"),
-		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
-		BuildID:    "new-build",
-		StaleAfter: time.Minute,
-		Bin:        stub,
-	}
-	if err := spawnListenerProcess(context.Background(), spec); err != nil {
-		t.Fatalf("spawn: %v", err)
-	}
-	waitFor(t, 3*time.Second, func() bool { return !listenerPidAlive(oldPid) })
-	// The spawner releases the replacement child, so this test must observe
-	// it run before it returns: a TempDir cleanup that won the race would
-	// find the stub's counter appearing underneath it ("directory not empty").
-	waitFor(t, 3*time.Second, func() bool { return strings.Count(readFileOrEmpty(counter), "\n") >= 1 })
+	t.Run("exits on SIGTERM", func(t *testing.T) {
+		dir := t.TempDir()
+		fake := newFake(true)
+		if err := writeListenerPidWith(fake, dir, 42, oldBuild); err != nil {
+			t.Fatal(err)
+		}
+		if !retireListenerLocked(specFor(dir, fake)) {
+			t.Fatal("retireListenerLocked must allow a spawn")
+		}
+		if got, want := signalList(fake), []syscall.Signal{syscall.SIGTERM}; !slices.Equal(got, want) {
+			t.Errorf("signals = %v, want exactly %v", got, want)
+		}
+		if _, err := os.Stat(listenerPidPath(dir)); !os.IsNotExist(err) {
+			t.Errorf("old pid record still present: %v", err)
+		}
+		if err := writeListenerPidWith(fake, dir, 43, newBuild); err != nil {
+			t.Fatal(err)
+		}
+		rec, ok := readListenerPid(dir)
+		if !ok {
+			t.Fatal("new pid record missing")
+		}
+		if rec.Pid != 43 || rec.BuildID != newBuild || rec.StartTicks != 200 {
+			t.Errorf("new record = %+v, want pid 43, build %q, ticks 200", rec, newBuild)
+		}
+	})
 
-	rec, ok := readListenerPid(dir)
-	if !ok {
-		t.Fatal("new pid file missing")
-	}
-	if rec.BuildID != "new-build" {
-		t.Errorf("pid file build = %q, want the new build", rec.BuildID)
-	}
+	t.Run("ignores SIGTERM", func(t *testing.T) {
+		dir := t.TempDir()
+		fake := newFake(false)
+		if err := writeListenerPidWith(fake, dir, 42, oldBuild); err != nil {
+			t.Fatal(err)
+		}
+		spec := specFor(dir, fake)
+		spec.RetireWait = 5 * time.Millisecond
+		spec.RetirePoll = time.Millisecond
+		if !retireListenerLocked(spec) {
+			t.Fatal("retireListenerLocked must allow a spawn")
+		}
+		if got, want := signalList(fake), []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL}; !slices.Equal(got, want) {
+			t.Errorf("signals = %v, want exactly %v", got, want)
+		}
+		if fake.Alive(42) {
+			t.Error("pid 42 is still alive after SIGKILL")
+		}
+		if _, err := os.Stat(listenerPidPath(dir)); !os.IsNotExist(err) {
+			t.Errorf("old pid record still present: %v", err)
+		}
+	})
 }
 
 func TestListenerPidFileFields(t *testing.T) {
@@ -713,7 +784,7 @@ func TestListenerWedgeRetiredAfterGrace(t *testing.T) {
 	if err := spawnListenerProcess(context.Background(), listenerSpawnSpecFor(dir, stub, testListenerBuildID)); err != nil {
 		t.Fatalf("spawn: %v", err)
 	}
-	waitFor(t, 3*time.Second, func() bool { return !listenerPidAlive(pid) })
+	waitFor(t, 3*time.Second, func() bool { return !defaultProcIdent.Alive(pid) })
 	waitFor(t, 3*time.Second, func() bool { return strings.Count(readFileOrEmpty(counter), "\n") >= 1 })
 
 	rec, ok := readListenerPid(dir)
@@ -745,7 +816,7 @@ func TestListenerFreshDocumentOutlivesPidAge(t *testing.T) {
 	if retireListenerLocked(listenerSpawnSpecFor(dir, stub, testListenerBuildID)) {
 		t.Fatal("retireListenerLocked replaced a listener that published moments ago")
 	}
-	if !listenerPidAlive(pid) {
+	if !defaultProcIdent.Alive(pid) {
 		t.Fatal("a listener with a fresh document was killed because it started long ago")
 	}
 	if starts := readFileOrEmpty(counter); starts != "" {
@@ -768,7 +839,7 @@ func TestListenerFreshPidInsideGraceNotRetired(t *testing.T) {
 	if retireListenerLocked(spec) {
 		t.Fatal("retireListenerLocked replaced a listener inside the first-publish grace")
 	}
-	if !listenerPidAlive(pid) {
+	if !defaultProcIdent.Alive(pid) {
 		t.Fatal("the fresh listener was killed inside the grace")
 	}
 	if starts := readFileOrEmpty(counter); starts != "" {
@@ -785,7 +856,7 @@ func TestListenerFreshPidInsideGraceNotRetired(t *testing.T) {
 	if !retireListenerLocked(spec) {
 		t.Fatal("retireListenerLocked left a wedge past the first-publish grace")
 	}
-	waitFor(t, 3*time.Second, func() bool { return !listenerPidAlive(pid) })
+	waitFor(t, 3*time.Second, func() bool { return !defaultProcIdent.Alive(pid) })
 }
 
 // TestListenerKilledPidStarts is AC-2/TS-5: a killed listener leaves a record
@@ -801,7 +872,7 @@ func TestListenerKilledPidStarts(t *testing.T) {
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 3*time.Second, func() bool { return !listenerPidAlive(pid) })
+	waitFor(t, 3*time.Second, func() bool { return !defaultProcIdent.Alive(pid) })
 	past := time.Now().Add(-time.Minute)
 	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
 		t.Fatal(err)
@@ -871,7 +942,7 @@ func TestListenerGraceDisabledBoundNeverRetires(t *testing.T) {
 	if retireListenerLocked(listenerSpawnSpecFor(dir, stub, testListenerBuildID)) {
 		t.Fatal("a disabled reader bound must never retire on age (D3)")
 	}
-	if !listenerPidAlive(pid) {
+	if !defaultProcIdent.Alive(pid) {
 		t.Fatal("the listener was killed with the reader bound disabled")
 	}
 }

@@ -223,6 +223,12 @@ type Provider struct {
 	// nil means the real fork/exec spawner; tests replace it with
 	// WithListenerSpawner.
 	listenerSpawner listenerSpawner
+
+	// listenerIdent answers process identity for the recorded listener pid
+	// (listener_procident.go). It is distinct from processHost, which is the ps
+	// table seam: nil means the /proc adapter; tests replace it with
+	// WithProcessIdentity.
+	listenerIdent procIdent
 }
 
 // Option configures a Provider.
@@ -332,6 +338,17 @@ func WithWarnings(w io.Writer) Option {
 	}
 }
 
+// WithProcessIdentity sets the process-identity seam for the recorded listener
+// pid: liveness, start ticks, command line and signals all go through it. A nil
+// port keeps the /proc adapter.
+func WithProcessIdentity(ident procIdent) Option {
+	return func(p *Provider) {
+		if ident != nil {
+			p.listenerIdent = ident
+		}
+	}
+}
+
 // WithProcessHost sets the host process seam. A nil host keeps the default
 // adapter over the Runner and signal hook.
 func WithProcessHost(h prochost.Host) Option {
@@ -361,8 +378,12 @@ func New(city string, client rex.Client, opts ...Option) *Provider {
 	p.nudge.claimProbe = p.probeLiveClaim
 	p.townTab = townTabName(cityPin())
 	p.listenerSpawner = spawnListenerProcess
+	p.listenerIdent = defaultProcIdent
 	for _, opt := range opts {
 		opt(p)
+	}
+	if p.listenerIdent == nil {
+		p.listenerIdent = defaultProcIdent
 	}
 	// One table owns the binding records and the meta sweep; the Provider and
 	// the Binder share this value, so there is no second typed path to the
