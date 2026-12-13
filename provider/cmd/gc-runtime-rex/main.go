@@ -979,16 +979,25 @@ func runListenerDoctor(args []string, stdout, stderr io.Writer) int {
 // only city a cleanup targets -- is OK and exits 0, so the fix gate never
 // reaches the removal. The hint names the direct cleanup instead: the pack
 // script when the pack root is known (the shim exports GC_REX_PACK_DIR, gc
-// exports GC_PACK_DIR to pack scripts), else the provider's own fix form.
+// exports GC_PACK_DIR to pack scripts), else the provider's own fix form. The
+// script path is one quoted shell argument, so a pack root with spaces or
+// quotes still reaches the script intact.
 func listenerCleanupHint() string {
 	for _, env := range []string{"GC_REX_PACK_DIR", "GC_PACK_DIR"} {
 		// Trim only to decide whether the variable is set. The path itself is
 		// named as exported: trimming it would name a different directory.
 		if dir := os.Getenv(env); strings.TrimSpace(dir) != "" {
-			return "sh " + filepath.Join(dir, "doctor", "rex-listener", "cleanup.sh")
+			return "sh " + shellQuote(filepath.Join(dir, "doctor", "rex-listener", "cleanup.sh"))
 		}
 	}
 	return "gc-runtime-rex listener --doctor --fix"
+}
+
+// shellQuote renders s as one POSIX shell word. Single quotes make every byte
+// literal; an embedded single quote closes the quote, adds an escaped quote,
+// and reopens it.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // reportListenerDoctor renders one verdict line, then exactly one row per city.
