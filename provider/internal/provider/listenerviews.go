@@ -46,44 +46,23 @@ func (s *listenerSnapshot) view(sid rex.SessionID) (rex.SessionView, error) {
 		Revision:       session.Revision,
 	}
 	for _, w := range session.Windows {
-		window := rex.Window{
+		in := rex.WindowInput{
 			ID:             rex.WindowID(w.WindowID),
 			Label:          w.Label,
 			FocusedBlockID: rex.BlockID(w.FocusedBlockID),
 		}
-		// A block may be listed in more than one layer. Merge it the way the
-		// live adapter does (provider/internal/rex/cli/cli.go:282-296): one
-		// entry per block id, first nonempty label and owner wins, so an empty
-		// owner in an earlier layer cannot hide the client a later layer names.
-		listed := 0
 		for _, layer := range w.Layers {
-			listed += len(layer.Blocks)
-		}
-		index := make(map[rex.BlockID]int, listed)
-		if listed > 0 {
-			window.Blocks = make([]rex.Block, 0, listed)
-		}
-		for _, layer := range w.Layers {
+			blocks := make([]rex.BlockInput, 0, len(layer.Blocks))
 			for _, b := range layer.Blocks {
-				id := rex.BlockID(b.BlockID)
-				if i, ok := index[id]; ok {
-					if b.Label != "" && window.Blocks[i].Label == "" {
-						window.Blocks[i].Label = b.Label
-					}
-					if b.Owner != "" && window.Blocks[i].Owner == "" {
-						window.Blocks[i].Owner = b.Owner
-					}
-					continue
-				}
-				index[id] = len(window.Blocks)
-				window.Blocks = append(window.Blocks, rex.Block{
-					ID:    id,
+				blocks = append(blocks, rex.BlockInput{
+					ID:    rex.BlockID(b.BlockID),
 					Label: b.Label,
 					Owner: b.Owner,
 				})
 			}
+			in.Layers = append(in.Layers, rex.LayerInput{Blocks: blocks})
 		}
-		view.Windows = append(view.Windows, window)
+		view.Windows = append(view.Windows, rex.BuildWindow(in))
 	}
 	return view, nil
 }
