@@ -113,11 +113,23 @@ type programStatusSnapshot struct {
 	Latest  time.Time
 }
 
+// liveStatusSource is the live half of programStatusSource: it always reads the
+// client, so inventory and every mutating caller never see the document.
+type liveStatusSource struct{ c rex.Client }
+
+func (s liveStatusSource) programStatusRecords(ctx context.Context, sid rex.SessionID, block rex.BlockID) ([]rex.ProgramStatusRecord, bool, error) {
+	status, err := s.c.BlockProgramStatus(ctx, sid, block)
+	if err != nil {
+		return nil, false, err
+	}
+	return status.Records, true, nil
+}
+
 // programStatusSnapshot returns the newest program_status record of a pane.
 // It reports Present false when Rex has no records for the pane. It is the
-// provider's only BlockProgramStatus read: delivery, readiness, idle,
-// activity and ProgramStatus all go through it, so they share one rule for
-// "newest" (reduceProgramStatus).
+// provider's live BlockProgramStatus read for delivery, readiness, idle and
+// ProgramStatus, and the reducing rule statusActivity applies to both a live
+// read and a document's records (reduceProgramStatus).
 func (p *Provider) programStatusSnapshot(ctx context.Context, b Binding) (programStatusSnapshot, error) {
 	status, err := p.client.BlockProgramStatus(ctx, b.SessionID, b.BlockID)
 	if err != nil {

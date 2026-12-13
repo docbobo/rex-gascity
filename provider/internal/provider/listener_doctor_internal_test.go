@@ -53,7 +53,7 @@ func addDoctorCity(t *testing.T, base string, now time.Time, name string) *docto
 func (c *doctorCity) document(t *testing.T, buildID string, publishedAt time.Time) {
 	t.Helper()
 	document := listenerstate.State{
-		Schema:      listenerstate.SchemaV1,
+		Schema:      listenerstate.SchemaV2,
 		BuildID:     buildID,
 		PublishedAt: publishedAt.UTC(),
 		Sessions:    map[string]listenerstate.Session{},

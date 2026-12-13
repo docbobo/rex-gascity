@@ -965,7 +965,7 @@ func TestListenerWithinFirstPublishGraceSaturates(t *testing.T) {
 		t.Fatal(err)
 	}
 	document := listenerstate.State{
-		Schema:      listenerstate.SchemaV1,
+		Schema:      listenerstate.SchemaV2,
 		BuildID:     testListenerBuildID,
 		PublishedAt: time.Now().Add(-time.Second).UTC(),
 		Sessions:    map[string]listenerstate.Session{},
@@ -1001,7 +1001,7 @@ func TestListenerFutureDocumentIsStale(t *testing.T) {
 		t.Fatal(err)
 	}
 	document := listenerstate.State{
-		Schema:      listenerstate.SchemaV1,
+		Schema:      listenerstate.SchemaV2,
 		BuildID:     testListenerBuildID,
 		PublishedAt: time.Now().Add(time.Hour).UTC(),
 		Sessions:    map[string]listenerstate.Session{},

@@ -14,6 +14,15 @@ type viewReader interface {
 	SessionView(context.Context, rex.SessionID) (rex.SessionView, error)
 }
 
+// observationReader is the read surface one observation memo delegates to when
+// it has no document answer. *rex.Client satisfies it, and so does the test
+// counting client. A mutating path passes the client, so its reads stay fresh.
+type observationReader interface {
+	viewReader
+	ListClients(context.Context, rex.SessionID) ([]rex.ClientInfo, error)
+	BlockProgramStatus(context.Context, rex.SessionID, rex.BlockID) (rex.ProgramStatus, error)
+}
+
 // opViews memoizes SessionView per session id for the life of one observation.
 // The first answer — view or error — is replayed. It holds no state outside the
 // op, so there is no invalidation model and nothing survives the process: the
@@ -24,7 +33,7 @@ type viewReader interface {
 // observation may reuse (see liveOnly); a live memo carries no snapshot and
 // answers nothing, so every mutating path reads live.
 type opViews struct {
-	c    viewReader
+	c    observationReader
 	m    map[rex.SessionID]viewAnswer
 	snap *listenerSnapshot
 }
@@ -37,14 +46,14 @@ type viewAnswer struct {
 }
 
 // newOpViews returns the memo for one observation.
-func newOpViews(c viewReader) *opViews {
+func newOpViews(c observationReader) *opViews {
 	return &opViews{c: c, m: make(map[rex.SessionID]viewAnswer)}
 }
 
 // newSnapshotViews returns the memo for one observation whose structure answers
 // come from one accepted listener document. The client stays for the reads the
 // document cannot answer (see cachedRunningLife).
-func newSnapshotViews(c viewReader, st listenerstate.State) *opViews {
+func newSnapshotViews(c observationReader, st listenerstate.State) *opViews {
 	return &opViews{c: c, m: make(map[rex.SessionID]viewAnswer), snap: &listenerSnapshot{st: st}}
 }
 
@@ -77,6 +86,39 @@ func (v *opViews) snapshot() bool { return v.snap != nil }
 func (v *opViews) promote() {
 	v.snap = nil
 	clear(v.m)
+}
+
+// ListClients answers from the document when it holds a known client list. A
+// live memo delegates without touching its view cache: a mutating caller's
+// reads must stay fresh, and a read-only memo with no snapshot must not drop
+// the answer a mutating path would make. A null client list promotes the memo
+// (drops the document and its cached views) before delegating, so the view the
+// following attachment answer reads is live too (REQ-008).
+func (v *opViews) ListClients(ctx context.Context, sid rex.SessionID) ([]rex.ClientInfo, error) {
+	if v.snap != nil {
+		if clients, ok := v.snap.clients(sid); ok {
+			return clients, nil
+		}
+		v.promote()
+	}
+	return v.c.ListClients(ctx, sid)
+}
+
+// programStatusRecords answers a block's program-status records from the
+// document when the field is known, and otherwise reads the client. No promote
+// here: the activity answer reads the view only for the resolve, and a null
+// record list asks for the live status read, not a live re-resolve (REQ-009).
+func (v *opViews) programStatusRecords(ctx context.Context, sid rex.SessionID, block rex.BlockID) ([]rex.ProgramStatusRecord, bool, error) {
+	if v.snap != nil {
+		if records, ok := v.snap.programStatus(block); ok {
+			return records, true, nil
+		}
+	}
+	status, err := v.c.BlockProgramStatus(ctx, sid, block)
+	if err != nil {
+		return nil, false, err
+	}
+	return status.Records, true, nil
 }
 
 // cachedRunningLife answers the pane's process state from the document when it

@@ -13,6 +13,33 @@ import (
 	"github.com/docbobo/rex-gascity/internal/rex"
 )
 
+// documentClients projects a live client list into the document's shape.
+func documentClients(clients []rex.ClientInfo) *[]listenerstate.Client {
+	if clients == nil {
+		return nil
+	}
+	out := make([]listenerstate.Client, 0, len(clients))
+	for _, c := range clients {
+		out = append(out, listenerstate.Client{ID: c.ID, Kind: c.Kind})
+	}
+	return &out
+}
+
+// documentProgramStatus projects live records into the document's shape, with a
+// zero UpdatedAt becoming a null field.
+func documentProgramStatus(records []rex.ProgramStatusRecord, readAt time.Time) *listenerstate.ProgramStatusEntry {
+	out := make([]listenerstate.ProgramStatusRecord, 0, len(records))
+	for _, r := range records {
+		record := listenerstate.ProgramStatusRecord{ID: r.ID, State: r.State, Kind: r.Kind}
+		if !r.UpdatedAt.IsZero() {
+			at := r.UpdatedAt
+			record.UpdatedAt = &at
+		}
+		out = append(out, record)
+	}
+	return &listenerstate.ProgramStatusEntry{ReadAt: readAt, Records: out}
+}
+
 // observationSnapshotProvider is a provider over one state dir whose stored
 // binding is covered by a document built from the fake's own live view, so the
 // three read ops have an accepted snapshot to answer from.
@@ -41,10 +68,12 @@ func observationSnapshotProvider(t *testing.T) (*observationClient, *Provider, B
 	session := st.Sessions[string(bd.SessionID)]
 	session.Revision = 1
 
+	session.Clients = documentClients(client.Clients)
 	st.Sessions[string(bd.SessionID)] = session
 	// The block is settled (R12): read at least listenerProcessSettle before the
 	// publish, so the accepted document may answer the read ops without a live
-	// process read.
+	// process read. Its program status carries one working record, so
+	// get-last-activity answers from the document too.
 	published := time.Now().UTC()
 	st.PublishedAt = published
 	st.Blocks[string(bd.BlockID)] = listenerstate.Block{
@@ -54,6 +83,9 @@ func observationSnapshotProvider(t *testing.T) (*observationClient, *Provider, B
 			// A required array: nil would encode as JSON null, which R2 rejects.
 			Ancestors: []listenerstate.ProcInfo{},
 		},
+		ProgramStatus: documentProgramStatus([]rex.ProgramStatusRecord{
+			{ID: "r-1", State: "working", UpdatedAt: published},
+		}, published),
 	}
 	writeListenerAccepted(t, dir, st)
 	return client, p, bd, dir
@@ -74,12 +106,12 @@ func TestReadOpsUseTheSnapshot(t *testing.T) {
 	if _, err := p.IsAttached(ctx, string(observationName)); err != nil {
 		t.Fatalf("IsAttached: %v", err)
 	}
-	wantOpReads(t, "is-attached", client.counts(bd.SessionID), opReadCounts{listClients: 1})
+	wantOpReads(t, "is-attached", client.counts(bd.SessionID), opReadCounts{})
 
 	if _, err := p.GetLastActivity(ctx, string(observationName)); err != nil {
 		t.Fatalf("GetLastActivity: %v", err)
 	}
-	wantOpReads(t, "get-last-activity", client.counts(bd.SessionID), opReadCounts{listClients: 1, programStatus: 1})
+	wantOpReads(t, "get-last-activity", client.counts(bd.SessionID), opReadCounts{})
 }
 
 // TestMutatingOpsNeverReadTheListenerFile is REQ-007's other half: the mutating
@@ -195,7 +227,7 @@ func TestObservationAnswerEquivalence(t *testing.T) {
 			name: "another schema",
 			prepare: func(t *testing.T, dir string) string {
 				doc := listenerFixtureAtNow(t)
-				doc["schema"] = "rex.listener.state.v2"
+				doc["schema"] = "rex.listener.state.v3"
 				writeListenerJSON(t, dir, doc)
 				return ""
 			},
@@ -271,6 +303,7 @@ func TestObservationAnswerEquivalence(t *testing.T) {
 				// session without a positive one.
 				session := st.Sessions[string(bd.SessionID)]
 				session.Revision = 1
+				session.Clients = documentClients(client.Clients)
 				st.Sessions[string(bd.SessionID)] = session
 				// Settle the block (R12) so the document, not the settle rule,
 				// is what keeps this fixture's read live-free: read_at is a
@@ -284,6 +317,7 @@ func TestObservationAnswerEquivalence(t *testing.T) {
 						// A required array: nil would encode as JSON null, which R2 rejects.
 						Ancestors: []listenerstate.ProcInfo{},
 					},
+					ProgramStatus: documentProgramStatus(client.ProgramStatuses[bd.BlockID].Records, published),
 				}
 				writeListenerAccepted(t, dir, st)
 			} else if tt.prepare != nil {

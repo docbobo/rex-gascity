@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"time"
+
+	"github.com/docbobo/rex-gascity/internal/rex"
 )
 
 // ActivitySource names where a LastActivity timestamp came from.
@@ -60,9 +62,8 @@ func (p *Provider) activityWrite(name SessionName, rec ActivityRecord) {
 // before its output changes. A session with no pane reports ActivityNone and a
 // zero time.
 func (p *Provider) GetLastActivity(ctx context.Context, name string) (LastActivity, error) {
-	// The memo spans the resolve only: the program status (BlockProgramStatus)
-	// is a separate record, and a stale-record rescan reads the same session id
-	// twice.
+	// The memo spans the resolve and the program-status read: with a fresh
+	// document both the structure and the records may answer without a launch.
 	views := p.readObservationViews()
 	binding, ok, err := p.binder.ResolveObserved(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh}, views)
 	if err != nil {
@@ -75,7 +76,7 @@ func (p *Provider) GetLastActivity(ctx context.Context, name string) (LastActivi
 	// answers it, start the listener for exactly that session (D7, REQ-001).
 	p.maybeSpawnListener(ctx, binding.SessionID)
 
-	at, ok, err := p.statusActivity(ctx, binding)
+	at, ok, err := p.statusActivity(ctx, binding, views)
 	if err != nil {
 		return LastActivity{}, err
 	}
@@ -105,18 +106,31 @@ func (p *Provider) GetLastActivity(ctx context.Context, name string) (LastActivi
 	return LastActivity{At: laterOf(now, rec.InputAt), Source: ActivityFormatPoll}, nil
 }
 
+// programStatusSource answers one block's program-status records. A memo with
+// a listener snapshot answers from the document when the field is known; a live
+// source always reads the client.
+type programStatusSource interface {
+	programStatusRecords(ctx context.Context, sid rex.SessionID, block rex.BlockID) ([]rex.ProgramStatusRecord, bool, error)
+}
+
 // statusActivity reports what a program_status record answers for binding: now
 // when the newest state is working or blocked, so a silent but busy program is
 // not mistaken for idle, else the newest record's own time. In both cases a
 // recorded pack-input time from the same incarnation is a floor. It reports
-// false when the box has no record, which leaves the caller to its store or
-// its screen. It is the read half of GetLastActivity, shared with inventory so
-// both report the same time for a box that has reported one.
-func (p *Provider) statusActivity(ctx context.Context, binding Binding) (time.Time, bool, error) {
-	snap, err := p.programStatusSnapshot(ctx, binding)
+// false when the box has no record or the source cannot answer, which leaves
+// the caller to its store or its screen. It is the read half of
+// GetLastActivity, shared with inventory so both report the same time for a box
+// that has reported one. src is the observation memo for GetLastActivity and
+// the live client for inventory.
+func (p *Provider) statusActivity(ctx context.Context, binding Binding, src programStatusSource) (time.Time, bool, error) {
+	records, known, err := src.programStatusRecords(ctx, binding.SessionID, binding.BlockID)
 	if err != nil {
 		return time.Time{}, false, err
 	}
+	if !known {
+		return time.Time{}, false, nil
+	}
+	snap := reduceProgramStatus(records)
 	if !snap.Present {
 		return time.Time{}, false, nil
 	}
