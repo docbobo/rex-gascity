@@ -569,12 +569,13 @@ func listenerWithinFirstPublishGrace(spec listenerSpawnSpec) bool {
 	if grace == 0 {
 		return true
 	}
-	if st, ok, err := listenerstate.ReadFile(string(spec.StateDir)); err == nil && ok && st.BuildID == spec.BuildID {
+	if st, ok, err := listenerstate.ReadFile(string(spec.StateDir)); err == nil && ok {
 		// Use the reader's two-sided rule with the widened bound: a document
 		// dated in the future is as stale as one dated too far in the past, so
 		// a same-build document beyond the bound in either direction must not
 		// keep a wedged listener alive (R3, BR-6).
-		if st.Fresh(time.Now(), listenerBoundAdd(maxAge, grace)) {
+		if st.Verdict(time.Now(), spec.BuildID,
+			listenerstate.AgePolicy{Bound: listenerBoundAdd(maxAge, grace)}).Accepted {
 			return true
 		}
 	}

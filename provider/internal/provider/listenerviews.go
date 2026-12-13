@@ -224,12 +224,15 @@ func (p *Provider) listenerState() (listenerstate.State, bool) {
 	case !ok:
 		return listenerstate.State{}, false
 	}
-	if !st.Fresh(time.Now(), maxAge) {
-		return listenerstate.State{}, false
-	}
-	if st.BuildID != p.listenerBuildID {
-		p.logListenerOnce("build id mismatch",
-			fmt.Errorf("document build %q, binary %q", st.BuildID, p.listenerBuildID))
+	v := st.Verdict(time.Now(), p.listenerBuildID,
+		listenerstate.AgePolicy{Bound: maxAge})
+	if !v.Accepted {
+		// Only a build-id mismatch is worth a line: a stale or future-dated
+		// document reads live silently, as it always has (BR-10).
+		if v.Reason == listenerstate.ReasonBuildID {
+			p.logListenerOnce("build id mismatch",
+				fmt.Errorf("document build %q, binary %q", st.BuildID, p.listenerBuildID))
+		}
 		return listenerstate.State{}, false
 	}
 	return st, true

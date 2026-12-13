@@ -92,6 +92,12 @@ type ListenerCityDoctor struct {
 	Fault   string
 	Note    string
 	Err     string
+
+	// The parsed document and the clock its age was measured against, kept so
+	// the acceptance predicate can ask listenerstate's shared verdict without
+	// re-deriving either. Both are set only when the document parsed.
+	documentState listenerstate.State
+	documentAt    time.Time
 }
 
 // ListenerDoctorReport is every city's row plus whether anything was fixed.
@@ -240,6 +246,8 @@ func listenerDoctorCity(dir string, opts ListenerDoctorOptions) ListenerCityDoct
 		c.DocumentBuild = st.BuildID
 		c.DocumentAge = now.Sub(st.PublishedAt)
 		c.DocumentFresh = st.Fresh(now, maxAge)
+		c.documentState = st
+		c.documentAt = now
 		// Future-dated beyond the reader's tolerance: the document claims a
 		// publication time more than maxAge ahead of the clock (REQ-004).
 		if maxAge > 0 && -c.DocumentAge > maxAge {
@@ -321,17 +329,18 @@ func listenerDoctorClassify(c ListenerCityDoctor) string {
 }
 
 // listenerDoctorDocumentCurrent reports whether the document is one the reader
-// would serve: it parsed, carries this build's id and is inside the freshness
-// bound (and not future-dated). With the cache disabled (maxAge = 0) the age
-// test is not applicable; presence, parse and identity still are.
+// would serve. The rule is listenerstate's shared verdict; only the age policy
+// differs: with the cache disabled (maxAge = 0) the age test is not applicable,
+// so presence, parse and identity still decide.
 func listenerDoctorDocumentCurrent(c ListenerCityDoctor) bool {
-	if !c.Document || c.DocumentErr != "" || c.FutureDated || c.DocumentBuild != c.CurrentBuildID {
+	if !c.Document || c.DocumentErr != "" {
 		return false
 	}
+	policy := listenerstate.AgePolicy{Bound: c.ThresholdMaxAge}
 	if c.ThresholdMaxAge <= 0 {
-		return true
+		policy = listenerstate.AgePolicy{PresenceOnly: true}
 	}
-	return c.DocumentFresh
+	return c.documentState.Verdict(c.documentAt, c.CurrentBuildID, policy).Accepted
 }
 
 // listenerDoctorFault names the one thing that is wrong for a city, or "". A

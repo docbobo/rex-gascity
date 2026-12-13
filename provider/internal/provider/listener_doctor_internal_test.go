@@ -544,6 +544,11 @@ func TestListenerDoctorZeroMaxAgeSkipsTheAgeTest(t *testing.T) {
 	c.liveListener(t, testListenerBuildID)
 	c.document(t, testListenerBuildID, c.now.Add(-time.Hour))
 	c.heartbeat(t, time.Second)
+	// A second city has the same current-build document but no listener at
+	// all. The presence-only policy still accepts the document for
+	// classification, so the city is stopped, not wedged or wrong-build.
+	stopped := addDoctorCity(t, c.base, c.now, "vega")
+	stopped.document(t, testListenerBuildID, c.now.Add(-time.Second))
 	t.Setenv(listenerMaxAgeEnv, "0")
 
 	rep, byCity := doctorRows(t, c.options())
@@ -553,6 +558,13 @@ func TestListenerDoctorZeroMaxAgeSkipsTheAgeTest(t *testing.T) {
 	}
 	if row.State != ListenerStateRunning {
 		t.Errorf("state = %q, want running: the disabled bound skips the age test", row.State)
+	}
+	stoppedRow := byCity["vega"]
+	if stoppedRow.State != ListenerStateStopped {
+		t.Errorf("stopped city state = %q, want stopped", stoppedRow.State)
+	}
+	if stoppedRow.Fault != "" {
+		t.Errorf("stopped city fault = %q, want none", stoppedRow.Fault)
 	}
 	if row.ThresholdMaxAge != 0 {
 		t.Errorf("ThresholdMaxAge = %v, want 0", row.ThresholdMaxAge)
