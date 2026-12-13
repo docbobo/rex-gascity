@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"time"
 )
 
 // checkRequiredKeys walks the document's shape and rejects any object that is
@@ -39,13 +40,16 @@ func checkRequiredKeys(data []byte) error {
 		if err != nil {
 			return err
 		}
-		if err := requireKeys(obj, where, "label", "revision", "read_at", "active_window_id", "windows"); err != nil {
+		if err := requireKeys(obj, where, "label", "revision", "read_at", "active_window_id", "clients", "windows"); err != nil {
 			return err
 		}
 		if err := requireString(obj, where, "label", true); err != nil {
 			return err
 		}
 		if err := requireString(obj, where, "active_window_id", true); err != nil {
+			return err
+		}
+		if err := checkClients(obj["clients"], where+" clients"); err != nil {
 			return err
 		}
 		windows, err := arrayEntries(obj["windows"])
@@ -69,10 +73,90 @@ func checkRequiredKeys(data []byte) error {
 		if err != nil {
 			return err
 		}
-		if err := requireKeys(obj, where, "read_at", "process"); err != nil {
+		if err := requireKeys(obj, where, "read_at", "process", "program_status"); err != nil {
 			return err
 		}
 		if err := checkProcess(obj["process"], where+" process"); err != nil {
+			return err
+		}
+		if !isNull(obj["program_status"]) {
+			if err := checkProgramStatus(obj["program_status"], where+" program_status"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// checkClients walks the session's clients field. The contract makes it a
+// required key in one of three states: null (unknown), an array of
+// {client_id, kind} objects (a successful read), or [] (a definite "no
+// clients"). An object, a null element, or a client without client_id rejects.
+func checkClients(raw json.RawMessage, where string) error {
+	if isNull(raw) {
+		return nil
+	}
+	clients, err := arrayEntries(raw)
+	if err != nil {
+		return fmt.Errorf("listenerstate: %s %w", where, err)
+	}
+	for i, entry := range clients {
+		clientWhere := fmt.Sprintf("%s[%d]", where, i)
+		client, err := object(entry, clientWhere)
+		if err != nil {
+			return err
+		}
+		if err := requireKeys(client, clientWhere, "client_id", "kind"); err != nil {
+			return err
+		}
+		if err := requireString(client, clientWhere, "client_id", true); err != nil {
+			return err
+		}
+		if err := requireString(client, clientWhere, "kind", false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkProgramStatus walks the block's program_status field. It is required and
+// either null (unknown) or {read_at, records}; records is an array, never null,
+// so a successful empty read is [] and a failure is the field's null. Every
+// record carries exactly id, state, kind and updated_at, where updated_at is an
+// RFC 3339 string or null.
+func checkProgramStatus(raw json.RawMessage, where string) error {
+	obj, err := object(raw, where)
+	if err != nil {
+		return err
+	}
+	if err := requireKeys(obj, where, "read_at", "records"); err != nil {
+		return err
+	}
+	if _, err := requireTime(obj, where, "read_at"); err != nil {
+		return err
+	}
+	records, err := arrayEntries(obj["records"])
+	if err != nil {
+		return fmt.Errorf("listenerstate: %s records %w", where, err)
+	}
+	for i, entry := range records {
+		recordWhere := fmt.Sprintf("%s record[%d]", where, i)
+		record, err := object(entry, recordWhere)
+		if err != nil {
+			return err
+		}
+		if err := requireKeys(record, recordWhere, "id", "state", "kind", "updated_at"); err != nil {
+			return err
+		}
+		for _, key := range []string{"id", "state", "kind"} {
+			if err := requireString(record, recordWhere, key, false); err != nil {
+				return err
+			}
+		}
+		if isNull(record["updated_at"]) {
+			continue
+		}
+		if _, err := requireTime(record, recordWhere, "updated_at"); err != nil {
 			return err
 		}
 	}
@@ -253,6 +337,23 @@ func requireInteger(obj map[string]json.RawMessage, where, key string) (int64, e
 		return 0, fmt.Errorf("listenerstate: %s.%s is not an integer: %w", where, key, err)
 	}
 	return n, nil
+}
+
+// requireTime checks that key is present and holds an RFC 3339 timestamp. A
+// null is rejected: only the places that name a nullable time accept one.
+func requireTime(obj map[string]json.RawMessage, where, key string) (time.Time, error) {
+	raw, ok := obj[key]
+	if !ok {
+		return time.Time{}, fmt.Errorf("listenerstate: %s is missing required key %q", where, key)
+	}
+	if isNull(raw) {
+		return time.Time{}, fmt.Errorf("listenerstate: %s.%s is null, want an RFC 3339 timestamp", where, key)
+	}
+	var t time.Time
+	if err := json.Unmarshal(raw, &t); err != nil {
+		return time.Time{}, fmt.Errorf("listenerstate: %s.%s is not an RFC 3339 timestamp: %w", where, key, err)
+	}
+	return t, nil
 }
 
 func requireKeys(obj map[string]json.RawMessage, where string, keys ...string) error {
