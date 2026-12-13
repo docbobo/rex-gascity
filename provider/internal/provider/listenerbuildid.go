@@ -12,7 +12,7 @@ type buildReport struct {
 
 // listenerBuildID is the identity the published listener document must carry to
 // be trusted: <version>+<7-char revision>, the format the contract fixture and
-// the Lua writer agree on (testdata/listener-state/state.v1.json:3). A devel
+// the Lua writer agree on (testdata/listener-state/state.v2.json:3). A devel
 // build (no version), a dirty tree or an unknown revision has no identity, so
 // that build never matches and always reads live (R4).
 func listenerBuildID(rep buildReport) string {

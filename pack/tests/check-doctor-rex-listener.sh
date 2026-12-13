@@ -75,7 +75,7 @@ new_city() { # city dir
 # write_doc <city dir> <build id> <published_at>. listenerstate rejects unknown
 # keys, so the envelope carries both keyed sections even when empty.
 write_doc() {
-  printf '{"schema":"rex.listener.state.v1","build_id":"%s","published_at":"%s","sessions":{},"blocks":{}}\n' \
+  printf '{"schema":"rex.listener.state.v2","build_id":"%s","published_at":"%s","sessions":{},"blocks":{}}\n' \
     "$2" "$3" >"$1/listener/state.json"
 }
 

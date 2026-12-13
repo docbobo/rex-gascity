@@ -79,3 +79,4 @@ live in the `AGENTS.md` files.
 | [0047](0047-stopped-city-listener-cleanup-is-an-explicit-command-not-a-doctor-fault.md) | Stopped-city listener cleanup is an explicit command, not a doctor fault | Proposed |
 | [0048](0048-listener-process-identity-is-a-port.md) | Listener process identity is a port | Accepted |
 | [0049](0049-optimise-the-runtime-shim-warm-path-in-place.md) | Optimise the runtime shim warm path in place | Accepted |
+| [0050](0050-the-listener-document-carries-clients-and-program-status.md) | The listener document carries clients and program status | Proposed |
