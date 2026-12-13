@@ -354,14 +354,18 @@ func TestListenerDoctorStates(t *testing.T) {
 			if tt.future != row.FutureDated {
 				t.Errorf("FutureDated = %v, want %v", row.FutureDated, tt.future)
 			}
-			for name, path := range map[string]string{
-				"pid":       row.PidPath,
-				"document":  row.DocumentPath,
-				"heartbeat": row.HeartbeatPath,
-				"log":       row.LogPath,
+			d := listenerstate.Of(c.dir)
+			for name, evidence := range map[string]struct{ got, want string }{
+				"pid":       {row.PidPath, d.Pid()},
+				"document":  {row.DocumentPath, d.Path()},
+				"heartbeat": {row.HeartbeatPath, d.Heartbeat()},
+				"log":       {row.LogPath, d.Log()},
 			} {
-				if !filepath.IsAbs(path) {
-					t.Errorf("%s path %q is not absolute", name, path)
+				if !filepath.IsAbs(evidence.got) {
+					t.Errorf("%s path %q is not absolute", name, evidence.got)
+				}
+				if evidence.got != evidence.want {
+					t.Errorf("%s path = %q, want listenerstate %q", name, evidence.got, evidence.want)
 				}
 			}
 		})
@@ -431,6 +435,18 @@ func TestListenerDoctorUnreadableCityDoesNotHideOthers(t *testing.T) {
 	}
 	if row := byCity["broken"]; row.Err == "" {
 		t.Errorf("broken row = %+v, want an error", row)
+	} else {
+		d := listenerstate.Of(broken)
+		for name, evidence := range map[string]struct{ got, want string }{
+			"pid":       {row.PidPath, d.Pid()},
+			"document":  {row.DocumentPath, d.Path()},
+			"heartbeat": {row.HeartbeatPath, d.Heartbeat()},
+			"log":       {row.LogPath, d.Log()},
+		} {
+			if evidence.got != evidence.want {
+				t.Errorf("broken %s path = %q, want listenerstate %q", name, evidence.got, evidence.want)
+			}
+		}
 	}
 	if row := byCity["atlas"]; row.State != ListenerStateStopped || row.Err != "" {
 		t.Errorf("atlas row = %+v, want a healthy stopped row", row)
