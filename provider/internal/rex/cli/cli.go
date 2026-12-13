@@ -257,7 +257,10 @@ func (c *Client) SessionView(ctx context.Context, sessionID rex.SessionID) (rex.
 	return reply.view(), nil
 }
 
-// view converts the wire reply to a rex.SessionView.
+// view converts the wire reply to a rex.SessionView. It keeps only the work
+// this adapter alone can do: resolve each block's rect from the layer's layout
+// tree and emit blocks that appear only in that tree. The flatten and merge
+// rule lives in rex.BuildWindow.
 func (r *sessionViewReply) view() rex.SessionView {
 	view := rex.SessionView{
 		SessionID:      rex.SessionID(r.SessionID),
@@ -266,53 +269,38 @@ func (r *sessionViewReply) view() rex.SessionView {
 		Revision:       r.Revision,
 	}
 	for _, w := range r.Windows {
-		win := rex.Window{
+		in := rex.WindowInput{
 			ID:             rex.WindowID(w.ID),
 			Label:          w.Label,
 			FocusedBlockID: rex.BlockID(w.FocusedBlockID),
 		}
-		listed := 0
-		for _, layer := range w.Layers {
-			listed += len(layer.Blocks)
-		}
-		index := make(map[rex.BlockID]int, listed)
-		if listed > 0 {
-			win.Blocks = make([]rex.Block, 0, listed)
-		}
-		add := func(id rex.BlockID, label, owner string, rect [4]float64) {
-			if i, ok := index[id]; ok {
-				if label != "" && win.Blocks[i].Label == "" {
-					win.Blocks[i].Label = label
-				}
-				if owner != "" && win.Blocks[i].Owner == "" {
-					win.Blocks[i].Owner = owner
-				}
-				if win.Blocks[i].Rect == ([4]float64{}) {
-					win.Blocks[i].Rect = rect
-				}
-				return
-			}
-			index[id] = len(win.Blocks)
-			win.Blocks = append(win.Blocks, rex.Block{ID: id, Label: label, Owner: owner, Rect: rect})
-		}
 		for _, layer := range w.Layers {
 			rects := layer.Layout.blockRects()
+			blocks := make([]rex.BlockInput, 0, len(layer.Blocks)+len(rects))
 			for _, b := range layer.Blocks {
 				id := rex.BlockID(b.ID)
-				add(id, b.Label, b.Owner, rects[id])
-				delete(rects, id)
+				block := rex.BlockInput{ID: id, Label: b.Label, Owner: b.Owner}
+				if rect, ok := rects[id]; ok {
+					block.Rect = &rect
+					delete(rects, id)
+				}
+				blocks = append(blocks, block)
 			}
-			// Blocks only the layout tree knows about, in a stable order.
+			// Blocks only the layout tree knows about, in a stable order. They
+			// stay in this layer so a layer-1 layout-only block still precedes
+			// a layer-2 listed block.
 			rest := make([]rex.BlockID, 0, len(rects))
 			for id := range rects {
 				rest = append(rest, id)
 			}
 			slices.Sort(rest)
 			for _, id := range rest {
-				add(id, "", "", rects[id])
+				rect := rects[id]
+				blocks = append(blocks, rex.BlockInput{ID: id, Rect: &rect})
 			}
+			in.Layers = append(in.Layers, rex.LayerInput{Blocks: blocks})
 		}
-		view.Windows = append(view.Windows, win)
+		view.Windows = append(view.Windows, rex.BuildWindow(in))
 	}
 	return view
 }
