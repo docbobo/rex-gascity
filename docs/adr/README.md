@@ -78,3 +78,4 @@ live in the `AGENTS.md` files.
 | [0046](0046-the-listener-check-maps-a-provider-fault-to-a-blocking-gc-error.md) | The listener check maps a provider fault to a blocking gc error | Accepted |
 | [0047](0047-stopped-city-listener-cleanup-is-an-explicit-command-not-a-doctor-fault.md) | Stopped-city listener cleanup is an explicit command, not a doctor fault | Proposed |
 | [0048](0048-listener-process-identity-is-a-port.md) | Listener process identity is a port | Accepted |
+| [0049](0049-optimise-the-runtime-shim-warm-path-in-place.md) | Optimise the runtime shim warm path in place | Accepted |
