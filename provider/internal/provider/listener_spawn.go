@@ -59,7 +59,7 @@ const (
 // the heartbeat the provider touches.
 type listenerSpawnSpec struct {
 	Session    rex.SessionID
-	StateDir   string
+	StateDir   listenerstate.Dir
 	Script     string
 	Heartbeat  string
 	BuildID    string
@@ -129,6 +129,9 @@ func (p *Provider) listenerScriptPath() (string, bool) {
 	return "", false
 }
 
+// listenerScriptUnder joins a pack location under packDir, not a city-state
+// path: it is the one exempt join for AC-6, because the listener script lives
+// in the pack, not in the city state dir.
 func listenerScriptUnder(packDir string) string {
 	if packDir == "" {
 		return ""
@@ -167,7 +170,7 @@ func (p *Provider) touchListenerHeartbeat() {
 	if !ok {
 		return
 	}
-	p.writeListenerHeartbeat(dir)
+	p.writeListenerHeartbeat(listenerstate.Of(dir))
 }
 
 // heartbeatBodyLimit bounds the read of the existing body. A build id is one
@@ -178,8 +181,8 @@ const heartbeatBodyLimit = 512
 // Overwriting a body that names another build is last-writer-wins (D1): a
 // refused write would leave this provider unable to claim the city, while the
 // document's build id stays the safety net. The overwrite is logged once.
-func (p *Provider) writeListenerHeartbeat(dir string) {
-	previous, err := writeHeartbeatFile(filepath.Join(dir, "listener", "heartbeat"), p.listenerBuildID)
+func (p *Provider) writeListenerHeartbeat(city listenerstate.Dir) {
+	previous, err := writeHeartbeatFile(city.Heartbeat(), p.listenerBuildID)
 	if err != nil {
 		p.logListenerOnce("heartbeat", err)
 		return
@@ -283,11 +286,12 @@ func (p *Provider) maybeSpawnListener(ctx context.Context, sid rex.SessionID) {
 	if spawn == nil {
 		spawn = spawnListenerProcess
 	}
+	city := listenerstate.Of(dir)
 	spec := listenerSpawnSpec{
 		Session:    sid,
-		StateDir:   dir,
+		StateDir:   city,
 		Script:     script,
-		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
+		Heartbeat:  city.Heartbeat(),
 		BuildID:    p.listenerBuildID,
 		StaleAfter: listenerStaleAfter(),
 		Bin:        os.Getenv(listenerBinEnv),
@@ -302,11 +306,10 @@ func (p *Provider) maybeSpawnListener(ctx context.Context, sid rex.SessionID) {
 // bounded: one non-blocking election, a retirement check, then Start/Release.
 // It never waits for the child and never holds a pipe (REQ-002, REQ-003).
 func spawnListenerProcess(_ context.Context, spec listenerSpawnSpec) error {
-	dir := filepath.Join(spec.StateDir, "listener")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(spec.StateDir.Subtree(), 0o755); err != nil {
 		return err
 	}
-	release, held, err := flockExclusiveNow(filepath.Join(dir, "spawn.lock"))
+	release, held, err := flockExclusiveNow(spec.StateDir.Lock())
 	if err != nil {
 		return err
 	}
@@ -343,11 +346,10 @@ func spawnListenerProcess(_ context.Context, spec listenerSpawnSpec) error {
 // argv, the environment vector, the detached session and the stdio without
 // forking. closeFiles releases the parent's copies after Start.
 func listenerCommand(spec listenerSpawnSpec) (*exec.Cmd, func(), error) {
-	dir := filepath.Join(spec.StateDir, "listener")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(spec.StateDir.Subtree(), 0o755); err != nil {
 		return nil, nil, err
 	}
-	logFile, err := os.OpenFile(filepath.Join(dir, "listener.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	logFile, err := os.OpenFile(spec.StateDir.Log(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -373,7 +375,7 @@ func listenerCommand(spec listenerSpawnSpec) (*exec.Cmd, func(), error) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Env = append(os.Environ(),
 		"GC_REX_LISTENER_SESSION="+string(spec.Session),
-		"GC_REX_LISTENER_STATE_DIR="+spec.StateDir,
+		"GC_REX_LISTENER_STATE_DIR="+string(spec.StateDir),
 		"GC_REX_LISTENER_HEARTBEAT="+spec.Heartbeat,
 		"GC_REX_LISTENER_BUILD_ID="+spec.BuildID,
 		"GC_REX_LISTENER_STALE_AFTER="+strconv.Itoa(int(spec.StaleAfter/time.Second)),
@@ -393,18 +395,14 @@ type listenerPidRecord struct {
 	StartTicks uint64
 }
 
-func listenerPidPath(stateDir string) string {
-	return filepath.Join(stateDir, "listener", "listener.pid")
+func writeListenerPid(city listenerstate.Dir, pid int, buildID string) error {
+	return writeListenerPidWith(defaultProcIdent, city, pid, buildID)
 }
 
-func writeListenerPid(stateDir string, pid int, buildID string) error {
-	return writeListenerPidWith(defaultProcIdent, stateDir, pid, buildID)
-}
-
-func writeListenerPidWith(ident procIdent, stateDir string, pid int, buildID string) error {
+func writeListenerPidWith(ident procIdent, city listenerstate.Dir, pid int, buildID string) error {
 	ticks, _ := ident.StartTicks(pid)
 	body := fmt.Sprintf("pid=%d\nbuild_id=%s\nstart_ticks=%d\n", pid, buildID, ticks)
-	path := listenerPidPath(stateDir)
+	path := city.Pid()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -415,8 +413,8 @@ func writeListenerPidWith(ident procIdent, stateDir string, pid int, buildID str
 	return os.Rename(temporary, path)
 }
 
-func readListenerPid(stateDir string) (listenerPidRecord, bool) {
-	data, err := os.ReadFile(listenerPidPath(stateDir))
+func readListenerPid(city listenerstate.Dir) (listenerPidRecord, bool) {
+	data, err := os.ReadFile(city.Pid())
 	if err != nil {
 		return listenerPidRecord{}, false
 	}
@@ -527,7 +525,7 @@ func retireListenerLocked(spec listenerSpawnSpec) bool {
 	} else if !ours {
 		// Not provably the listener: never signal it, just drop the record
 		// (REQ-013).
-		_ = os.Remove(listenerPidPath(spec.StateDir))
+		_ = os.Remove(spec.StateDir.Pid())
 		return true
 	}
 	// A different build's script, or this build's wedged one, is still running.
@@ -549,7 +547,7 @@ func retireListenerLocked(spec listenerSpawnSpec) bool {
 	if ident.Alive(rec.Pid) {
 		_ = ident.Signal(rec.Pid, syscall.SIGKILL)
 	}
-	_ = os.Remove(listenerPidPath(spec.StateDir))
+	_ = os.Remove(spec.StateDir.Pid())
 	return true
 }
 
@@ -571,7 +569,7 @@ func listenerWithinFirstPublishGrace(spec listenerSpawnSpec) bool {
 	if grace == 0 {
 		return true
 	}
-	if st, ok, err := listenerstate.ReadFile(spec.StateDir); err == nil && ok && st.BuildID == spec.BuildID {
+	if st, ok, err := listenerstate.ReadFile(string(spec.StateDir)); err == nil && ok && st.BuildID == spec.BuildID {
 		// Use the reader's two-sided rule with the widened bound: a document
 		// dated in the future is as stale as one dated too far in the past, so
 		// a same-build document beyond the bound in either direction must not
@@ -580,7 +578,7 @@ func listenerWithinFirstPublishGrace(spec listenerSpawnSpec) bool {
 			return true
 		}
 	}
-	info, err := os.Stat(listenerPidPath(spec.StateDir))
+	info, err := os.Stat(spec.StateDir.Pid())
 	if err != nil {
 		// The record vanished between the read and the stat: leave the process
 		// alone; the next read decides with a record it can see.

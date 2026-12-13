@@ -122,7 +122,7 @@ func TestListenerSpawnElection(t *testing.T) {
 	stub, counter := listenerStubScript(t, dir, "sleep 2\n")
 	spec := listenerSpawnSpec{
 		Session:    "session:rex-s-0001",
-		StateDir:   dir,
+		StateDir:   listenerstate.Of(dir),
 		Script:     filepath.Join(dir, "listener", "listener.lua"),
 		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
 		BuildID:    testListenerBuildID,
@@ -167,7 +167,7 @@ func TestListenerSpawnEnv(t *testing.T) {
 	// session: scheme (see binding_test.go); the fixture mirrors production.
 	spec := listenerSpawnSpec{
 		Session:    "session:rex-s-0001",
-		StateDir:   dir,
+		StateDir:   listenerstate.Of(dir),
 		Script:     filepath.Join(dir, "listener", "listener.lua"),
 		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
 		BuildID:    testListenerBuildID,
@@ -221,7 +221,7 @@ func TestListenerCommandTargetCarriesOneSessionScheme(t *testing.T) {
 	const id = "session:01a22ec2-158a-741d-a201-4ce91c6c4ef0"
 	spec := listenerSpawnSpec{
 		Session:    rex.SessionID(id),
-		StateDir:   t.TempDir(),
+		StateDir:   listenerstate.Of(t.TempDir()),
 		Script:     "/tmp/listener.lua",
 		Heartbeat:  "/tmp/listener-heartbeat",
 		BuildID:    testListenerBuildID,
@@ -259,7 +259,7 @@ func TestListenerSpawnDetach(t *testing.T) {
 	}
 	spec := listenerSpawnSpec{
 		Session:   "session:rex-s-0001",
-		StateDir:  dir,
+		StateDir:  listenerstate.Of(dir),
 		Heartbeat: filepath.Join(dir, "listener", "heartbeat"),
 		Bin:       "/usr/bin/rex",
 	}
@@ -364,7 +364,7 @@ func TestListenerSpawnSpecCarriesTheResolvedSession(t *testing.T) {
 		t.Fatalf("spawner called %d times, want 1", len(got))
 	}
 	spec := got[0]
-	if spec.Session != "session:rex-s-0007" || spec.StateDir != dir || spec.Script != script ||
+	if spec.Session != "session:rex-s-0007" || string(spec.StateDir) != dir || spec.Script != script ||
 		spec.Heartbeat != filepath.Join(dir, "listener", "heartbeat") ||
 		spec.BuildID != testListenerBuildID || spec.StaleAfter != minListenerStaleAfter {
 		t.Errorf("spec = %+v", spec)
@@ -469,11 +469,11 @@ func TestListenerPidIdentity(t *testing.T) {
 		ticks:   100,
 		cmdline: "bash -c sleep 30",
 	})
-	if err := writeListenerPidWith(fake, dir, 42, "old-build"); err != nil {
+	if err := writeListenerPidWith(fake, listenerstate.Of(dir), 42, "old-build"); err != nil {
 		t.Fatal(err)
 	}
 	spec := listenerSpawnSpec{
-		StateDir:  dir,
+		StateDir:  listenerstate.Of(dir),
 		Script:    filepath.Join(dir, "listener", "listener.lua"),
 		Heartbeat: filepath.Join(dir, "listener", "heartbeat"),
 		BuildID:   "new-build",
@@ -484,7 +484,7 @@ func TestListenerPidIdentity(t *testing.T) {
 	if !retireListenerLocked(spec) {
 		t.Fatal("retireListenerLocked must allow a spawn")
 	}
-	if _, err := os.Stat(listenerPidPath(dir)); !os.IsNotExist(err) {
+	if _, err := os.Stat(listenerstate.Of(dir).Pid()); !os.IsNotExist(err) {
 		t.Errorf("pid file still present: %v", err)
 	}
 	if len(fake.signals) != 0 {
@@ -516,7 +516,7 @@ func TestListenerRetiresOtherBuildThroughPort(t *testing.T) {
 	specFor := func(dir string, fake *fakeProcIdent) listenerSpawnSpec {
 		return listenerSpawnSpec{
 			Session:    "session:rex-s-0001",
-			StateDir:   dir,
+			StateDir:   listenerstate.Of(dir),
 			Script:     filepath.Join(dir, "listener", "listener.lua"),
 			Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
 			BuildID:    newBuild,
@@ -535,7 +535,7 @@ func TestListenerRetiresOtherBuildThroughPort(t *testing.T) {
 	t.Run("exits on SIGTERM", func(t *testing.T) {
 		dir := t.TempDir()
 		fake := newFake(true)
-		if err := writeListenerPidWith(fake, dir, 42, oldBuild); err != nil {
+		if err := writeListenerPidWith(fake, listenerstate.Of(dir), 42, oldBuild); err != nil {
 			t.Fatal(err)
 		}
 		if !retireListenerLocked(specFor(dir, fake)) {
@@ -544,13 +544,13 @@ func TestListenerRetiresOtherBuildThroughPort(t *testing.T) {
 		if got, want := signalList(fake), []syscall.Signal{syscall.SIGTERM}; !slices.Equal(got, want) {
 			t.Errorf("signals = %v, want exactly %v", got, want)
 		}
-		if _, err := os.Stat(listenerPidPath(dir)); !os.IsNotExist(err) {
+		if _, err := os.Stat(listenerstate.Of(dir).Pid()); !os.IsNotExist(err) {
 			t.Errorf("old pid record still present: %v", err)
 		}
-		if err := writeListenerPidWith(fake, dir, 43, newBuild); err != nil {
+		if err := writeListenerPidWith(fake, listenerstate.Of(dir), 43, newBuild); err != nil {
 			t.Fatal(err)
 		}
-		rec, ok := readListenerPid(dir)
+		rec, ok := readListenerPid(listenerstate.Of(dir))
 		if !ok {
 			t.Fatal("new pid record missing")
 		}
@@ -562,7 +562,7 @@ func TestListenerRetiresOtherBuildThroughPort(t *testing.T) {
 	t.Run("ignores SIGTERM", func(t *testing.T) {
 		dir := t.TempDir()
 		fake := newFake(false)
-		if err := writeListenerPidWith(fake, dir, 42, oldBuild); err != nil {
+		if err := writeListenerPidWith(fake, listenerstate.Of(dir), 42, oldBuild); err != nil {
 			t.Fatal(err)
 		}
 		spec := specFor(dir, fake)
@@ -577,7 +577,7 @@ func TestListenerRetiresOtherBuildThroughPort(t *testing.T) {
 		if fake.Alive(42) {
 			t.Error("pid 42 is still alive after SIGKILL")
 		}
-		if _, err := os.Stat(listenerPidPath(dir)); !os.IsNotExist(err) {
+		if _, err := os.Stat(listenerstate.Of(dir).Pid()); !os.IsNotExist(err) {
 			t.Errorf("old pid record still present: %v", err)
 		}
 	})
@@ -585,10 +585,10 @@ func TestListenerRetiresOtherBuildThroughPort(t *testing.T) {
 
 func TestListenerPidFileFields(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeListenerPid(dir, os.Getpid(), testListenerBuildID); err != nil {
+	if err := writeListenerPid(listenerstate.Of(dir), os.Getpid(), testListenerBuildID); err != nil {
 		t.Fatal(err)
 	}
-	rec, ok := readListenerPid(dir)
+	rec, ok := readListenerPid(listenerstate.Of(dir))
 	if !ok {
 		t.Fatal("readListenerPid found no record")
 	}
@@ -679,7 +679,7 @@ func startListenerStandIn(t *testing.T, dir, name, body string) int {
 func listenerSpawnSpecFor(dir, stub, buildID string) listenerSpawnSpec {
 	return listenerSpawnSpec{
 		Session:    "session:rex-s-0001",
-		StateDir:   dir,
+		StateDir:   listenerstate.Of(dir),
 		Script:     filepath.Join(dir, "listener", "listener.lua"),
 		Heartbeat:  filepath.Join(dir, "listener", "heartbeat"),
 		BuildID:    buildID,
@@ -772,11 +772,11 @@ func TestListenerHeartbeatOverwriteWarns(t *testing.T) {
 func TestListenerWedgeRetiredAfterGrace(t *testing.T) {
 	dir := t.TempDir()
 	pid := startListenerStandIn(t, dir, "wedged-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+	if err := writeListenerPid(listenerstate.Of(dir), pid, testListenerBuildID); err != nil {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-time.Minute)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+	if err := os.Chtimes(listenerstate.Of(dir).Pid(), past, past); err != nil {
 		t.Fatal(err)
 	}
 	stub, counter := listenerStubScript(t, dir, "exit 0\n")
@@ -787,7 +787,7 @@ func TestListenerWedgeRetiredAfterGrace(t *testing.T) {
 	waitFor(t, 3*time.Second, func() bool { return !defaultProcIdent.Alive(pid) })
 	waitFor(t, 3*time.Second, func() bool { return strings.Count(readFileOrEmpty(counter), "\n") >= 1 })
 
-	rec, ok := readListenerPid(dir)
+	rec, ok := readListenerPid(listenerstate.Of(dir))
 	if !ok {
 		t.Fatal("no pid record after the wedge was retired")
 	}
@@ -801,14 +801,14 @@ func TestListenerWedgeRetiredAfterGrace(t *testing.T) {
 func TestListenerFreshDocumentOutlivesPidAge(t *testing.T) {
 	dir := t.TempDir()
 	pid := startListenerStandIn(t, dir, "publishing-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+	if err := writeListenerPid(listenerstate.Of(dir), pid, testListenerBuildID); err != nil {
 		t.Fatal(err)
 	}
 	doc := listenerFixtureAtNow(t)
 	doc["build_id"] = testListenerBuildID
 	writeListenerJSON(t, dir, doc)
 	past := time.Now().Add(-time.Minute)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+	if err := os.Chtimes(listenerstate.Of(dir).Pid(), past, past); err != nil {
 		t.Fatal(err)
 	}
 	stub, counter := listenerStubScript(t, dir, "exit 0\n")
@@ -830,7 +830,7 @@ func TestListenerFreshDocumentOutlivesPidAge(t *testing.T) {
 func TestListenerFreshPidInsideGraceNotRetired(t *testing.T) {
 	dir := t.TempDir()
 	pid := startListenerStandIn(t, dir, "cold-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+	if err := writeListenerPid(listenerstate.Of(dir), pid, testListenerBuildID); err != nil {
 		t.Fatal(err)
 	}
 	stub, counter := listenerStubScript(t, dir, "exit 0\n")
@@ -850,7 +850,7 @@ func TestListenerFreshPidInsideGraceNotRetired(t *testing.T) {
 	}
 
 	past := time.Now().Add(-time.Minute)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+	if err := os.Chtimes(listenerstate.Of(dir).Pid(), past, past); err != nil {
 		t.Fatal(err)
 	}
 	if !retireListenerLocked(spec) {
@@ -866,7 +866,7 @@ func TestListenerKilledPidStarts(t *testing.T) {
 	resetListenerLog()
 	dir := t.TempDir()
 	pid := startListenerStandIn(t, dir, "killed-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+	if err := writeListenerPid(listenerstate.Of(dir), pid, testListenerBuildID); err != nil {
 		t.Fatal(err)
 	}
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
@@ -874,7 +874,7 @@ func TestListenerKilledPidStarts(t *testing.T) {
 	}
 	waitFor(t, 3*time.Second, func() bool { return !defaultProcIdent.Alive(pid) })
 	past := time.Now().Add(-time.Minute)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+	if err := os.Chtimes(listenerstate.Of(dir).Pid(), past, past); err != nil {
 		t.Fatal(err)
 	}
 
@@ -893,7 +893,7 @@ func TestListenerKilledPidStarts(t *testing.T) {
 		t.Fatalf("spawn: %v", err)
 	}
 	waitFor(t, 3*time.Second, func() bool { return strings.Count(readFileOrEmpty(counter), "\n") >= 1 })
-	rec, ok := readListenerPid(dir)
+	rec, ok := readListenerPid(listenerstate.Of(dir))
 	if !ok {
 		t.Fatal("no pid record after the replacement started")
 	}
@@ -931,11 +931,11 @@ func TestListenerGraceDisabledBoundNeverRetires(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(listenerMaxAgeEnv, "0")
 	pid := startListenerStandIn(t, dir, "unbounded-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+	if err := writeListenerPid(listenerstate.Of(dir), pid, testListenerBuildID); err != nil {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+	if err := os.Chtimes(listenerstate.Of(dir).Pid(), past, past); err != nil {
 		t.Fatal(err)
 	}
 	stub, _ := listenerStubScript(t, dir, "exit 0\n")
@@ -957,11 +957,11 @@ func TestListenerWithinFirstPublishGraceSaturates(t *testing.T) {
 	dir := t.TempDir()
 	stub, _ := listenerStubScript(t, dir, "exit 0\n")
 	pid := startListenerStandIn(t, dir, "saturating-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+	if err := writeListenerPid(listenerstate.Of(dir), pid, testListenerBuildID); err != nil {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+	if err := os.Chtimes(listenerstate.Of(dir).Pid(), past, past); err != nil {
 		t.Fatal(err)
 	}
 	document := listenerstate.State{
@@ -993,11 +993,11 @@ func TestListenerFutureDocumentIsStale(t *testing.T) {
 	dir := t.TempDir()
 	stub, _ := listenerStubScript(t, dir, "exit 0\n")
 	pid := startListenerStandIn(t, dir, "future-document-listener.sh", "sleep 30\n")
-	if err := writeListenerPid(dir, pid, testListenerBuildID); err != nil {
+	if err := writeListenerPid(listenerstate.Of(dir), pid, testListenerBuildID); err != nil {
 		t.Fatal(err)
 	}
 	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(listenerPidPath(dir), past, past); err != nil {
+	if err := os.Chtimes(listenerstate.Of(dir).Pid(), past, past); err != nil {
 		t.Fatal(err)
 	}
 	document := listenerstate.State{
