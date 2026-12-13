@@ -160,7 +160,7 @@ func ListenerDoctor(opts ListenerDoctorOptions) (ListenerDoctorReport, error) {
 		// An unreadable city still has the report's known current build id; only
 		// its observed build stays unknown, because no document could be read.
 		row := ListenerCityDoctor{City: un.City, Dir: un.Dir, Err: un.Err, CurrentBuildID: opts.CurrentBuildID}
-		row.PidPath = listenerPidPath(absDir)
+		row.PidPath = listenerstate.Of(absDir).Pid()
 		row.DocumentPath = listenerstate.Path(absDir)
 		row.HeartbeatPath = filepath.Join(absDir, "listener", "heartbeat")
 		row.LogPath = filepath.Join(absDir, "listener", "listener.log")
@@ -207,12 +207,12 @@ func listenerDoctorCity(dir string, opts ListenerDoctorOptions) ListenerCityDoct
 		absDir = abs
 	}
 	listenerDir := filepath.Join(absDir, "listener")
-	c.PidPath = listenerPidPath(absDir)
+	c.PidPath = listenerstate.Of(absDir).Pid()
 	c.DocumentPath = listenerstate.Path(absDir)
 	c.HeartbeatPath = filepath.Join(listenerDir, "heartbeat")
 	c.LogPath = filepath.Join(listenerDir, "listener.log")
 
-	rec, hasPid := readListenerPid(dir)
+	rec, hasPid := readListenerPid(listenerstate.Of(dir))
 	if hasPid {
 		c.Pid = rec.Pid
 		c.PidBuildID = rec.BuildID

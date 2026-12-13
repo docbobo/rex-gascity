@@ -109,7 +109,7 @@ func (c *doctorCity) logFile(t *testing.T, body string) {
 
 func (c *doctorCity) pid(t *testing.T, pid int, buildID string) {
 	t.Helper()
-	if err := writeListenerPid(c.dir, pid, buildID); err != nil {
+	if err := writeListenerPid(listenerstate.Of(c.dir), pid, buildID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -380,7 +380,7 @@ func TestListenerDoctorForeignDocumentIsWrongBuild(t *testing.T) {
 	c.document(t, doctorOtherBuildID, c.now.Add(-time.Second))
 	// A minute-old pid record: the age the retired wedge fault used to name.
 	past := c.now.Add(-time.Minute)
-	if err := os.Chtimes(listenerPidPath(c.dir), past, past); err != nil {
+	if err := os.Chtimes(listenerstate.Of(c.dir).Pid(), past, past); err != nil {
 		t.Fatal(err)
 	}
 
@@ -612,7 +612,7 @@ func TestListenerDoctorFixIsBoundedAndIdempotent(t *testing.T) {
 	if _, err := os.Stat(listenerstate.Path(c.dir)); err != nil {
 		t.Errorf("--fix must never remove the document: %v", err)
 	}
-	if _, err := os.Stat(listenerPidPath(running.dir)); err != nil {
+	if _, err := os.Stat(listenerstate.Of(running.dir).Pid()); err != nil {
 		t.Errorf("--fix removed a running city's pid record: %v", err)
 	}
 
@@ -636,7 +636,7 @@ func TestListenerDoctorFixKeepsFreshDocument(t *testing.T) {
 	if rep.Cleared() != 0 {
 		t.Fatalf("fix cleared a city with a fresh document: %+v", rep.Cities)
 	}
-	if _, err := os.Stat(listenerPidPath(c.dir)); err != nil {
+	if _, err := os.Stat(listenerstate.Of(c.dir).Pid()); err != nil {
 		t.Errorf("the pid record of a fresh-document city was removed: %v", err)
 	}
 }
@@ -728,7 +728,7 @@ func TestListenerDoctorFixRecollectsAfterPartialCleanup(t *testing.T) {
 	if !row.HasHeartbeat {
 		t.Errorf("the refused heartbeat must keep its evidence: %+v", row)
 	}
-	if _, err := os.Stat(listenerPidPath(c.dir)); !os.IsNotExist(err) {
+	if _, err := os.Stat(listenerstate.Of(c.dir).Pid()); !os.IsNotExist(err) {
 		t.Errorf("the pid record survived --fix: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(c.dir, "listener", "listener.log")); !os.IsNotExist(err) {
@@ -756,7 +756,7 @@ func TestListenerDoctorFixturePinsMaxAge(t *testing.T) {
 	if rep.Cleared() != 0 {
 		t.Fatalf("fix cleared a city with a fresh document: %+v", rep.Cities)
 	}
-	if _, err := os.Stat(listenerPidPath(c.dir)); err != nil {
+	if _, err := os.Stat(listenerstate.Of(c.dir).Pid()); err != nil {
 		t.Errorf("the pid record of a fresh-document city was removed: %v", err)
 	}
 }
@@ -772,7 +772,7 @@ func TestListenerDoctorIdentityUsesPort(t *testing.T) {
 		ticks:   100,
 		cmdline: "bash -c sleep 30",
 	})
-	if err := writeListenerPidWith(fake, c.dir, 42, testListenerBuildID); err != nil {
+	if err := writeListenerPidWith(fake, listenerstate.Of(c.dir), 42, testListenerBuildID); err != nil {
 		t.Fatal(err)
 	}
 	opts := c.options()
