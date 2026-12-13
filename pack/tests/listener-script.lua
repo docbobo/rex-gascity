@@ -117,11 +117,15 @@ local function new_host(options)
 		stopped = nil,
 		views = options.views or {},
 		processes = options.processes or {},
+		clients = options.clients or {},
+		program_statuses = options.program_statuses or {},
 		dirs = options.dirs or {},
 		heartbeat_mtime = options.heartbeat_mtime,
 		heartbeat_regular = options.heartbeat_regular,
 		stat_style = options.stat_style,
 		block_errors = options.block_errors or {},
+		program_status_errors = options.program_status_errors or {},
+		client_error = options.client_error,
 	}
 	local real_exec = options.exec
 
@@ -158,6 +162,12 @@ local function new_host(options)
 			end
 			return copy(view)
 		end
+		if method == "session.list_clients" then
+			if host.client_error ~= nil then
+				return nil, host.client_error
+			end
+			return { clients = copy(host.clients) }
+		end
 		return nil, "unknown method " .. tostring(method)
 	end
 
@@ -167,6 +177,14 @@ local function new_host(options)
 			creator = creator,
 			args = args,
 		}
+		if method == "program_status" then
+			local block_id = args and args.block_id
+			local injected = host.program_status_errors[block_id]
+			if injected ~= nil then
+				return nil, injected
+			end
+			return { records = copy(host.program_statuses[block_id] or {}) }
+		end
 		if method ~= "process" then
 			return nil, "unknown block method " .. tostring(method)
 		end
@@ -483,13 +501,13 @@ host = start(config, seed_options)
 -- which carries terminal output and would restart the timer on every screen
 -- repaint.
 do
-	expect("handlers", handler_names(host), "session_view_changed,terminal.child_exited,terminal.process_changed")
-	pass("handlers: session and process events only")
+	expect("handlers", handler_names(host), "session_view_changed,terminal.child_exited,terminal.process_changed,terminal.program_status_changed,terminal.program_status_removed")
+	pass("handlers: session, process and program-status events")
 end
 
 local document = snapshot(host, config)
 expect("envelope keys", keys(document), "blocks,build_id,published_at,schema,sessions")
-expect("envelope schema", document.schema, "rex.listener.state.v1")
+expect("envelope schema", document.schema, "rex.listener.state.v2")
 expect("envelope build id", document.build_id, config.build_id)
 pass("envelope: five keys, schema and build id")
 
@@ -511,6 +529,15 @@ do
 	expect("seed block label", ref.label, "shell")
 	expect("seed session reads", counts(host, "session.view"), 1)
 	expect("seed read session", host.calls[1].args.session_id, config.session)
+	expect("seed session keys", keys(entry), "active_window_id,clients,label,read_at,revision,windows")
+	if not state.is_array(entry.clients) or #entry.clients ~= 0 then
+		fail("seed clients: got a non-empty or non-array value, want []")
+	end
+	expect("seed client reads", counts(host, "session.list_clients"), 1)
+	expect("seed process reads", counts(host, "block.process"), 2)
+	expect("seed program-status reads", counts(host, "block.program_status"), 2)
+	expect("seed block entry keys", keys(document.blocks.b1), "process,program_status,read_at")
+	expect("seed program status", #document.blocks.b1.program_status.records, 0)
 	local text = read(state_path(config))
 	if not text:match('"windows":%[') then
 		fail("seed windows encoded as an object, want an array")
@@ -860,7 +887,7 @@ local function fresh_options()
 end
 
 do
-	local fixture = assert(state.decode(read(repo .. "/testdata/listener-state/state.v1.json")))
+	local fixture = assert(state.decode(read(repo .. "/testdata/listener-state/state.v2.json")))
 	local shape_host = start(config, fresh_options())
 	local doc = snapshot(shape_host, config)
 	expect("fixture envelope keys", keys(doc), keys(fixture))
@@ -873,11 +900,12 @@ do
 	expect("fixture window keys", keys(session.windows[1]), keys(fixture_session.windows[1]))
 	expect("fixture layer keys", keys(session.windows[1].layers[1]), keys(fixture_session.windows[1].layers[1]))
 	expect("fixture block ref keys", keys(session.windows[1].layers[1].blocks[1]), keys(fixture_session.windows[1].layers[1].blocks[1]))
-	local entry = first_entry(doc.blocks)
-	local fixture_entry = first_entry(fixture.blocks)
+	local entry = doc.blocks.b1
+	local fixture_entry = fixture.blocks["rex-b-0003"]
 	expect("fixture block keys", keys(entry), keys(fixture_entry))
 	expect("fixture process keys", keys(entry.process), keys(fixture_entry.process))
-	pass("fixture: envelope, session and block key sets match state.v1.json")
+	expect("fixture program_status keys", keys(entry.program_status), keys(fixture_entry.program_status))
+	pass("fixture: envelope, session and block key sets match state.v2.json")
 end
 
 -- (p) A publish is a rename: the temporary file is gone afterwards, after the
@@ -1260,6 +1288,154 @@ do
 	expect("transient recovered pid", transient_document.blocks.t1.process.foreground.pid, 8002)
 	expect("transient recovered warns", count_logs(transient_host, "block process t1 failed"), 0)
 	pass("transient: a non-not_found error keeps the entry, warns once, and retries")
+end
+
+
+-- ---------------------------------------------------------------------------
+-- v2: clients and program status (REQ-004, REQ-005, REQ-006, REQ-012).
+
+-- status_host is one session with two blocks, canned clients and canned
+-- program-status records, so a case can vary exactly one read.
+local function status_host_with(options)
+	options = options or {}
+	options.views = options.views or {
+		["rex-s-0001"] = make_view(60, {
+			make_window("win-status", "status", { make_block("b1", "shell"), make_block("b2", "logs") }),
+		}),
+	}
+	options.processes = options.processes or { b1 = make_process(), b2 = make_process() }
+	options.dirs = { [tmp] = true }
+	return start(config, options)
+end
+
+-- (aa) A program-status event re-reads exactly its own block; a removal
+-- publishes records: [] for that block with no Rex call, and no other block's
+-- entry moves.
+do
+	local host = status_host_with({
+		clients = { { client_id = "c1", info = { kind = "app" } } },
+		program_statuses = {
+			b1 = { { id = "r-1", state = "idle", kind = "", updated_at = "2026-12-08T10:00:00Z" } },
+			b2 = { { id = "r-2", state = "working", kind = "", updated_at = "2026-12-08T10:00:01Z" } },
+		},
+	})
+	local seeded = snapshot(host, config)
+	expect("status seed client reads", counts(host, "session.list_clients"), 1)
+	expect("status seed program reads", counts(host, "block.program_status"), 2)
+	expect("status seed b1 state", seeded.blocks.b1.program_status.records[1].state, "idle")
+	expect("status seed b2 state", seeded.blocks.b2.program_status.records[1].state, "working")
+	expect("status seed clients", #seeded.sessions["rex-s-0001"].clients, 1)
+
+	clear_calls(host)
+	host.publishes = 0
+	host.program_statuses.b1 = { { id = "r-3", state = "blocked", kind = "question", updated_at = "2026-12-08T10:00:02Z" } }
+	host.fire("terminal.program_status_changed", { block_id = "b1" })
+	advance(host, 0.05)
+	expect("status event program reads", counts(host, "block.program_status"), 1)
+	expect("status event program block", host.calls[1].args.block_id, "b1")
+	expect("status event process reads", counts(host, "block.process"), 0)
+	expect("status event session reads", counts(host, "session.view"), 0)
+	expect("status event publishes", host.publishes, 1)
+	local document = snapshot(host, config)
+	expect("status event b1 state", document.blocks.b1.program_status.records[1].state, "blocked")
+	expect("status event b1 kind", document.blocks.b1.program_status.records[1].kind, "question")
+	expect("status event b2 unchanged", document.blocks.b2.program_status.records[1].state, "working")
+	local b2_read_at = document.blocks.b2.read_at
+
+	clear_calls(host)
+	host.publishes = 0
+	host.fire("terminal.program_status_removed", { block_id = "b1" })
+	advance(host, 0.05)
+	expect("removal program reads", counts(host, "block.program_status"), 0)
+	expect("removal process reads", counts(host, "block.process"), 0)
+	expect("removal publishes", host.publishes, 1)
+	document = snapshot(host, config)
+	if not state.is_array(document.blocks.b1.program_status.records) or #document.blocks.b1.program_status.records ~= 0 then
+		fail("removal did not publish an empty records array")
+	end
+	expect("removal b2 state", document.blocks.b2.program_status.records[1].state, "working")
+	expect("removal b2 read_at", document.blocks.b2.read_at, b2_read_at)
+	pass("program status: an event re-reads one block, a removal publishes [] with no call")
+end
+
+-- (ab) A tick polls clients once, carries a changed list in that publish, leaves
+-- an unchanged list alone, and never polls program status.
+do
+	local host = status_host_with({
+		clients = { { client_id = "c1", info = { kind = "app" } } },
+		program_statuses = { b1 = { { id = "r-1", state = "idle", kind = "", updated_at = "2026-12-08T10:00:00Z" } } },
+		heartbeat_mtime = os.time(),
+	})
+	local seeded = snapshot(host, config)
+	expect("tick clients seed", #seeded.sessions["rex-s-0001"].clients, 1)
+	clear_calls(host)
+	host.publishes = 0
+	advance(host, 1.5)
+	expect("tick client polls", counts(host, "session.list_clients"), 1)
+	expect("tick program polls", counts(host, "block.program_status"), 0)
+	expect("tick session reads", counts(host, "session.view"), 0)
+	expect("tick publishes", host.publishes, 1)
+	local unchanged = snapshot(host, config)
+	expect("tick unchanged clients", #unchanged.sessions["rex-s-0001"].clients, 1)
+
+	host.clients = { { client_id = "c1", info = { kind = "app" } }, { client_id = "c2", info = { kind = "cli" } } }
+	clear_calls(host)
+	host.publishes = 0
+	advance(host, 1.5)
+	expect("changed tick client polls", counts(host, "session.list_clients"), 1)
+	expect("changed tick program polls", counts(host, "block.program_status"), 0)
+	expect("changed tick publishes", host.publishes, 1)
+	local changed = snapshot(host, config)
+	expect("changed tick client count", #changed.sessions["rex-s-0001"].clients, 2)
+	expect("changed tick second kind", changed.sessions["rex-s-0001"].clients[2].kind, "cli")
+	pass("tick: one client poll, a change publishes, no program-status poll")
+end
+
+-- (ac) A failed clients read publishes null, never []; a failed program-status
+-- read publishes null, never records: [].
+do
+	local host = status_host_with({
+		clients = { { client_id = "c1", info = { kind = "app" } } },
+		program_statuses = { b1 = { { id = "r-1", state = "idle", kind = "", updated_at = "2026-12-08T10:00:00Z" } } },
+		heartbeat_mtime = os.time(),
+	})
+	local seeded = snapshot(host, config)
+	expect("failure seed clients", #seeded.sessions["rex-s-0001"].clients, 1)
+
+	host.client_error = "connection refused: transport failure"
+	host.logs = {}
+	host.publishes = 0
+	advance(host, 1.5)
+	local document = snapshot(host, config)
+	expect("failed clients", document.sessions["rex-s-0001"].clients, state.null)
+	expect("failed clients warn", count_logs(host, "session.list_clients failed"), 1)
+	expect("failed clients publish", host.publishes, 1)
+
+	host.client_error = nil
+	host.program_status_errors.b1 = "connection refused: transport failure"
+	host.logs = {}
+	clear_calls(host)
+	host.publishes = 0
+	host.fire("terminal.program_status_changed", { block_id = "b1" })
+	advance(host, 0.05)
+	document = snapshot(host, config)
+	expect("failed program status", document.blocks.b1.program_status, state.null)
+	expect("failed program status warn", count_logs(host, "block program_status b1 failed"), 1)
+	expect("failed program status publishes", host.publishes, 1)
+	pass("failure: a failed read publishes null, never an empty value")
+end
+
+-- (ad) A program-status event for a block the view does not hold is ignored:
+-- it schedules no read and publishes nothing.
+do
+	local host = status_host_with({ heartbeat_mtime = os.time() })
+	clear_calls(host)
+	host.publishes = 0
+	host.fire("terminal.program_status_changed", { block_id = "missing" })
+	advance(host, 0.05)
+	expect("foreign status event reads", counts(host, "block.program_status"), 0)
+	expect("foreign status event publishes", host.publishes, 0)
+	pass("program status: an event for an unknown block is ignored")
 end
 
 os.time = real_time

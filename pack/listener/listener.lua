@@ -6,7 +6,7 @@
 -- 50 ms timer coalesces the marks into one re-read per dirty target. Nothing is
 -- ever applied as a delta: an event is only a hint to re-read.
 --
--- It writes `D/listener/state.json` in the `rex.listener.state.v1` format
+-- It writes `D/listener/state.json` in the `rex.listener.state.v2` format
 -- (`docs/listener-state.md`, `pack/listener/state.lua`), with a temporary file
 -- and `os.rename` so a reader never sees a torn document. A 1-2 s tick
 -- republishes the in-memory document so `published_at` doubles as a liveness
@@ -123,7 +123,7 @@ function M.run(config)
 	end
 
 	local document = {
-		schema = state.SCHEMA_V1,
+		schema = state.SCHEMA_V2,
 		build_id = config.build_id,
 		published_at = timestamp(),
 		sessions = {},
@@ -195,6 +195,7 @@ function M.run(config)
 			revision = view.revision,
 			read_at = timestamp(),
 			active_window_id = view.active_window_id or state.null,
+			clients = state.null,
 			windows = as_array(windows),
 		}
 	end
@@ -216,6 +217,134 @@ function M.run(config)
 						known_blocks[block.block_id] = true
 					end
 				end
+			end
+		end
+		return true
+	end
+
+	-- project_clients copies the session.list_clients reply down to the two
+	-- fields the contract stores: the raw client_id and Rex's raw kind, so the
+	-- provider's app/peer/cli/unknown classification is unchanged. A nil reply,
+	-- a reply with no clients array, or a non-object element is a failed read,
+	-- never an empty list.
+	local function project_clients(reply)
+		if type(reply) ~= "table" or type(reply.clients) ~= "table" then
+			return nil
+		end
+		local clients = {}
+		for index, client in ipairs(reply.clients) do
+			if type(client) ~= "table" then
+				return nil
+			end
+			local info = client.info
+			clients[index] = {
+				client_id = client.client_id or state.null,
+				kind = (type(info) == "table" and info.kind) or "",
+			}
+		end
+		return as_array(clients)
+	end
+
+	-- project_program_status projects the block.method program_status reply down
+	-- to exactly {id, state, kind, updated_at}. It does not reduce: the provider
+	-- reduces the published records. An omitted or empty updated_at is JSON
+	-- null, the value the live decoder already reads as the zero time. A nil
+	-- reply or a reply with no records array is a failed read.
+	local function project_program_status(reply)
+		if type(reply) ~= "table" or type(reply.records) ~= "table" then
+			return nil
+		end
+		local records = {}
+		for index, record in ipairs(reply.records) do
+			if type(record) ~= "table" then
+				return nil
+			end
+			local updated_at = record.updated_at
+			if type(updated_at) ~= "string" or updated_at == "" then
+				updated_at = state.null
+			end
+			records[index] = {
+				id = record.id or "",
+				state = record.state or "",
+				kind = record.kind or "",
+				updated_at = updated_at,
+			}
+		end
+		return {
+			read_at = timestamp(),
+			records = as_array(records),
+		}
+	end
+
+	-- read_clients refreshes the one session's clients. A failed read publishes
+	-- null: it must never publish [] in place of a failure, because [] is a
+	-- definite "no clients" and would tell the provider nobody is watching.
+	local function read_clients()
+		local reply, err = rex.call("session.list_clients", { session_id = config.session })
+		local clients = project_clients(reply)
+		local entry = document.sessions[config.session]
+		if clients == nil then
+			rex.log("warn", "listener: session.list_clients failed: " .. tostring(err))
+			if entry ~= nil then
+				entry.clients = state.null
+			end
+			return false
+		end
+		if entry ~= nil then
+			entry.clients = clients
+		end
+		return true
+	end
+
+	-- read_program_status re-reads one block's program status. A failed read
+	-- leaves the field null and never publishes records: [], which is a
+	-- successful empty read. A block with no entry has nothing to update.
+	local function read_program_status(block_id)
+		local block = document.blocks[block_id]
+		if block == nil then
+			return false
+		end
+		local reply, err = rex.block.call("com.superlogical.terminal", "program_status", { block_id = block_id })
+		local entry = project_program_status(reply)
+		if entry == nil then
+			rex.log("warn", "listener: block program_status " .. block_id .. " failed: " .. tostring(err))
+			block.program_status = state.null
+			return false
+		end
+		block.program_status = entry
+		return true
+	end
+
+	-- same_program_status compares a published program_status value field by
+	-- field, so a re-read that changed nothing does not force a publish.
+	local function same_program_status(a, b)
+		if a == b then
+			return true
+		end
+		if type(a) ~= "table" or type(b) ~= "table" then
+			return false
+		end
+		if a == state.null or b == state.null then
+			return a == b
+		end
+		if a.read_at ~= b.read_at then
+			return false
+		end
+		local left, right = a.records, b.records
+		if #left ~= #right then
+			return false
+		end
+		for index = 1, #left do
+			local x, y = left[index], right[index]
+			if x.id ~= y.id or x.state ~= y.state or x.kind ~= y.kind then
+				return false
+			end
+			local ua, ub = x.updated_at, y.updated_at
+			if (ua == state.null) ~= (ub == state.null) then
+				return false
+			end
+			if ua ~= state.null and ua ~= ub then
+				return false
 			end
 		end
 		return true
@@ -300,9 +429,15 @@ function M.run(config)
 			rex.log("warn", "listener: block process " .. block_id .. " failed: " .. tostring(err))
 			return false
 		end
+		local previous = document.blocks[block_id]
+		local program_status = state.null
+		if previous ~= nil and previous.program_status ~= nil then
+			program_status = previous.program_status
+		end
 		document.blocks[block_id] = {
 			read_at = timestamp(),
 			process = process_entry(process),
+			program_status = program_status,
 		}
 		return true
 	end
@@ -311,8 +446,10 @@ function M.run(config)
 		if not read_session() then
 			return false
 		end
+		read_clients()
 		for block_id in pairs(known_blocks) do
 			read_block(block_id)
+			read_program_status(block_id)
 		end
 		return true
 	end
@@ -321,6 +458,7 @@ function M.run(config)
 	-- dirty target once, whatever the number of events in the window.
 	local dirty_session = false
 	local dirty_blocks = {}
+	local dirty_status = {}
 	local pending = nil
 	local schedule, drain
 
@@ -330,6 +468,23 @@ function M.run(config)
 		end
 		dirty_session = true
 		schedule()
+	end
+
+	-- mark_program_status only marks one block's program status dirty; the drain
+	-- re-reads that block once, or publishes records: [] for a removal without a
+	-- Rex call. An event for a block the session view does not hold is ignored.
+	local function mark_program_status(removed)
+		return function(event)
+			if type(event) ~= "table" or event.block_id == nil or not known_blocks[event.block_id] then
+				return
+			end
+			if removed then
+				dirty_status[event.block_id] = "removed"
+			elseif dirty_status[event.block_id] == nil then
+				dirty_status[event.block_id] = "changed"
+			end
+			schedule()
+		end
 	end
 
 	local function mark_blocks(event)
@@ -356,6 +511,7 @@ function M.run(config)
 		if dirty_session then
 			dirty_session = false
 			if read_session() then
+				read_clients()
 				changed = true
 				for block_id in pairs(document.blocks) do
 					if not known_blocks[block_id] then
@@ -375,6 +531,28 @@ function M.run(config)
 				changed = true
 			end
 		end
+		local status_dirty = {}
+		for block_id, action in pairs(dirty_status) do
+			status_dirty[#status_dirty + 1] = { id = block_id, removed = action == "removed" }
+		end
+		dirty_status = {}
+		table.sort(status_dirty, function(left, right) return left.id < right.id end)
+		for _, target in ipairs(status_dirty) do
+			if known_blocks[target.id] and document.blocks[target.id] ~= nil then
+				local before = document.blocks[target.id].program_status
+				if target.removed then
+					document.blocks[target.id].program_status = {
+						read_at = timestamp(),
+						records = as_array({}),
+					}
+				else
+					read_program_status(target.id)
+				end
+				if not same_program_status(before, document.blocks[target.id].program_status) then
+					changed = true
+				end
+			end
+		end
 		if changed then
 			publish()
 		end
@@ -383,6 +561,8 @@ function M.run(config)
 	rex.on("session_view_changed", mark_session)
 	rex.on("terminal.process_changed", mark_blocks)
 	rex.on("terminal.child_exited", mark_blocks)
+	rex.on("terminal.program_status_changed", mark_program_status(false))
+	rex.on("terminal.program_status_removed", mark_program_status(true))
 
 	-- Heartbeat: the provider touches the file; the listener exits when it stops
 	-- being touched. A missing or unreadable file is stale by contract
@@ -460,6 +640,11 @@ function M.run(config)
 		end
 		if not seeded then
 			seeded = seed()
+		else
+			-- Clients are the one secondary fact polled per tick: one read, and
+			-- the tick's existing republish carries a change. Program status is
+			-- seed plus events, never a per-tick poll.
+			read_clients()
 		end
 		-- A failed seed retries on the next tick; an empty document is never
 		-- published, because it would claim a city with no sessions.
