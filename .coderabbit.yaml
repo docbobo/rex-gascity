@@ -1,5 +1,11 @@
 language: en-US
 reviews:
+  # Quota is 1 included review/hour (CodeRabbit Essentials, derived from the
+  # trailing 7 days). Auto-review on every PR open consumed the slot ahead of
+  # the merge queue, so reviews are requested explicitly: one per window, in
+  # merge-priority order.
+  auto_review:
+    enabled: false
   path_instructions:
     - path: "**/*"
       instructions: |
