@@ -20,12 +20,13 @@ question, not by habit. Never use `grep`/`fgrep`; use `rg` for text.
 | "Where is this type/function/field declared?" | `ast-grep` |
 | "When did this behaviour change, and why?" | `git log -S`, `git show` |
 | "What is in this binary?" | `strings -a` |
+| "What is in this JSON, or how do I transform it?" | `jq` |
 | "How does this 80-line function work?" | `sed -n 'A,Bp'` after locating it |
 
 The code is Go under `provider/`, Lua under `ui/`, shell under `pack/` and
 `scripts/`, and Markdown/YAML under `docs/` and `pack/`. Check a tool before
-relying on it (`command -v rg fd ast-grep semgrep`). Where one is missing, fall
-back to `rg` and say so in the task notes.
+relying on it (`command -v rg fd ast-grep semgrep jq`). Where one is missing,
+fall back to `rg` and say so in the task notes.
 
 ## `rg` — discovery and free text
 
@@ -116,6 +117,20 @@ Limits:
   before trusting a zero result.
 - Slower than `ast-grep`, and it can report the same line twice; dedupe.
 - No docs, YAML or binaries.
+
+## `jq` — JSON
+
+Use `jq` to read, filter or transform JSON: session records, `gc` output,
+`.gc/` state, test fixtures. Do not use a Python one-liner to parse or edit
+JSON. `jq` starts in milliseconds, keeps the pipeline in the shell, and fails
+on malformed JSON instead of quietly producing a value of the wrong shape.
+
+- Pretty-print: `jq . file.json`; compact: `jq -c . file.json`.
+- One field: `jq -r '.session' file.json`.
+- Filter records: `jq -c '.[] | select(.status == "ready")' file.json`.
+- JSON Lines: `jq -c .` reads one record per line; `jq -s` slurps into an
+  array.
+- Editing in place: write to a temp file and `mv` it, as with any filter.
 
 ## Reading code
 
