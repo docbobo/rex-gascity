@@ -303,10 +303,19 @@ The provider and gc use different exit-code contracts, and a wedge must gate
   run, so `run.sh` maps the provider's fault (`1`) and read error (`2`) onto
   gc's error (`2`): a wedged or wrong-build listener makes `gc doctor` exit
   non-zero. The check never reports the provider's fault as gc's warning. The
-  same scripts also exit `2` themselves when they cannot resolve the provider
-  (no `gc-runtime-rex` on `PATH`, no cached binary for the pack version, or a
-  path that is not executable), before any provider command runs; that
-  resolution exit is the adapter's, never the provider's.
+  same scripts also exit `2` themselves when they cannot resolve the provider —
+  a bare runtime command that is not on `PATH`, a path that is not executable,
+  or a cold cache — before any provider command runs; that resolution exit is
+  the adapter's, never the provider's. The shipped `pack.toml` sets
+  `command = "bin/gc-runtime-rex"`, which contains a separator, so `provider.sh`
+  takes the cache branch and never searches `PATH`; the `PATH` message applies
+  only when `pack.toml` names a bare command. A cold cache splits by mode:
+  `run.sh` exits `2` when no cached binary exists for the pack version, while
+  `fix.sh` warms the cache (`doctor/rex-binary/fix.sh`) and exits `2` only if
+  the warm-up fails or the binary is still missing after it. Exit `2` alone
+  does not establish whether the provider ran: both scripts map every non-zero
+  provider exit to `2`, so a provider that ran and failed leaves the same code
+  as a resolution failure.
 
 `gc doctor` runs the check script with no arguments and invokes `fix.sh` for a
 non-OK result; both scripts apply the same mapping. `docs/listener.md` records
