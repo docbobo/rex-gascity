@@ -126,7 +126,7 @@ func TestListenerCleanupHintNamesTheRunningProvider(t *testing.T) {
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
 	}
-	want := "'" + exe + "' listener --doctor --fix"
+	want := "'" + strings.ReplaceAll(exe, "'", `'\''`) + "' listener --doctor --fix"
 	if got := listenerCleanupHint(); got != want {
 		t.Fatalf("listenerCleanupHint() = %q, want the running executable %q", got, want)
 	}
