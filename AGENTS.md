@@ -1,6 +1,176 @@
 ## General
 
-Before editing any file, read it first. Before modifying a function, grep for all callers. Research before you edit.
+Before editing any file, read it first. Before modifying a function, find every caller. Research before you edit.
+
+## Finding things in code
+
+Prefer structural search over text search. Pick the tool by the shape of the
+question, not by habit. Never use `grep`/`fgrep`; use `rg` for text.
+
+| Question | Tool |
+| --- | --- |
+| "Where does this word/string/file live?" | `rg` |
+| "What is this file called?" | `fd` |
+| "What is the tree shape to depth N?" | `fd -d N -E .git`, not `find` |
+| "What is in this directory, with sizes and modes?" | `ls -la` (or `fd -d 1 -x ls -ld`) |
+| "Every place this field is read or written?" | `semgrep` |
+| "Which branches/guards touch this condition?" | `semgrep` |
+| "Only inside this function/type, and not in tests?" | `semgrep` |
+| "Every assignment, call, or declaration of this shape?" | `ast-grep` |
+| "Where is this type/function/field declared?" | `ast-grep` |
+| "When did this behaviour change, and why?" | `git log -S`, `git show` |
+| "What is in this binary?" | `strings -a` |
+| "How does this 80-line function work?" | `sed -n 'A,Bp'` after locating it |
+
+The code is Go under `provider/`, Lua under `ui/`, shell under `pack/` and
+`scripts/`, and Markdown/YAML under `docs/` and `pack/`. Check a tool before
+relying on it (`command -v rg fd ast-grep semgrep`). Where one is missing, fall
+back to `rg` and say so in the task notes.
+
+## `rg` — discovery and free text
+
+Use it when you do not yet know the syntax you are looking for, and for
+material with no AST: Markdown, YAML, JSON, README tables, error strings,
+generated files, `.git` history via `git log -S`.
+
+- Exclude tests early: `--glob '!*_test.go'`.
+- `rg` skips hidden and git-ignored paths during traversal. The code lives in
+  the visible trees, so a plain `rg` finds it. What it misses is config and
+  state under dot directories (`.gc/`, `.githooks/`, `.github/`, `.agents/`).
+  Naming the path explicitly works (`rg pattern .gc`), and so does `--hidden` —
+  not `--no-ignore`, since a hidden path may still be tracked (`.githooks/` is,
+  `.gc/state/` is not). A hit whose only occurrences are under `.gc/artifacts/`
+  is historical output, not source.
+
+## `fd` — names and tree shape
+
+`fd` is the default for "what is this called" and "what is the shape of this
+tree". It hides hidden paths by default, as `rg` does, so an unqualified
+`fd -e go` finds all 223 Go files and skips the config under `.githooks/` and
+`.github/`. Add `-H` when the config matters.
+
+- `fd -d 2 -E .git` replaces `find . -maxdepth 2 -not -path './.git*'`.
+- `fd` prints names only, never metadata. For sizes, modes and mtimes use
+  `ls -la`; for a whole level in one shot, `fd -d 1 -x ls -ld`.
+- Keep `find` for expressions `fd` cannot express: `-newer`, `-perm`,
+  `-empty`, and compound `-and`/`-or` predicates.
+
+## `ast-grep` — fast, exact node shapes
+
+Best for declarations and statement-level shapes; roughly 10x faster than
+semgrep on a tree this size.
+
+```sh
+ast-grep run -p '$X.Sections = $Y' -l go --globs '!*_test.go' provider
+ast-grep run -p 'type $T struct { $$$F }' -l go provider
+ast-grep run -p 'func ($R *$T) $N($$$A) { $$$B }' -l go provider
+ast-grep run -p 'func $N($$$A) $R { $$$B }' -l go provider   # with a return value
+```
+
+Limits, all of which fail silently with zero matches:
+
+- Patterns are parsed as statements. Bare expressions (`$S.field`,
+  `Key: $V`) are ERROR nodes; match the enclosing statement or use a rule
+  file with `kind:`.
+- Signatures need the shape: a pattern without `$R` misses every function
+  that returns something, and one with `$R` misses void functions.
+- Calls need their receiver: `$X.$M($$$A)`, not `$M($$$A)`.
+- Field access is `field_identifier`, not `identifier`; a rule on
+  `kind: identifier` will not see `s.field`.
+- `--globs`, not `--glob`. `-A/-B/-C` give surrounding lines; `--json`
+  gives exact ranges for a follow-up `sed`.
+
+## `semgrep` — use sites and scoping
+
+Best for "everywhere this field appears" and for multi-clause questions;
+it matches expressions anywhere, including inside `else if`, call arguments
+and assignments.
+
+```sh
+semgrep scan -e '$S.$FIELD' --lang go --exclude '*_test.go' provider
+semgrep scan -e '$X.$METHOD(...)' --lang go --exclude '*_test.go' provider
+```
+
+Scope with rule files:
+
+```yaml
+rules:
+  - id: setter
+    languages: [go]
+    message: sets the state root
+    severity: INFO
+    patterns:
+      - pattern-inside: |
+          func ($R *$T) $N(...) { ... }
+      - pattern: $S.$FIELD = $V
+```
+
+Limits:
+
+- `metavariable-regex` is a **full match**: use `.*name.*`, not `name`.
+- Rule files require `message:` and `severity:`.
+- Function patterns need the right variant: `func $N(...) $R { ... }` for
+  plain functions, `func ($R *$T) $N(...) { ... }` for methods.
+- It cannot match struct field declarations with `-e`; use `ast-grep`.
+- It obeys `.semgrepignore` and skips files >1 MB — check the scan summary
+  before trusting a zero result.
+- Slower than `ast-grep`, and it can report the same line twice; dedupe.
+- No docs, YAML or binaries.
+
+## Reading code
+
+Locate first, then read only the range: `semgrep`/`ast-grep` for the line
+number, `sed -n 'A,Bp'` for the body, `-A/-B/-C` when a few lines suffice.
+Do not `cat` a 2000-line file to find one function.
+
+## Cross-check
+
+Both structural tools return success with zero findings when a pattern is
+subtly wrong. Treat an empty or surprisingly small result as a bug in the
+query: rerun with `rg` or a looser pattern before believing it.
+
+## Parallel tool execution
+
+When the questions are independent, ask them at once. One tool call per
+`rg`/`fd`/`semgrep` invocation spends a whole turn per query; a single
+`codemode` script runs them together and hands the model one filtered result.
+
+Use `codemode` for this, not repeated direct calls:
+
+```js
+const queries = [
+  "fd -d 2 -E .git",
+  "rg -n 'SessionLabels' --glob 'provider/**/*.go' --glob '!*_test.go'",
+  "rg -n 'SessionLabels' --glob '!provider/**'",
+];
+const results = await Promise.all(queries.map((command) => tools.bash({ command })));
+return results.map((text, i) => ({
+  query: queries[i],
+  hits: text.replace(/(?:^|\n)\[(?:exit \d+|killed after)[^\n]*\]$/, "").trim().split("\n").filter(Boolean).slice(0, 5),
+}));
+```
+
+- Keep the `queries` array and the results in one order, so result `i` belongs
+  to query `i`; zip them back together instead of returning bare output.
+- Here `bash` resolves to the command's text, ending in a `[exit N, Xs]` line
+  (or `[killed after Ns timeout]`). A command that fails still resolves with
+  the error text and a non-zero exit: strip the tail before splitting lines,
+  and read it to tell "no matches" from "the command broke". PiG's own `bash`
+  tool instead resolves to `{ output, exit_code, ... }`; adapt if this rig
+  ever drops its own.
+- Filter inside the script. Trim, dedupe, or keep only the first few matches,
+  so the model sees a summary rather than every hit. `max_output_tokens` trims
+  long output but does not make it useful.
+- `Promise.all` rejects on the first call that fails, and the rest are
+  cancelled. For tools that reject rather than return an error — `read` on a
+  missing file, MCP calls with `isError` — use `Promise.allSettled` and report
+  each rejection's `message`.
+- Parallelize only independent work. A pattern chosen from an earlier result
+  stays sequential; follow-up `sed -n 'A,Bp'` reads over ranges you already
+  have can go together in a second script.
+
+The saving is turns: five searches in one script cost one turn and one result,
+where five separate calls cost five.
 
 ## Diagnose from runtime state first
 
@@ -37,17 +207,13 @@ ps -o lstart=,args= -p "$(pgrep -f rex-server | head -1)"
 
 Five consecutive searches that do not discriminate between two named hypotheses
 mean the search is wrong, not slow. Stop, write the hypotheses down, run a state
-check. A grep whose only hits are under `.gc/artifacts/` is a stop signal, not a
+check. An `rg` whose only hits are under `.gc/artifacts/` is a stop signal, not a
 partial answer.
 
 Name the mechanism before the first search: label rendering, label storage, or
 binary version. When the user's word for the symptom ("old syntax for display")
-matches no symbol, that is the finding — check runtime state instead of grepping
+matches no symbol, that is the finding — check runtime state instead of searching
 for their word.
-
-When `graphify-out/graph.json` exists, run `graphify query "<symptom>"` before
-any repo-wide `grep -rn`. Grep a raw file only once the graph or an earlier read
-names the file and line.
 
 ## Subsystem notes
 
