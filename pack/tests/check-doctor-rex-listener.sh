@@ -14,6 +14,9 @@ set -eu
 
 repo=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
 work=$(mktemp -d "${TMPDIR:-/tmp}/check-doctor-rex-listener.XXXXXX")
+# Canonicalize: when TMPDIR names a symlink, os.Executable() reports the
+# physical path, which differs from the symlink spelling mktemp printed.
+work=$(CDPATH='' cd -- "$work" && pwd -P)
 listener_pids=""
 cleanup() {
   for p in $listener_pids; do
@@ -121,6 +124,13 @@ run() { # binary output expected-status args...
     sed 's/^/  /' "$out" >&2
     fail "unexpected exit code"
   fi
+}
+
+# shell_quote renders one word as the provider's listenerCleanupHint does
+# (`shellQuote` in provider/cmd/gc-runtime-rex/main.go): single quotes make
+# every byte literal, and an embedded quote closes, escapes and reopens them.
+shell_quote() { # word
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
 assert_contains() { # output literal description
@@ -452,13 +462,13 @@ assert_contains "$work/cleanup.out" "city healthy: state=stopped" "cleanup healt
 # still run it. Neither is the gated `gc doctor --fix`.
 unset GC_REX_PACK_DIR GC_PACK_DIR || true
 GC_REX_STATE_DIR=$cleanup_base "$build" listener --doctor --dry-run >"$work/hint-fallback.out" 2>&1 || fail "fallback hint invocation failed"
-assert_contains "$work/hint-fallback.out" "$build" "dry-run fallback hint names the running provider"
+assert_contains "$work/hint-fallback.out" "$(shell_quote "$build")" "dry-run fallback hint names the running provider"
 assert_contains "$work/hint-fallback.out" "listener --doctor --fix" "dry-run fallback hint names the fix form"
 assert_absent "$work/hint-fallback.out" 'run `gc-runtime-rex listener' "dry-run fallback hint names a bare provider name"
 
 GC_REX_PACK_DIR=$repo/pack GC_REX_STATE_DIR=$cleanup_base \
   "$build" listener --doctor --dry-run >"$work/hint-pack.out" 2>&1 || fail "pack hint invocation failed"
-assert_contains "$work/hint-pack.out" "$repo/pack/doctor/rex-listener/cleanup.sh" "dry-run hint names the cleanup entrypoint"
+assert_contains "$work/hint-pack.out" "$(shell_quote "$repo/pack/doctor/rex-listener/cleanup.sh")" "dry-run hint names the cleanup entrypoint"
 assert_absent "$work/hint-pack.out" 'run `gc doctor --fix`' "dry-run hint still points at the gated command"
 
 echo "check-doctor-rex-listener: ok"
