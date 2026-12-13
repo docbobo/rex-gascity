@@ -354,14 +354,21 @@ non-OK result; both scripts apply the mapping.
 
 The resolution exit is the adapter's, not the provider's. `run.sh` and
 `fix.sh` resolve the provider before they run it (through `provider.sh`), and
-when that fails — no `gc-runtime-rex` on `PATH`, or a path that is not
-executable — the script reports the cause and exits 2 itself. A cold cache
-splits by mode: `run.sh` does not warm it, so a missing cached binary for the
-pack version is a resolution failure there and it exits 2; `fix.sh` warms the
-cache first (`doctor/rex-binary/fix.sh`) and exits 2 only if the warm-up fails
-or the binary is still missing afterwards. When either script exits 2 the
-provider never runs, so that code is the adapter's, and no provider exit stands
-for a resolution failure.
+when that fails they report the cause and exit 2 themselves. The causes are a
+bare runtime command that is not on `PATH`, a path that is not executable, or
+a cold cache. The shipped `pack.toml` sets `command = "bin/gc-runtime-rex"`,
+which contains a separator, so `provider.sh` takes the cache branch and never
+searches `PATH`; the `PATH` message applies only when `pack.toml` names a bare
+command. A cold cache splits by mode: `run.sh` does not warm it, so a missing
+cached binary for the pack version is a resolution failure there and it exits
+2; `fix.sh` warms the cache first (`doctor/rex-binary/fix.sh`) and exits 2 only
+if the warm-up fails or the binary is still missing afterward.
+
+Exit 2 alone does not establish whether the provider ran. When resolution
+fails the provider never runs, so that code is the adapter's; but both scripts
+map every non-zero provider exit — the provider's fault (`1`) and its read
+error (`2`) — to 2, so a provider that ran and failed also exits 2. Only the
+message the script prints distinguishes the two.
 
 The check is read-only. It never writes under `D`, never creates a listener,
 and never signals a process. `--dry-run` is that same read-only path and keeps
