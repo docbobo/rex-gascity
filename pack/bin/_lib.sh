@@ -34,18 +34,29 @@ gc_runtime_cache_root() {
 
 # gc_runtime_platform: print "<os>-<arch>" for the release asset, or print a
 # cause-naming line to stderr and return 1 for an unsupported platform. The
-# os/arch sets match pack/install.sh:101-110.
+# os/arch sets match pack/install.sh:101-110. One `uname -sm` probe is split in
+# shell: the runtime shim runs this on every provider op, so the second spawn
+# (`uname -m` after `uname -s`) is not worth paying. GNU and BSD uname both
+# accept the combined form.
 gc_runtime_platform() {
   _os= _arch=
-  case "$(uname -s)" in
+  _gc_uname=$(uname -sm) || _gc_uname=
+  case $_gc_uname in
+    *[[:space:]]*)
+      _os=${_gc_uname%%[[:space:]]*}
+      _arch=${_gc_uname#*[[:space:]]}
+      ;;
+    *) _os=$_gc_uname ;;
+  esac
+  case $_os in
     Darwin) _os=darwin ;;
     Linux) _os=linux ;;
-    *) echo "unsupported operating system: $(uname -s) (release assets exist for darwin and linux only)" >&2; return 1 ;;
+    *) echo "unsupported operating system: $_os (release assets exist for darwin and linux only)" >&2; return 1 ;;
   esac
-  case "$(uname -m)" in
+  case $_arch in
     x86_64|amd64) _arch=amd64 ;;
     aarch64|arm64) _arch=arm64 ;;
-    *) echo "unsupported machine: $(uname -m) (release assets exist for amd64 and arm64 only)" >&2; return 1 ;;
+    *) echo "unsupported machine: $_arch (release assets exist for amd64 and arm64 only)" >&2; return 1 ;;
   esac
   printf '%s-%s' "$_os" "$_arch"
 }
@@ -78,9 +89,42 @@ gc_pack_toml_value() {
   ' "$1"
 }
 
-# gc_pack_version <pack_dir>: print the [pack] version, or nothing.
+# gc_pack_version <pack_dir>: print the [pack] version, or nothing. Builtins
+# only: the runtime shim calls this on every provider op, so it may not spawn
+# awk. gc_pack_toml_value stays the awk reader for the non-hot arbitrary-section
+# reads. pack/tests/check-runtime-shim.sh pins this reader's output against that
+# extractor for every shape pack.toml has had, and pins the no-spawn property.
 gc_pack_version() {
-  gc_pack_toml_value "$1/pack.toml" '^\[pack\]$' version
+  [ -r "$1/pack.toml" ] || return 0
+  _gc_in_pack=0
+  _gc_quote='"'
+  while IFS= read -r _gc_line || [ -n "$_gc_line" ]; do
+    while :; do case $_gc_line in [[:space:]]*) _gc_line=${_gc_line#?} ;; *) break ;; esac; done
+    while :; do case $_gc_line in *[[:space:]]) _gc_line=${_gc_line%?} ;; *) break ;; esac; done
+    case $_gc_line in
+      '[pack]') _gc_in_pack=1; continue ;;
+      '['*) _gc_in_pack=0; continue ;;
+    esac
+    [ "$_gc_in_pack" = 1 ] || continue
+    # The first matching key ends the read, quoted or not: awk prints $2 and
+    # exits, so an unquoted first key suppresses a later quoted one.
+    case $_gc_line in
+      version=*|version[[:space:]]*=*) ;;
+      *) continue ;;
+    esac
+    # The value is the text between the first and second quote; with one quote
+    # it is the rest of the line, and with none it is empty.
+    case $_gc_line in
+      *$_gc_quote*)
+        _gc_rest=${_gc_line#*$_gc_quote}
+        case $_gc_rest in
+          *$_gc_quote*) printf '%s' "${_gc_rest%%$_gc_quote*}" ;;
+          *) printf '%s' "$_gc_rest" ;;
+        esac
+        ;;
+    esac
+    return 0
+  done < "$1/pack.toml"
 }
 
 # gc_runtime_command <pack_dir>: print the [runtimes.*rex*] command, or nothing.

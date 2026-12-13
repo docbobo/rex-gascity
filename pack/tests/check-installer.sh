@@ -175,6 +175,7 @@ cat > "$work/tools/uname" <<'FAKE'
 case "$1" in
   -s) printf '%s\n' "${FAKE_UNAME_S:-Darwin}" ;;
   -m) printf '%s\n' "${FAKE_UNAME_M:-arm64}" ;;
+  -sm) printf '%s %s\n' "${FAKE_UNAME_S:-Darwin}" "${FAKE_UNAME_M:-arm64}" ;;
   *) printf '%s\n' "${FAKE_UNAME_S:-Darwin}" ;;
 esac
 FAKE

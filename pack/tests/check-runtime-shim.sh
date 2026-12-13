@@ -13,6 +13,12 @@ trap 'rm -rf "$work"' EXIT
 fake_tools=$work/tools
 mkdir -p "$fake_tools" "$work/home" "$work/release"
 
+# Save the host's real tools BEFORE the fake tool dir (added to PATH below)
+# shadows them, so the logging wrappers can exec the real tools by absolute
+# path. An absolute path stays valid under every PATH a case builds.
+real_dirname=$(command -v dirname) || fail "dirname is required on PATH"
+real_awk=$(command -v awk) || fail "awk is required on PATH"
+
 # --- fake toolchain ---------------------------------------------------------
 
 cat > "$fake_tools/curl" <<'FAKE'
@@ -80,11 +86,32 @@ FAKE
 
 cat > "$fake_tools/uname" <<'FAKE'
 #!/bin/sh
+# Log the invocation form so a case can prove which platform probe ran: the
+# warm path must make exactly one probe, as `uname -sm`.
+[ -n "${FAKE_SPAWN_LOG:-}" ] && printf '%s\n' "uname $*" >> "$FAKE_SPAWN_LOG"
 case "$1" in
   -s) printf '%s\n' "${FAKE_UNAME_S:-Darwin}" ;;
   -m) printf '%s\n' "${FAKE_UNAME_M:-arm64}" ;;
+  -sm) printf '%s %s\n' "${FAKE_UNAME_S:-Darwin}" "${FAKE_UNAME_M:-arm64}" ;;
   *) printf '%s\n' "${FAKE_UNAME_S:-Darwin}" ;;
 esac
+FAKE
+
+# Logging wrappers for the two spawns the warm path must lose. Each records the
+# tool it stands in for, then execs the real tool by the absolute path saved
+# above, so the cold install path (which legitimately runs both) still works.
+# The awk program text spans lines, so only an entry's first line starts with
+# "awk "; counting lines by that prefix counts spawns.
+cat > "$fake_tools/dirname" <<FAKE
+#!/bin/sh
+[ -n "\${FAKE_SPAWN_LOG:-}" ] && printf '%s\n' "dirname \$*" >> "\$FAKE_SPAWN_LOG"
+exec "$real_dirname" "\$@"
+FAKE
+
+cat > "$fake_tools/awk" <<FAKE
+#!/bin/sh
+[ -n "\${FAKE_SPAWN_LOG:-}" ] && printf '%s\n' "awk \$*" >> "\$FAKE_SPAWN_LOG"
+exec "$real_awk" "\$@"
 FAKE
 
 cat > "$fake_tools/sha256" <<'FAKE'
@@ -97,7 +124,8 @@ else
 fi
 FAKE
 
-chmod 755 "$fake_tools/curl" "$fake_tools/gh" "$fake_tools/uname" "$fake_tools/sha256"
+chmod 755 "$fake_tools/curl" "$fake_tools/gh" "$fake_tools/uname" "$fake_tools/sha256" \
+  "$fake_tools/dirname" "$fake_tools/awk"
 
 # The deadline/concurrency cases need date+sleep, and the reaped-fetch logic
 # sleeps; link them into the fake tool dir. dash is linked for the POSIX-sh
@@ -201,6 +229,177 @@ lib=$repo/pack/bin/_lib.sh
   printf '%s' "$msg" | grep -q riscv64 || { echo "msg=$msg" >&2; exit 1; }
 ) || fail "gc_runtime_platform did not reject riscv64 naming it"
 
+# Platform mapping (REQ-002): the accepted sets are unchanged, and one call
+# spawns exactly one process, `uname -sm`, split in shell.
+while read -r _us _um _want; do
+  _got=$( (. "$lib"
+    PATH=$fake_tools:$PATH; export PATH
+    FAKE_UNAME_S=$_us FAKE_UNAME_M=$_um; export FAKE_UNAME_S FAKE_UNAME_M
+    gc_runtime_platform) ) || fail "gc_runtime_platform $_us/$_um exited non-zero"
+  [ "$_got" = "$_want" ] || fail "gc_runtime_platform $_us/$_um = [$_got], want [$_want]"
+done <<'PLATFORMS'
+Darwin arm64 darwin-arm64
+Linux x86_64 linux-amd64
+Linux amd64 linux-amd64
+Linux aarch64 linux-arm64
+Linux arm64 linux-arm64
+PLATFORMS
+
+# The rejection sentences are the doctor's operator-visible contract (it shares
+# this helper), so assert the whole sentence, not just the value.
+if _got=$( (. "$lib"
+    PATH=$fake_tools:$PATH; export PATH
+    FAKE_UNAME_S=Plan9 FAKE_UNAME_M=arm64; export FAKE_UNAME_S FAKE_UNAME_M
+    gc_runtime_platform) 2>&1 ); then
+  fail "gc_runtime_platform accepted an unsupported operating system"
+fi
+[ "$_got" = "unsupported operating system: Plan9 (release assets exist for darwin and linux only)" ] \
+  || fail "unsupported-OS sentence changed: [$_got]"
+if _got=$( (. "$lib"
+    PATH=$fake_tools:$PATH; export PATH
+    FAKE_UNAME_S=Linux FAKE_UNAME_M=riscv64; export FAKE_UNAME_S FAKE_UNAME_M
+    gc_runtime_platform) 2>&1 ); then
+  fail "gc_runtime_platform accepted an unsupported machine"
+fi
+[ "$_got" = "unsupported machine: riscv64 (release assets exist for amd64 and arm64 only)" ] \
+  || fail "unsupported-machine sentence changed: [$_got]"
+
+# One probe, not two: the warm path may not pay uname -s plus uname -m.
+( . "$lib"
+  PATH=$fake_tools:$PATH; export PATH
+  FAKE_SPAWN_LOG=$work/spawn.log; export FAKE_SPAWN_LOG
+  FAKE_UNAME_S=Linux FAKE_UNAME_M=arm64; export FAKE_UNAME_S FAKE_UNAME_M
+  : > "$FAKE_SPAWN_LOG"
+  got=$(gc_runtime_platform) || exit 1
+  [ "$got" = linux-arm64 ] || { echo "plat=$got" >&2; exit 1; }
+  [ "$(cat "$FAKE_SPAWN_LOG")" = "uname -sm" ] \
+    || { echo "platform probe log: [$(cat "$FAKE_SPAWN_LOG")]" >&2; exit 1; }
+) || fail "gc_runtime_platform did not use exactly one uname -sm probe"
+
+# --- gc_pack_version equivalence (REQ-003, REQ-009) -------------------------
+# The warm path reads [pack] version through the shared helper instead of an
+# inline awk. Every row is a pack.toml shape the pack has written. The expected
+# output is what the awk extractor prints, and a reference copy of that
+# extractor runs beside the helper on every row, so the fixtures cannot drift
+# away from the shape they claim to pin.
+reference_pack_version() {   # reference_pack_version <pack.toml>
+  awk -F'"' '
+    /^[[:space:]]*\[pack\][[:space:]]*$/ { in_pack = 1; next }
+    /^[[:space:]]*\[/ { in_pack = 0 }
+    in_pack && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
+  ' "$1"
+}
+version_fixtures=$work/version-fixtures
+mkdir -p "$version_fixtures"
+write_version_fixture() {    # write_version_fixture <name>; body on stdin
+  mkdir -p "$version_fixtures/$1"
+  cat > "$version_fixtures/$1/pack.toml"
+}
+check_version_row() {        # check_version_row <name> <expected>
+  _dir=$version_fixtures/$1
+  _got=$( (. "$lib"; gc_pack_version "$_dir") ) \
+    || fail "gc_pack_version row '$1' exited non-zero"
+  _ref=$(reference_pack_version "$_dir/pack.toml")
+  [ "$_got" = "$2" ] || fail "gc_pack_version row '$1' = [$_got], want [$2]"
+  [ "$_ref" = "$2" ] || fail "reference extractor row '$1' = [$_ref], want [$2]"
+}
+
+write_version_fixture inline-comment <<'TOML'
+[pack]
+version = "1.2.3" # pin
+TOML
+check_version_row inline-comment 1.2.3
+
+write_version_fixture leading-space <<'TOML'
+[pack]
+   version = "1.2.3"
+TOML
+check_version_row leading-space 1.2.3
+
+write_version_fixture leading-tab <<'TOML'
+[pack]
+	version = "1.2.3"
+TOML
+check_version_row leading-tab 1.2.3
+
+write_version_fixture other-section <<'TOML'
+[other]
+version = "9.9.9"
+TOML
+check_version_row other-section ''
+
+write_version_fixture missing-version <<'TOML'
+[pack]
+name = "rex"
+TOML
+check_version_row missing-version ''
+
+write_version_fixture section-reset <<'TOML'
+[pack]
+name = "rex"
+[other]
+version = "9.9.9"
+TOML
+check_version_row section-reset ''
+
+write_version_fixture unquoted-value <<'TOML'
+[pack]
+version = 1.2.3
+TOML
+check_version_row unquoted-value ''
+
+write_version_fixture one-quote <<'TOML'
+[pack]
+version = "1.2.3
+TOML
+check_version_row one-quote 1.2.3
+
+write_version_fixture duplicate-keys <<'TOML'
+[pack]
+version = "1.0.0"
+version = "2.0.0"
+TOML
+check_version_row duplicate-keys 1.0.0
+
+write_version_fixture pack-header-comment <<'TOML'
+[pack] # comment
+version = "9.9.9"
+TOML
+check_version_row pack-header-comment ''
+
+# Shapes a here-document cannot carry: CRLF line endings and a missing final
+# newline. Both must read exactly as the awk extractor read them.
+mkdir -p "$version_fixtures/crlf"
+printf '[pack]\r\nversion = "1.2.3"\r\n' > "$version_fixtures/crlf/pack.toml"
+check_version_row crlf 1.2.3
+
+mkdir -p "$version_fixtures/no-trailing-newline"
+printf '[pack]\nversion = "1.2.3"' > "$version_fixtures/no-trailing-newline/pack.toml"
+check_version_row no-trailing-newline 1.2.3
+
+# The helper is builtin-only: one call spawns no external process at all.
+( . "$lib"
+  PATH=$fake_tools:$PATH; export PATH
+  FAKE_SPAWN_LOG=$work/spawn.log; export FAKE_SPAWN_LOG
+  : > "$FAKE_SPAWN_LOG"
+  got=$(gc_pack_version "$repo/pack") || exit 1
+  [ -n "$got" ] || { echo "gc_pack_version printed nothing for the real pack" >&2; exit 1; }
+  [ -s "$FAKE_SPAWN_LOG" ] && { echo "gc_pack_version spawned: $(cat "$FAKE_SPAWN_LOG")" >&2; exit 1; }
+  :
+) || fail "gc_pack_version spawned an external process"
+
+# REQ-004: the non-hot reader stays on awk. gc_runtime_command still resolves
+# the pack-relative command, and it still does so through gc_pack_toml_value.
+( . "$lib"
+  PATH=$fake_tools:$PATH; export PATH
+  FAKE_SPAWN_LOG=$work/spawn.log; export FAKE_SPAWN_LOG
+  : > "$FAKE_SPAWN_LOG"
+  got=$(gc_runtime_command "$repo/pack") || exit 1
+  [ "$got" = bin/gc-runtime-rex ] || { echo "command=$got" >&2; exit 1; }
+  grep -q '^awk ' "$FAKE_SPAWN_LOG" \
+    || { echo "gc_runtime_command no longer reads through awk" >&2; exit 1; }
+) || fail "gc_runtime_command did not read [runtimes.rex] command through the awk reader"
+
 # --- shim cases -----------------------------------------------------------
 
 shim=$repo/pack/bin/gc-runtime-rex
@@ -211,13 +410,35 @@ pv=$(pack_version)                 # [pack] version, via the harness helper
 plat=$(host_os)-$(host_arch)
 binpath=$cache/$pv/$plat/gc-runtime-rex
 run_shim() {           # run_shim <extra-env...>  -- captures stdout only
+  run_shim_op protocol "$@"
+}
+run_shim_op() {        # run_shim_op <op> <extra-env...>  -- captures stdout only
+  _op=$1; shift
   # Clear an inherited GC_RUNTIME_INSTALL_DEADLINE: an operator export must not
   # decide these cases. A case override after "$@" still wins.
   env PATH="$fake_tools:$PATH" HOME="$work/home" \
     FAKE_RELEASE_DIR="$work/release" GC_RUNTIME_CACHE_DIR="$cache" \
     GC_RUNTIME_INSTALL_DEADLINE= \
+    FAKE_SPAWN_LOG="$work/spawn.log" \
     FAKE_UNAME_S="$(host_uname_s)" FAKE_UNAME_M="$(host_uname_m)" "$@" \
-    sh "$shim" protocol
+    sh "$shim" "$_op"
+}
+
+# Spawn log: every logging fake appends "<tool> <args>" here, so a case can
+# count the external processes one shim call ran. FAKE_SPAWN_LOG is part of
+# run_shim's default env; a case that reads the log clears it first.
+spawn_count() {        # spawn_count <tool>  -- prints the number of spawns
+  grep -c "^$1 " "$work/spawn.log" 2>/dev/null || true
+}
+assert_warm_spawn_budget() {   # assert_warm_spawn_budget <label>
+  [ "$(spawn_count dirname)" -eq 0 ] \
+    || fail "$1 spawned dirname: $(grep '^dirname ' "$work/spawn.log")"
+  [ "$(spawn_count awk)" -eq 0 ] \
+    || fail "$1 spawned awk: $(grep '^awk ' "$work/spawn.log" | sed -n '1p')"
+  [ "$(spawn_count uname)" -eq 1 ] \
+    || fail "$1 spawned $(spawn_count uname) uname processes, want exactly 1: $(grep '^uname ' "$work/spawn.log")"
+  [ "$(grep '^uname ' "$work/spawn.log")" = "uname -sm" ] \
+    || fail "$1 called uname as [$(grep '^uname ' "$work/spawn.log")], want [uname -sm]"
 }
 
 # Cold cache: the first call installs. The executed binary answers protocol on
@@ -232,12 +453,64 @@ stdout=$(run_shim FAKE_CURL_LOG="$work/curl.log" FAKE_GH_LOG="$work/gh.log" 2>"$
 [ -x "$binpath" ] || fail "cold call did not cache $binpath"
 
 # Warm cache: the second call makes NO network request and emits the exact handshake.
+: > "$work/spawn.log"
 rm -f "$work/curl.log" "$work/gh.log"
 stdout=$(run_shim FAKE_CURL_LOG="$work/curl.log" FAKE_GH_LOG="$work/gh.log" 2>/dev/null) \
   || fail "warm shim call failed"
 [ "$stdout" = "$handshake" ] || fail "warm call did not exec the cached binary: [$stdout]"
 [ -e "$work/curl.log" ] && fail "warm call used a network transport (curl)"
 [ -e "$work/gh.log" ] && fail "warm call used a network transport (gh)"
+
+# Warm spawn budget (REQ-001, REQ-008): the warm path spawns no dirname, no
+# awk, and exactly one uname, invoked as `uname -sm`. This is the deterministic
+# gate for the optimization; it fails on a regression before timing does.
+assert_warm_spawn_budget "warm protocol call"
+
+# The same budget holds for the other gc entry point (`start`): the platform and
+# version reads happen before the op is dispatched, so they must not differ. The
+# fake asset answers only `protocol`, so ignore its exit status here.
+: > "$work/spawn.log"
+run_shim_op start >/dev/null 2>&1 || true
+assert_warm_spawn_budget "warm start call"
+
+# Bare $0 (REQ-005): with no slash in $0 the shim must resolve itself through
+# PATH, not dirname's "." (which named the caller's cwd, not the pack). The copy
+# runs from its own directory so a "." answer cannot find the pack. The cache is
+# warm, so the call must reach the cached binary with the exact handshake and
+# spend the warm spawn budget.
+bare=$work/bare; rm -rf "$bare"; mkdir -p "$bare"
+cp "$shim" "$bare/gc-runtime-rex"
+: > "$work/spawn.log"
+stdout=$(cd "$bare" && env PATH="$repo/pack/bin:$fake_tools:$PATH" HOME="$work/home" \
+    FAKE_RELEASE_DIR="$work/release" GC_RUNTIME_CACHE_DIR="$cache" \
+    GC_RUNTIME_INSTALL_DEADLINE= FAKE_SPAWN_LOG="$work/spawn.log" \
+    FAKE_UNAME_S="$(host_uname_s)" FAKE_UNAME_M="$(host_uname_m)" \
+    sh gc-runtime-rex protocol 2>"$work/bare-err.log") \
+  || fail "bare-\$0 shim call failed: $(cat "$work/bare-err.log")"
+[ "$stdout" = "$handshake" ] \
+  || fail "bare-\$0 call did not exec the cached binary: [$stdout]"
+assert_warm_spawn_budget "bare-\$0 call"
+
+# A bare $0 that PATH cannot resolve must fail with a gc-runtime-rex: cause
+# before reading anything, and must not write the cache. Falling back to the
+# caller's cwd would be the old, wrong dirname answer.
+rm -rf "$cache"
+: > "$work/spawn.log"
+empty_path=$work/empty-path; rm -rf "$empty_path"; mkdir -p "$empty_path"
+sh_bin=$(command -v sh) || fail "sh is required on PATH"
+if err=$(cd "$bare" && env PATH="$empty_path" HOME="$work/home" \
+    GC_RUNTIME_CACHE_DIR="$cache" FAKE_SPAWN_LOG="$work/spawn.log" \
+    FAKE_UNAME_S="$(host_uname_s)" FAKE_UNAME_M="$(host_uname_m)" \
+    "$sh_bin" gc-runtime-rex protocol 2>&1 >/dev/null); then
+  fail "bare-\$0 shim resolved with an empty PATH"
+fi
+printf '%s\n' "$err" | sed -n '1p' | grep -q '^gc-runtime-rex:' \
+  || fail "bare-\$0 PATH failure did not lead with the shim prefix: $err"
+printf '%s\n' "$err" | grep -q "cannot resolve 'gc-runtime-rex' on PATH" \
+  || fail "bare-\$0 PATH failure did not name the unresolved name and the cause: $err"
+[ -e "$cache" ] && fail "bare-\$0 PATH failure wrote the cache"
+[ "$(spawn_count dirname)" -eq 0 ] \
+  || fail "bare-\$0 PATH failure spawned dirname: $(grep '^dirname ' "$work/spawn.log")"
 
 # Bad checksum: use a DISPOSABLE tampered release dir; the shared $work/release
 # stays intact and nothing in the working tree is touched.

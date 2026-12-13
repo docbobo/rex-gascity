@@ -10,19 +10,29 @@
 set -eu
 
 me=gc-runtime-rex
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Script directory without an external dirname: the shim runs on every provider
+# op, so its warm path is builtin-only. A slash in $0 answers directly by
+# parameter expansion; a bare $0 comes from PATH through the command -v builtin
+# (dirname's "." would name the caller's cwd, not the pack). cd/pwd are builtins.
+case $0 in
+  */*) script_dir=${0%/*} ;;
+  *)
+    self=$(command -v "$0" 2>/dev/null) || self=
+    case $self in
+      */*) script_dir=${self%/*} ;;
+      *) echo "$me: cannot resolve '$0' on PATH" >&2; exit 1 ;;
+    esac
+    ;;
+esac
+[ -n "$script_dir" ] || script_dir=/
 pack_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
 pack_toml=$pack_dir/pack.toml
 . "$script_dir/_lib.sh"
 
-# [pack] version — same awk extractor as install.sh:37-43 (kept inline; Q3).
-version=$(
-  awk -F'"' '
-    /^[[:space:]]*\[pack\][[:space:]]*$/ { in_pack = 1; next }
-    /^[[:space:]]*\[/ { in_pack = 0 }
-    in_pack && /^[[:space:]]*version[[:space:]]*=/ { print $2; exit }
-  ' "$pack_toml" 2>/dev/null || true
-)
+# [pack] version: the shared builtin reader from _lib.sh. It is the single
+# source of truth and must stay in step with install.sh's awk extractor;
+# pack/tests/check-runtime-shim.sh pins the equivalence and the no-spawn path.
+version=$(gc_pack_version "$pack_dir")
 [ -n "$version" ] || { echo "$me: $pack_toml declares no [pack] version" >&2; exit 1; }
 
 # Platform + cache path. REQ-007 wants a failed first use to LEAD with the shim's
