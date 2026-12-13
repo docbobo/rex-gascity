@@ -46,6 +46,11 @@ type ListenerDoctorOptions struct {
 	StaleAfter time.Duration
 	// Now is the clock. Zero means time.Now(); tests inject a fixed clock.
 	Now time.Time
+	// ident answers process identity for a recorded listener pid. nil means
+	// the /proc adapter. The doctor runs as a separate process with no
+	// Provider, so "the same implementation" means the same procFS adapter,
+	// not a shared object. Tests inject a fake here.
+	ident procIdent
 }
 
 // ListenerCityDoctor is one city's listener row. The evidence fields are the
@@ -180,6 +185,10 @@ func listenerDoctorCity(dir string, opts ListenerDoctorOptions) ListenerCityDoct
 	if staleAfter <= 0 {
 		staleAfter = listenerStaleAfter()
 	}
+	ident := opts.ident
+	if ident == nil {
+		ident = defaultProcIdent
+	}
 
 	decoded, ok := cityscope.DirName(dir)
 	if !ok {
@@ -207,8 +216,8 @@ func listenerDoctorCity(dir string, opts ListenerDoctorOptions) ListenerCityDoct
 	if hasPid {
 		c.Pid = rec.Pid
 		c.PidBuildID = rec.BuildID
-		c.ProcessAlive = listenerPidAlive(rec.Pid)
-		c.Identity = listenerIdentity(rec)
+		c.ProcessAlive = ident.Alive(rec.Pid)
+		c.Identity = listenerIdentityWith(ident, rec)
 	}
 
 	maxAge, ageErr := listenerstate.ResolveMaxAge(os.Getenv(listenerMaxAgeEnv))

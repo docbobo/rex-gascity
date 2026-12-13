@@ -212,6 +212,13 @@ What the spawn does, in order:
    `D/listener/listener.pid` before releasing the lock, so the next observation
    sees the process it just started.
 
+The pid file is a record, never a handle. Both the listener doctor and the
+retirement step read it through one process-identity port (`procIdent` in
+`provider/internal/provider/listener_procident.go`): liveness, start ticks,
+command line and the `SIGTERM`/`SIGKILL` signals all go through it. The port's
+`/proc` adapter is the only listener code that reads the host, so the doctor's
+identity evidence and the provider's retirement decision cannot diverge.
+
 The script path comes from `GC_REX_LISTENER_SCRIPT`, then
 `$GC_PACK_DIR/listener/listener.lua`, then
 `$GC_REX_PACK_DIR/listener/listener.lua`. A path that does not name an existing

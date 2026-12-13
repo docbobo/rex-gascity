@@ -77,3 +77,4 @@ live in the `AGENTS.md` files.
 | [0045](0045-the-provider-starts-the-listener-on-demand-and-it-exits-when-idle.md) | The provider starts the listener on demand and it exits when idle | Accepted |
 | [0046](0046-the-listener-check-maps-a-provider-fault-to-a-blocking-gc-error.md) | The listener check maps a provider fault to a blocking gc error | Accepted |
 | [0047](0047-stopped-city-listener-cleanup-is-an-explicit-command-not-a-doctor-fault.md) | Stopped-city listener cleanup is an explicit command, not a doctor fault | Proposed |
+| [0048](0048-listener-process-identity-is-a-port.md) | Listener process identity is a port | Accepted |
