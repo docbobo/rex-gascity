@@ -216,3 +216,43 @@ func TestRetireReportsSweepError(t *testing.T) {
 		t.Errorf("Stop binding = ok %v, err %v; want the record kept for the sweep retry", ok, err)
 	}
 }
+
+// TestBindingTableLooksUpClaimSessionID pins that a record answers to the gc
+// session id it claims. gc addresses a running session by that id ("gcg-5"),
+// so without this Lookup misses the record and every read-only observation
+// falls into a live label scan instead of the listener document.
+func TestBindingTableLooksUpClaimSessionID(t *testing.T) {
+	adapters := map[string]func(t *testing.T) (bindingRecords, MetaStore){
+		"memory": func(t *testing.T) (bindingRecords, MetaStore) {
+			return NewMemoryStore(), NewMemoryMetaStore()
+		},
+		"file": func(t *testing.T) (bindingRecords, MetaStore) {
+			return NewFileStore(t.TempDir()), NewFileMetaStore(t.TempDir())
+		},
+		"composite": func(t *testing.T) (bindingRecords, MetaStore) {
+			return newCompositeBindingStore(NewMemoryStore(), NewFileStore(t.TempDir())),
+				newCompositeMetaStore(NewMemoryMetaStore(), NewFileMetaStore(t.TempDir()))
+		},
+	}
+	for kind, mk := range adapters {
+		t.Run(kind, func(t *testing.T) {
+			recs, meta := mk(t)
+			table := newBindingTable(recs, meta)
+			a := fullBinding("a")
+			a.ClaimSessionID = "gcg-5"
+			if err := table.Write(a.Name, a); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			got, err := table.Lookup("gcg-5")
+			if err != nil {
+				t.Fatalf("Lookup(gcg-5): %v", err)
+			}
+			if len(got) != 1 || got[0].Name != "a" {
+				t.Fatalf("Lookup(gcg-5) = %+v; want the record named a", got)
+			}
+			if !matchesName(a, "gcg-5") {
+				t.Fatal("matchesName(record, its claim session id) = false, want true")
+			}
+		})
+	}
+}

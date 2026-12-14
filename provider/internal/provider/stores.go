@@ -125,7 +125,9 @@ func (t *bindingTable) ClearMeta(name SessionName) error {
 }
 
 // Lookup returns the records that answer to name, primary first and aliases
-// second, de-duplicated by their primary name. It never contacts Rex.
+// second, de-duplicated by their primary name. A record also answers to the
+// gc session id it claims, because that is how gc addresses a running
+// session. It never contacts Rex.
 func (t *bindingTable) Lookup(name SessionName) ([]Binding, error) {
 	bd, ok, err := t.records.Read(name)
 	if err != nil {
@@ -145,7 +147,7 @@ func (t *bindingTable) Lookup(name SessionName) ([]Binding, error) {
 		if seen[cand.Name] {
 			continue
 		}
-		if slices.Contains(cand.Aliases, name) {
+		if slices.Contains(cand.Aliases, name) || cand.ClaimSessionID == string(name) {
 			out = append(out, cand)
 			seen[cand.Name] = true
 		}
