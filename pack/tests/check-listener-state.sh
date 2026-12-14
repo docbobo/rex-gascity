@@ -2,7 +2,8 @@
 # Guard for the listener: the state file contract and the script that writes it.
 #
 # 1. `pack/listener/state.lua` (the Lua codec) and `provider/internal/listenerstate`
-#    (the Go reader) are both tested against `testdata/listener-state/state.v1.json`.
+#    (the Go reader) are both tested against `testdata/listener-state/state.v2.json`.
+#    The retained `state.v1.json` stays as the rejection input.
 #    The contract half decodes the fixture, asserts its values, re-encodes, and
 #    compares key sets, kinds and values. A rename or a type change on either side
 #    fails here instead of shipping as silently stale state.
@@ -38,8 +39,12 @@ driver=$repo/pack/tests/listener-script.lua
 	echo "check-listener-state: $driver does not exist" >&2
 	exit 1
 }
+[ -f "$repo/testdata/listener-state/state.v2.json" ] || {
+	echo "check-listener-state: the v2 listener state fixture does not exist" >&2
+	exit 1
+}
 [ -f "$repo/testdata/listener-state/state.v1.json" ] || {
-	echo "check-listener-state: the listener state fixture does not exist" >&2
+	echo "check-listener-state: the retained v1 fixture does not exist" >&2
 	exit 1
 }
 

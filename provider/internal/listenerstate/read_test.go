@@ -67,8 +67,8 @@ func TestReadFileValid(t *testing.T) {
 	if !ok {
 		t.Fatalf("ReadFile on a valid file returned ok=false")
 	}
-	if st.Schema != SchemaV1 {
-		t.Fatalf("schema = %q, want %q", st.Schema, SchemaV1)
+	if st.Schema != SchemaV2 {
+		t.Fatalf("schema = %q, want %q", st.Schema, SchemaV2)
 	}
 }
 

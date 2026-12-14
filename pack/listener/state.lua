@@ -4,7 +4,7 @@
 -- Lua side of that contract: `decode` accepts one document or rejects it
 -- whole, and `encode` emits the same shape with a fixed key order. It is the
 -- twin of `provider/internal/listenerstate`, and both are tested against
--- `testdata/listener-state/state.v1.json`.
+-- `testdata/listener-state/state.v2.json`.
 --
 -- It is plain Lua 5.1 and calls no `rex.*` API, so it runs under the `rex do`
 -- host, a bare lua5.1, or a test driver. JSON null decodes to `M.null` (a
@@ -16,6 +16,7 @@
 local M = {}
 
 M.SCHEMA_V1 = "rex.listener.state.v1"
+M.SCHEMA_V2 = "rex.listener.state.v2"
 
 -- M.null is the decoded form of JSON null. Compare with `== M.null`.
 M.null = setmetatable({}, { __tostring = function() return "null" end })

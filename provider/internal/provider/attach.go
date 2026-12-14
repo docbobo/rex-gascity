@@ -7,6 +7,15 @@ import (
 	"github.com/docbobo/rex-gascity/internal/rex"
 )
 
+// attachmentSource answers the two facts attachment needs: the session's
+// structure and its client list. *rex.Client (a mutating caller) and *opViews
+// (a read-only observation) both satisfy it, so the kill and the draft gate
+// keep reading live while IsAttached may answer from the document.
+type attachmentSource interface {
+	SessionView(context.Context, rex.SessionID) (rex.SessionView, error)
+	ListClients(context.Context, rex.SessionID) ([]rex.ClientInfo, error)
+}
+
 // IsAttached reports whether a human is watching the agent's pane. Attachment
 // has the two halves gc's own model implies. The session half is the block's
 // claim: its view owner is the client the block is displayed for, and is empty
@@ -38,10 +47,12 @@ func (p *Provider) IsAttached(ctx context.Context, name string) (bool, error) {
 // attached reports whether a human is watching one exact binding's pane. It is
 // IsAttached without the resolve, so kill-object can check the object it has
 // already identified instead of whichever box a fresh resolve would return.
-// vr is the view source: the observation's memo for IsAttached, the raw client
-// for KillObject and the draft gate, whose reads must stay fresh (ADR-0039).
-func (p *Provider) attached(ctx context.Context, binding Binding, vr viewReader) (bool, error) {
-	clients, err := p.client.ListClients(ctx, binding.SessionID)
+// src is the attachment source: the observation's memo for IsAttached, the raw
+// client for KillObject and the draft gate, whose reads must stay fresh
+// (ADR-0039). A memo with a known client list answers without a live call; a
+// null list promotes it, so the view read below is live too.
+func (p *Provider) attached(ctx context.Context, binding Binding, src attachmentSource) (bool, error) {
+	clients, err := src.ListClients(ctx, binding.SessionID)
 	if err != nil {
 		return false, err
 	}
@@ -63,7 +74,7 @@ func (p *Provider) attached(ctx context.Context, binding Binding, vr viewReader)
 	if !hasApp {
 		return false, nil
 	}
-	view, err := vr.SessionView(ctx, binding.SessionID)
+	view, err := src.SessionView(ctx, binding.SessionID)
 	if err != nil {
 		return false, err
 	}

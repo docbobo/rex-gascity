@@ -10,8 +10,9 @@ import (
 	"time"
 )
 
-const fixturePath = "../../../testdata/listener-state/state.v1.json"
-const schemaPath = "../../../testdata/listener-state/schema.v1.json"
+const fixturePath = "../../../testdata/listener-state/state.v2.json"
+const schemaPath = "../../../testdata/listener-state/schema.v2.json"
+const v1FixturePath = "../../../testdata/listener-state/state.v1.json"
 
 func fixtureBytes(t *testing.T) []byte {
 	t.Helper()
@@ -42,14 +43,14 @@ func wantTime(t *testing.T, got time.Time, want string) {
 	}
 }
 
-// TestParseFixture is the acceptance point for REQ-002/REQ-003: every field of
-// both sessions and all three blocks is asserted, including the null
-// foreground and the non-empty ancestors list.
-func TestParseFixture(t *testing.T) {
+// TestParseV2 is the acceptance point for REQ-001/REQ-002/REQ-003: every field
+// of both sessions and all three blocks is asserted, including the three states
+// of clients and program_status.
+func TestParseV2(t *testing.T) {
 	st := mustParse(t, fixtureBytes(t))
 
-	if st.Schema != SchemaV1 {
-		t.Errorf("schema = %q, want %q", st.Schema, SchemaV1)
+	if st.Schema != SchemaV2 {
+		t.Errorf("schema = %q, want %q", st.Schema, SchemaV2)
 	}
 	if st.BuildID != "2026.12.02+669e4ae" {
 		t.Errorf("build_id = %q", st.BuildID)
@@ -76,6 +77,9 @@ func TestParseFixture(t *testing.T) {
 	wantTime(t, city.ReadAt, "2026-12-08T10:22:31.380Z")
 	if city.ActiveWindowID != "rex-w-0001" {
 		t.Errorf("city active_window_id = %q", city.ActiveWindowID)
+	}
+	if city.Clients == nil || len(*city.Clients) != 0 {
+		t.Errorf("city clients = %+v, want a non-nil empty array", city.Clients)
 	}
 	if len(city.Windows) != 1 {
 		t.Fatalf("city windows = %d, want 1", len(city.Windows))
@@ -104,6 +108,15 @@ func TestParseFixture(t *testing.T) {
 	}
 	if other.Label != "[rig] other" || other.Revision != 3 || other.ActiveWindowID != "rex-w-0003" {
 		t.Errorf("other session = %+v", other)
+	}
+	if other.Clients == nil || *other.Clients != nil && len(*other.Clients) != 2 {
+		t.Fatalf("other clients = %+v, want an app and a cli client", other.Clients)
+	}
+	if got := (*other.Clients)[0]; got != (Client{ID: "rex-c-0001", Kind: "app"}) {
+		t.Errorf("other client 0 = %+v", got)
+	}
+	if got := (*other.Clients)[1]; got != (Client{ID: "rex-c-0002", Kind: "cli"}) {
+		t.Errorf("other client 1 = %+v", got)
 	}
 	wantTime(t, other.ReadAt, "2026-12-08T10:22:31.386Z")
 	if len(other.Windows) != 2 {
@@ -140,6 +153,9 @@ func TestParseFixture(t *testing.T) {
 	if quiet.Process.Home != "/home/shady" {
 		t.Errorf("quiet home = %q", quiet.Process.Home)
 	}
+	if quiet.ProgramStatus != nil {
+		t.Errorf("quiet program_status = %+v, want null/absent", quiet.ProgramStatus)
+	}
 
 	running, ok := st.Blocks["rex-b-0002"]
 	if !ok {
@@ -164,6 +180,10 @@ func TestParseFixture(t *testing.T) {
 	if running.Process.LastExit == nil || *running.Process.LastExit != (ExitInfo{ExitCode: 137, Error: "signal: killed"}) {
 		t.Errorf("last_exit = %+v", running.Process.LastExit)
 	}
+	if running.ProgramStatus == nil || running.ProgramStatus.Records == nil || len(running.ProgramStatus.Records) != 0 {
+		t.Errorf("running program_status = %+v, want a non-nil empty record array", running.ProgramStatus)
+	}
+	wantTime(t, running.ProgramStatus.ReadAt, "2026-12-08T10:22:31.401Z")
 
 	foregroundOnly, ok := st.Blocks["rex-b-0003"]
 	if !ok {
@@ -175,6 +195,217 @@ func TestParseFixture(t *testing.T) {
 	}
 	if foregroundOnly.Process.Ancestors == nil || len(foregroundOnly.Process.Ancestors) != 0 {
 		t.Errorf("foreground-only ancestors = %#v, want empty non-nil", foregroundOnly.Process.Ancestors)
+	}
+	ps := foregroundOnly.ProgramStatus
+	if ps == nil || len(ps.Records) != 2 {
+		t.Fatalf("foreground-only program_status = %+v, want two records", ps)
+	}
+	wantTime(t, ps.ReadAt, "2026-12-08T10:22:31.408Z")
+	if rec := ps.Records[0]; rec.ID != "r-1" || rec.State != "working" || rec.Kind != "" || rec.UpdatedAt == nil {
+		t.Errorf("program_status record 0 = %+v", rec)
+	} else {
+		wantTime(t, *rec.UpdatedAt, "2026-12-08T10:22:30Z")
+	}
+	if rec := ps.Records[1]; rec.ID != "r-2" || rec.State != "idle" || rec.Kind != "permission" || rec.UpdatedAt != nil {
+		t.Errorf("program_status record 1 = %+v, want a null updated_at", rec)
+	}
+}
+
+// TestParseV2RejectsV1 is REQ-011: the retained v1 fixture is rejected whole.
+func TestParseV2RejectsV1(t *testing.T) {
+	data, err := os.ReadFile(filepath.FromSlash(v1FixturePath))
+	if err != nil {
+		t.Fatalf("read v1 fixture: %v", err)
+	}
+	st, err := Parse(data)
+	if err == nil {
+		t.Fatalf("Parse of a v1 document returned no error")
+	}
+	if !reflect.DeepEqual(st, State{}) {
+		t.Fatalf("Parse of a v1 document returned partial state: %+v", st)
+	}
+}
+
+// TestParseV2RejectsUnknownField is REQ-011: an extra key at any level rejects
+// the whole document, because every layer of the contract is closed.
+func TestParseV2RejectsUnknownField(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, doc map[string]any)
+	}{
+		{"envelope", func(t *testing.T, doc map[string]any) { doc["extra"] = 1 }},
+		{"session", func(t *testing.T, doc map[string]any) {
+			entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0001")["extra"] = 1
+		}},
+		{"client", func(t *testing.T, doc map[string]any) {
+			session := entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0002")
+			clients, ok := session["clients"].([]any)
+			if !ok || len(clients) == 0 {
+				t.Fatalf("fixture session has no clients array")
+			}
+			clients[0].(map[string]any)["extra"] = 1
+		}},
+		{"block", func(t *testing.T, doc map[string]any) {
+			blockByID(t, doc, "rex-b-0001")["extra"] = 1
+		}},
+		{"program_status", func(t *testing.T, doc map[string]any) {
+			ps := blockByID(t, doc, "rex-b-0002")["program_status"].(map[string]any)
+			ps["extra"] = 1
+		}},
+		{"program_status_record", func(t *testing.T, doc map[string]any) {
+			ps := blockByID(t, doc, "rex-b-0003")["program_status"].(map[string]any)
+			records := ps["records"].([]any)
+			records[0].(map[string]any)["extra"] = 1
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := decodeObject(t, fixtureBytes(t))
+			tc.mutate(t, doc)
+			st, err := Parse(marshalObject(t, doc))
+			if err == nil {
+				t.Fatalf("Parse with an unknown %s key returned no error", tc.name)
+			}
+			if !reflect.DeepEqual(st, State{}) {
+				t.Fatalf("Parse with an unknown %s key returned state: %+v", tc.name, st)
+			}
+		})
+	}
+}
+
+// TestParseV2RejectsMissingField is REQ-011: a present null is not a missing
+// key, and both new required keys are checked for presence before the decoded
+// zero value can hide the difference.
+func TestParseV2RejectsMissingField(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, doc map[string]any)
+	}{
+		{"session clients", func(t *testing.T, doc map[string]any) {
+			delete(entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0001"), "clients")
+		}},
+		{"block program_status", func(t *testing.T, doc map[string]any) {
+			delete(blockByID(t, doc, "rex-b-0001"), "program_status")
+		}},
+		{"program_status records", func(t *testing.T, doc map[string]any) {
+			ps := blockByID(t, doc, "rex-b-0002")["program_status"].(map[string]any)
+			delete(ps, "records")
+		}},
+		{"client kind", func(t *testing.T, doc map[string]any) {
+			session := entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0002")
+			session["clients"].([]any)[0].(map[string]any)["kind"] = nil
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := decodeObject(t, fixtureBytes(t))
+			tc.mutate(t, doc)
+			st, err := Parse(marshalObject(t, doc))
+			if err == nil {
+				t.Fatalf("Parse without %s returned no error", tc.name)
+			}
+			if !reflect.DeepEqual(st, State{}) {
+				t.Fatalf("Parse without %s returned state: %+v", tc.name, st)
+			}
+		})
+	}
+
+	t.Run("present null clients is accepted", func(t *testing.T) {
+		doc := decodeObject(t, fixtureBytes(t))
+		entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0001")["clients"] = nil
+		st := mustParse(t, marshalObject(t, doc))
+		if st.Sessions["rex-s-0001"].Clients != nil {
+			t.Fatalf("clients = %+v, want nil for a present null", st.Sessions["rex-s-0001"].Clients)
+		}
+	})
+}
+
+// TestParseV2RejectsTorn is REQ-011: the v2 fixture cut mid-document is a
+// rejection, never a partial state.
+func TestParseV2RejectsTorn(t *testing.T) {
+	data := fixtureBytes(t)
+	cut := strings.Index(string(data), `"sessions"`)
+	if cut < 0 {
+		t.Fatalf("fixture has no sessions key")
+	}
+	torn := data[:cut+len(`"sessions": {`)+40]
+	st, err := Parse(torn)
+	if err == nil {
+		t.Fatalf("Parse of a torn document returned no error")
+	}
+	if !reflect.DeepEqual(st, State{}) {
+		t.Fatalf("Parse of a torn document returned partial state: %+v", st)
+	}
+}
+
+// TestParseV2RejectsBadShape is REQ-002/REQ-003/REQ-011: every malformed new
+// field is a whole-document rejection, and a null is never a substitute for an
+// array.
+func TestParseV2RejectsBadShape(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, doc map[string]any)
+	}{
+		{"clients object", func(t *testing.T, doc map[string]any) {
+			entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0001")["clients"] = map[string]any{}
+		}},
+		{"clients null element", func(t *testing.T, doc map[string]any) {
+			entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0001")["clients"] = []any{nil}
+		}},
+		{"client missing client_id", func(t *testing.T, doc map[string]any) {
+			session := entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0002")
+			delete(session["clients"].([]any)[0].(map[string]any), "client_id")
+		}},
+		{"empty client_id", func(t *testing.T, doc map[string]any) {
+			session := entryByID(t, mustObject(t, doc, "sessions", "document"), "sessions", "rex-s-0002")
+			session["clients"].([]any)[0].(map[string]any)["client_id"] = ""
+		}},
+		{"program_status object without records", func(t *testing.T, doc map[string]any) {
+			blockByID(t, doc, "rex-b-0002")["program_status"] = map[string]any{
+				"read_at": "2026-12-08T10:22:31.401Z",
+			}
+		}},
+		{"program_status null records", func(t *testing.T, doc map[string]any) {
+			blockByID(t, doc, "rex-b-0002")["program_status"] = map[string]any{
+				"read_at": "2026-12-08T10:22:31.401Z",
+				"records": nil,
+			}
+		}},
+		{"program_status zero read_at", func(t *testing.T, doc map[string]any) {
+			ps := blockByID(t, doc, "rex-b-0002")["program_status"].(map[string]any)
+			ps["read_at"] = "0001-01-01T00:00:00Z"
+		}},
+		{"program_status bad read_at", func(t *testing.T, doc map[string]any) {
+			ps := blockByID(t, doc, "rex-b-0002")["program_status"].(map[string]any)
+			ps["read_at"] = "yesterday"
+		}},
+		{"program_status_record null updated_at is accepted", func(t *testing.T, doc map[string]any) {
+			// Covered by TestParseV2; nothing to mutate.
+		}},
+		{"program_status_record bad updated_at", func(t *testing.T, doc map[string]any) {
+			ps := blockByID(t, doc, "rex-b-0003")["program_status"].(map[string]any)
+			ps["records"].([]any)[0].(map[string]any)["updated_at"] = 7
+		}},
+		{"program_status_record missing kind", func(t *testing.T, doc map[string]any) {
+			ps := blockByID(t, doc, "rex-b-0003")["program_status"].(map[string]any)
+			delete(ps["records"].([]any)[0].(map[string]any), "kind")
+		}},
+	}
+	for _, tc := range cases {
+		if tc.name == "program_status_record null updated_at is accepted" {
+			continue
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			doc := decodeObject(t, fixtureBytes(t))
+			tc.mutate(t, doc)
+			st, err := Parse(marshalObject(t, doc))
+			if err == nil {
+				t.Fatalf("Parse with %s returned no error", tc.name)
+			}
+			if !reflect.DeepEqual(st, State{}) {
+				t.Fatalf("Parse with %s returned state: %+v", tc.name, st)
+			}
+		})
 	}
 }
 
@@ -350,7 +581,7 @@ func TestRejectTornDocument(t *testing.T) {
 // TestRejectUnknownVersion covers REQ-005/R1: a version the reader does not
 // know is rejected whole, not partially understood.
 func TestRejectUnknownVersion(t *testing.T) {
-	data := []byte(strings.Replace(string(fixtureBytes(t)), SchemaV1, "rex.listener.state.v2", 1))
+	data := []byte(strings.Replace(string(fixtureBytes(t)), SchemaV2, "rex.listener.state.v3", 1))
 
 	st, err := Parse(data)
 	if err == nil {

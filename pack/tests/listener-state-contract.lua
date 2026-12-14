@@ -44,7 +44,7 @@ local function read(path, mode)
 	return data
 end
 
-local fixture = repo .. "/testdata/listener-state/state.v1.json"
+local fixture = repo .. "/testdata/listener-state/state.v2.json"
 local document = read(fixture)
 
 local state_value, decode_err = state.decode(document)
@@ -53,7 +53,7 @@ if state_value == nil then
 end
 pass("decodes the committed fixture")
 
-if state_value.schema ~= "rex.listener.state.v1" then
+if state_value.schema ~= "rex.listener.state.v2" then
 	fail("schema is " .. tostring(state_value.schema))
 end
 if state_value.build_id ~= "2026.12.02+669e4ae" then
@@ -81,6 +81,9 @@ end
 if city.active_window_id ~= "rex-w-0001" or #city.windows ~= 1 then
 	fail("session rex-s-0001 active_window_id/windows")
 end
+if not state.is_array(city.clients) or #city.clients ~= 0 then
+	fail("session rex-s-0001 clients must be a non-nil empty array")
+end
 if city.windows[1].layers[1].blocks[1].creator_name ~= "mayor" then
 	fail("session rex-s-0001 first layer block creator_name")
 end
@@ -90,6 +93,15 @@ if other == nil or #other.windows ~= 2 then
 end
 if other.active_window_id ~= other.windows[2].window_id then
 	fail("session rex-s-0002 active_window_id is not one of its windows")
+end
+if not state.is_array(other.clients) or #other.clients ~= 2 then
+	fail("session rex-s-0002 clients must be a two-element array")
+end
+if other.clients[1].client_id ~= "rex-c-0001" or other.clients[1].kind ~= "app" then
+	fail("session rex-s-0002 first client values")
+end
+if other.clients[2].client_id ~= "rex-c-0002" or other.clients[2].kind ~= "cli" then
+	fail("session rex-s-0002 second client values")
 end
 pass("sessions: two, the second with two windows")
 
@@ -112,7 +124,10 @@ end
 if not state.is_null(a.process.last_exit) or not state.is_null(a.process.child) then
 	fail("block rex-b-0001 child/last_exit must be null")
 end
-pass("block A: null foreground and empty ancestors")
+if not state.is_null(a.program_status) then
+	fail("block rex-b-0001 program_status must be null")
+end
+pass("block A: null foreground, empty ancestors, null program_status")
 
 local b = state_value.blocks["rex-b-0002"]
 if b == nil or not state.is_array(b.process.ancestors) or #b.process.ancestors ~= 2 then
@@ -127,7 +142,10 @@ end
 if b.process.child.pid ~= 4101 or b.process.foreground.name ~= "pi" then
 	fail("block rex-b-0002 child/foreground values")
 end
-pass("block B: ancestors and last_exit")
+if type(b.program_status) ~= "table" or not state.is_array(b.program_status.records) or #b.program_status.records ~= 0 then
+	fail("block rex-b-0002 program_status must carry an empty records array")
+end
+pass("block B: ancestors, last_exit and an empty program_status read")
 
 local c = state_value.blocks["rex-b-0003"]
 if c == nil or c.process.foreground == nil or c.process.foreground.pid ~= 4200 then
@@ -136,7 +154,19 @@ end
 if not state.is_array(c.process.ancestors) or #c.process.ancestors ~= 0 then
 	fail("block rex-b-0003 must have an empty ancestors array")
 end
-pass("block C: populated foreground and empty ancestors")
+if type(c.program_status) ~= "table" or #c.program_status.records ~= 2 then
+	fail("block rex-b-0003 program_status must carry two records")
+end
+if c.program_status.records[1].state ~= "working" or c.program_status.records[1].kind ~= "" then
+	fail("block rex-b-0003 first record values")
+end
+if c.program_status.records[1].updated_at ~= "2026-12-08T10:22:30Z" then
+	fail("block rex-b-0003 first record updated_at")
+end
+if not state.is_null(c.program_status.records[2].updated_at) then
+	fail("block rex-b-0003 second record updated_at must be null")
+end
+pass("block C: populated foreground, empty ancestors and program-status records")
 
 -- R11 (docs/listener-state.md): the fixture is the projected form of a
 -- block.method process snapshot, not that response copied whole. A dropped
@@ -164,9 +194,29 @@ local function same_keys(value, expected, label)
 	end
 end
 
+local session_keys = { "active_window_id", "clients", "label", "read_at", "revision", "windows" }
+local client_keys = { "client_id", "kind" }
+local block_keys = { "process", "program_status", "read_at" }
+local program_status_keys = { "read_at", "records" }
+local program_status_record_keys = { "id", "kind", "state", "updated_at" }
 local process_keys = { "ancestors", "child", "foreground", "home", "last_exit" }
 local process_info_keys = { "argv0", "name", "path", "pid" }
+for id, session in pairs(state_value.sessions) do
+	same_keys(session, session_keys, "session " .. id)
+	if not state.is_null(session.clients) then
+		for index, client in ipairs(session.clients) do
+			same_keys(client, client_keys, "session " .. id .. " clients[" .. index .. "]")
+		end
+	end
+end
 for id, block in pairs(state_value.blocks) do
+	same_keys(block, block_keys, "block " .. id)
+	if not state.is_null(block.program_status) then
+		same_keys(block.program_status, program_status_keys, "block " .. id .. " program_status")
+		for index, record in ipairs(block.program_status.records) do
+			same_keys(record, program_status_record_keys, "block " .. id .. " program_status.records[" .. index .. "]")
+		end
+	end
 	same_keys(block.process, process_keys, "block " .. id .. " process")
 	for _, slot in ipairs({ "child", "foreground" }) do
 		if not state.is_null(block.process[slot]) then
@@ -177,10 +227,10 @@ for id, block in pairs(state_value.blocks) do
 		same_keys(info, process_info_keys, "block " .. id .. " ancestors[" .. index .. "]")
 	end
 end
-pass("process projection: four fields per process, ancestors always an array")
+pass("contract keys: session clients, block program_status and four-field processes")
 
 local encoded = state.encode(state_value)
-local prefix = '{"schema":"rex.listener.state.v1","build_id":"2026.12.02+669e4ae"'
+local prefix = '{"schema":"rex.listener.state.v2","build_id":"2026.12.02+669e4ae"'
 if encoded:sub(1, #prefix) ~= prefix then
 	fail("encode does not begin with the envelope in contract order: " .. encoded:sub(1, 80))
 end
@@ -308,6 +358,166 @@ if unicode_back.sessions["s-1"].label ~= "\228\184\173\195\169" then
 	fail("a label with escapes must round-trip as its UTF-8 value, got " .. tostring(unicode_back.sessions["s-1"].label))
 end
 pass("re-encode: a label decoded from escapes keeps its UTF-8 value")
+
+-- The Lua codec is a JSON codec, not the acceptance point: the Go reader in
+-- provider/internal/listenerstate decides what a reader accepts. This small
+-- shape check mirrors the parts of that rule the fixture exercises, so the Lua
+-- side cannot quietly accept a document the reader rejects. It is test code,
+-- not a second reader.
+local function unknown_key(value, allowed, where)
+	for key in pairs(value) do
+		local known = false
+		for _, name in ipairs(allowed) do
+			if key == name then
+				known = true
+			end
+		end
+		if not known then
+			return where .. " has unknown key " .. tostring(key)
+		end
+	end
+	return nil
+end
+
+local function validate_v2(value)
+	if type(value) ~= "table" or value == state.null or state.is_array(value) then
+		return "document is not an object"
+	end
+	local envelope_keys = { "schema", "build_id", "published_at", "sessions", "blocks" }
+	for _, key in ipairs(envelope_keys) do
+		if value[key] == nil then
+			return "missing envelope key " .. key
+		end
+	end
+	local err = unknown_key(value, envelope_keys, "envelope")
+	if err ~= nil then
+		return err
+	end
+	if value.schema ~= "rex.listener.state.v2" then
+		return "schema is " .. tostring(value.schema)
+	end
+	for id, session in pairs(value.sessions) do
+		if type(session) ~= "table" or session == state.null or state.is_array(session) then
+			return "session " .. id .. " is not an object"
+		end
+		local session_keys = { "label", "revision", "read_at", "active_window_id", "clients", "windows" }
+		for _, key in ipairs(session_keys) do
+			if session[key] == nil then
+				return "session " .. id .. " is missing " .. key
+			end
+		end
+		local err = unknown_key(session, session_keys, "session " .. id)
+		if err ~= nil then
+			return err
+		end
+		if not state.is_null(session.clients) then
+			if not state.is_array(session.clients) then
+				return "session " .. id .. " clients is not an array"
+			end
+			for index, client in ipairs(session.clients) do
+				if type(client) ~= "table" or client.client_id == nil or client.kind == nil then
+					return "session " .. id .. " client[" .. index .. "] is malformed"
+				end
+				local err = unknown_key(client, { "client_id", "kind" }, "session " .. id .. " client[" .. index .. "]")
+				if err ~= nil then
+					return err
+				end
+			end
+		end
+	end
+	for id, block in pairs(value.blocks) do
+		if type(block) ~= "table" or block == state.null or state.is_array(block) then
+			return "block " .. id .. " is not an object"
+		end
+		local block_keys = { "read_at", "process", "program_status" }
+		for _, key in ipairs(block_keys) do
+			if block[key] == nil then
+				return "block " .. id .. " is missing " .. key
+			end
+		end
+		local err = unknown_key(block, block_keys, "block " .. id)
+		if err ~= nil then
+			return err
+		end
+		if not state.is_null(block.program_status) then
+			if type(block.program_status) ~= "table" or block.program_status.read_at == nil then
+				return "block " .. id .. " program_status is malformed"
+			end
+			local err = unknown_key(block.program_status, { "read_at", "records" }, "block " .. id .. " program_status")
+			if err ~= nil then
+				return err
+			end
+			if not state.is_array(block.program_status.records) then
+				return "block " .. id .. " program_status.records is not an array"
+			end
+			for index, record in ipairs(block.program_status.records) do
+				if type(record) ~= "table" or record.id == nil or record.state == nil or record.kind == nil or record.updated_at == nil then
+					return "block " .. id .. " program_status.records[" .. index .. "] is malformed"
+				end
+				local err = unknown_key(record, { "id", "state", "kind", "updated_at" }, "block " .. id .. " program_status.records[" .. index .. "]")
+				if err ~= nil then
+					return err
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local shape_err = validate_v2(state_value)
+if shape_err ~= nil then
+	fail("the v2 fixture does not satisfy the v2 shape: " .. shape_err)
+end
+pass("v2 shape: required clients and program_status keys are present")
+
+local v1_text = read(repo .. "/testdata/listener-state/state.v1.json")
+local v1_value, v1_err = state.decode(v1_text)
+if v1_value == nil then
+	fail("decode of the retained v1 fixture failed: " .. tostring(v1_err))
+end
+if validate_v2(v1_value) == nil then
+	fail("a v1 document must not satisfy the v2 shape")
+end
+pass("v1 document is rejected by the v2 shape")
+
+local function mutated(mutate)
+	local copy_value, copy_err = state.decode(document)
+	if copy_value == nil then
+		fail("decode of the fixture for a mutation failed: " .. tostring(copy_err))
+	end
+	mutate(copy_value)
+	return copy_value
+end
+
+local unknown = mutated(function(value)
+	value.sessions["rex-s-0001"].extra = 1
+end)
+if validate_v2(unknown) == nil then
+	fail("an unknown key must not satisfy the v2 shape")
+end
+pass("unknown field is rejected")
+
+local missing = mutated(function(value)
+	value.sessions["rex-s-0001"].clients = nil
+end)
+if validate_v2(missing) == nil then
+	fail("a missing clients key must not satisfy the v2 shape")
+end
+local missing_status = mutated(function(value)
+	value.blocks["rex-b-0001"].program_status = nil
+end)
+if validate_v2(missing_status) == nil then
+	fail("a missing program_status key must not satisfy the v2 shape")
+end
+pass("missing required fields are rejected")
+
+local null_records = mutated(function(value)
+	value.blocks["rex-b-0002"].program_status.records = state.null
+end)
+if validate_v2(null_records) == nil then
+	fail("a null records list must not satisfy the v2 shape")
+end
+pass("a null records list is rejected")
 
 local torn = document:sub(1, math.floor(#document / 2))
 local torn_value, torn_err = state.decode(torn)

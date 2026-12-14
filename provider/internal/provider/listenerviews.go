@@ -67,6 +67,43 @@ func (s *listenerSnapshot) view(sid rex.SessionID) (rex.SessionView, error) {
 	return view, nil
 }
 
+// clients answers the session's client list as session.list_clients would.
+// ok is false when the document holds no such session or its clients field is
+// null (a failed or not-yet-run read), so the caller reads live. A non-nil
+// empty slice is a definite "no clients", which answers without a live call.
+func (s *listenerSnapshot) clients(sid rex.SessionID) ([]rex.ClientInfo, bool) {
+	session, ok := s.st.Sessions[string(sid)]
+	if !ok || session.Clients == nil {
+		return nil, false
+	}
+	clients := make([]rex.ClientInfo, 0, len(*session.Clients))
+	for _, c := range *session.Clients {
+		clients = append(clients, rex.ClientInfo{ID: c.ID, Kind: c.Kind})
+	}
+	return clients, true
+}
+
+// programStatus answers the block's program-status records as
+// block.method program_status would, with a null updated_at mapped to the zero
+// time reduceProgramStatus already handles. ok is false for a missing block
+// entry or a null program_status field, so the caller reads live; an empty
+// non-nil slice is a successful read that found no records.
+func (s *listenerSnapshot) programStatus(block rex.BlockID) ([]rex.ProgramStatusRecord, bool) {
+	entry, ok := s.st.Blocks[string(block)]
+	if !ok || entry.ProgramStatus == nil {
+		return nil, false
+	}
+	records := make([]rex.ProgramStatusRecord, 0, len(entry.ProgramStatus.Records))
+	for _, r := range entry.ProgramStatus.Records {
+		record := rex.ProgramStatusRecord{ID: r.ID, State: r.State, Kind: r.Kind}
+		if r.UpdatedAt != nil {
+			record.UpdatedAt = *r.UpdatedAt
+		}
+		records = append(records, record)
+	}
+	return records, true
+}
+
 // listenerProcessSettle is how old a running process snapshot must be,
 // relative to the document's published_at, before a read-only observation may
 // answer from it. The writer re-reads a dirty block and publishes in the same

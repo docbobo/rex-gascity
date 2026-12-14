@@ -72,7 +72,7 @@ func TestListenerBuildID(t *testing.T) {
 // wants the snapshot to answer, in the contract's own shape.
 func listenerStateFromViews(views map[rex.SessionID]rex.SessionView) listenerstate.State {
 	st := listenerstate.State{
-		Schema:   listenerstate.SchemaV1,
+		Schema:   listenerstate.SchemaV2,
 		BuildID:  "2026.12.02+669e4ae",
 		Sessions: map[string]listenerstate.Session{},
 		Blocks:   map[string]listenerstate.Block{},
@@ -207,7 +207,7 @@ func TestListenerSnapshotRunningLife(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			st := listenerstate.State{
-				Schema:      listenerstate.SchemaV1,
+				Schema:      listenerstate.SchemaV2,
 				PublishedAt: published,
 				Blocks: map[string]listenerstate.Block{
 					string(block): {ReadAt: tt.readAt, Process: tt.process},
@@ -236,7 +236,7 @@ func TestListenerSnapshotRunningLife(t *testing.T) {
 	}
 
 	t.Run("absent block", func(t *testing.T) {
-		st := listenerstate.State{Schema: listenerstate.SchemaV1, PublishedAt: published}
+		st := listenerstate.State{Schema: listenerstate.SchemaV2, PublishedAt: published}
 		if _, ok := (&listenerSnapshot{st: st}).runningLife(sid, block); ok {
 			t.Fatal("runningLife answered for a block the document does not hold")
 		}
@@ -247,7 +247,7 @@ func TestListenerSnapshotRunningLife(t *testing.T) {
 // case starts from a document the parser accepts.
 func listenerFixtureDoc(t *testing.T) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile("../../../testdata/listener-state/state.v1.json")
+	raw, err := os.ReadFile("../../../testdata/listener-state/state.v2.json")
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
@@ -405,7 +405,7 @@ func TestListenerStateRejectsEachClass(t *testing.T) {
 			logs: true,
 			prepare: func(t *testing.T, dir string) string {
 				doc := listenerFixtureAtNow(t)
-				doc["schema"] = "rex.listener.state.v2"
+				doc["schema"] = "rex.listener.state.v3"
 				writeListenerJSON(t, dir, doc)
 				return ""
 			},
@@ -518,7 +518,7 @@ func TestListenerStateWithoutNamespaceDirsReadsLive(t *testing.T) {
 func TestListenerSnapshotMergesRepeatedBlockIDs(t *testing.T) {
 	const sid = rex.SessionID("session:acme")
 	st := listenerstate.State{
-		Schema: listenerstate.SchemaV1,
+		Schema: listenerstate.SchemaV2,
 		Sessions: map[string]listenerstate.Session{
 			string(sid): {
 				Label: "[city] Acme",
