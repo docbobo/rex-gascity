@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -400,9 +399,6 @@ type nudgeDiagnostic struct {
 // after an unconfirmed delivery. It is best effort and never changes the
 // nudge result.
 func (p *Provider) writeNudgeDiagnostic(b Binding, text string, report NudgeReport) {
-	if p.ns.CanonicalDir() == "" {
-		return
-	}
 	d := nudgeDiagnostic{
 		Session: string(b.Name),
 		Text:    text,
@@ -413,6 +409,5 @@ func (p *Provider) writeNudgeDiagnostic(b Binding, text string, report NudgeRepo
 	for _, a := range b.Aliases {
 		d.Aliases = append(d.Aliases, string(a))
 	}
-	name := unsafeNameChars.ReplaceAllString(string(b.Name), "_")
-	_ = writeJSON(filepath.Join(p.ns.CanonicalDir(), "diagnostics", name+"-nudge-unconfirmed.json"), d)
+	p.diagnostic(b, "-nudge-unconfirmed.json", d)
 }

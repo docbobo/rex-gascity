@@ -30,6 +30,19 @@ type drainDiagnostic struct {
 
 var unsafeNameChars = regexp.MustCompile(`[^A-Za-z0-9._-]`)
 
+// diagnostic writes one best-effort diagnostics artifact for b under the
+// canonical state dir. It owns the state-dir check, the binding-name sanitize
+// and the diagnostics directory, so every artifact writer uses one path rule.
+// The write error is swallowed: diagnostics must never change a start,
+// delivery or stop result.
+func (p *Provider) diagnostic(b Binding, suffix string, payload any) {
+	if p.ns.CanonicalDir() == "" {
+		return
+	}
+	name := unsafeNameChars.ReplaceAllString(string(b.Name), "_")
+	_ = writeJSON(filepath.Join(p.ns.CanonicalDir(), "diagnostics", name+suffix), payload)
+}
+
 // writeDrainDiagnostic leaves <stateDir>/diagnostics/<name>.json when the
 // stopped binding's work dir is a git work tree with modified tracked files.
 // Untracked files are ignored: a dir such as .pi/ is always present and would
@@ -78,8 +91,7 @@ func (p *Provider) writeDrainDiagnostic(ctx context.Context, b Binding) {
 			d.LastEditedFile, d.LastEditedAt = f, info.ModTime().UTC()
 		}
 	}
-	name := unsafeNameChars.ReplaceAllString(string(b.Name), "_")
-	_ = writeJSON(filepath.Join(p.ns.CanonicalDir(), "diagnostics", name+".json"), d)
+	p.diagnostic(b, ".json", d)
 }
 
 // gitOutput runs git in dir under ctx, returning its stdout. It sets
