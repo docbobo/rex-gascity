@@ -297,7 +297,7 @@ func answersFromDocument(vr viewReader) bool {
 // when nothing is cached), and a record whose pane cannot be found is deleted.
 func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionName) (Binding, bool, error) {
 	snapshot := answersFromDocument(vr)
-	got, ok, err := b.resolveLivePass(ctx, vr, name, snapshot)
+	got, ok, err := b.resolveLivePass(ctx, vr, name)
 	if ok || err != nil || !snapshot {
 		return got, ok, err
 	}
@@ -305,15 +305,16 @@ func (b *Binder) resolveLive(ctx context.Context, vr viewReader, name SessionNam
 	// binding or reports the session stopped. The memo is promoted, so any
 	// later read in this observation is live too.
 	live, _ := liveRetryFor(vr)
-	return b.resolveLivePass(ctx, live, name, false)
+	return b.resolveLivePass(ctx, live, name)
 }
 
-// resolveLivePass is one resolveLive attempt. snapshot marks a pass over a
-// published document, which may predate a restart: such a pass writes nothing
-// (no stale-record drop, no adoption save) and does not settle an adoption, so
-// the live retry still sees the record it is meant to revalidate and the pane
-// that replaced it.
-func (b *Binder) resolveLivePass(ctx context.Context, vr viewReader, name SessionName, snapshot bool) (Binding, bool, error) {
+// resolveLivePass is one resolveLive attempt. It derives snapshot-ness from
+// vr: a pass over a published document may predate a restart, so such a pass
+// writes nothing (no stale-record drop, no adoption save) and does not settle
+// an adoption, so the live retry still sees the record it is meant to
+// revalidate and the pane that replaced it.
+func (b *Binder) resolveLivePass(ctx context.Context, vr viewReader, name SessionName) (Binding, bool, error) {
+	snapshot := answersFromDocument(vr)
 	mayWrite := !snapshot
 	cands, err := b.lookup(name)
 	if err != nil {
@@ -321,7 +322,7 @@ func (b *Binder) resolveLivePass(ctx context.Context, vr viewReader, name Sessio
 	}
 	if len(cands) == 0 {
 		// Nothing cached: fall back to the label scan a fresh resolve performs.
-		bd, ok, err := b.resolveFreshPass(ctx, vr, name, nil, snapshot)
+		bd, ok, err := b.resolveFreshPass(ctx, vr, name, nil)
 		if err != nil || !ok {
 			return Binding{}, false, err
 		}
@@ -338,7 +339,7 @@ func (b *Binder) resolveLivePass(ctx context.Context, vr viewReader, name Sessio
 		if !ok {
 			// The stored address is stale; rediscover the pane under the
 			// labels it had, so a recreated instance still counts as alive.
-			if got, ok, err = b.findLive(ctx, vr, bd.Name, scanPolicy{record: bd, save: mayWrite, snapshot: snapshot}); err != nil {
+			if got, ok, err = b.findLive(ctx, vr, bd.Name, scanPolicy{record: bd, save: mayWrite}); err != nil {
 				return Binding{}, false, err
 			}
 		}
@@ -417,7 +418,7 @@ func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Bin
 // with a nil error.
 func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string) (Binding, bool, error) {
 	snapshot := answersFromDocument(vr)
-	got, ok, err := b.resolveFreshPass(ctx, vr, name, startEnv, snapshot)
+	got, ok, err := b.resolveFreshPass(ctx, vr, name, startEnv)
 	if ok || err != nil || !snapshot {
 		return got, ok, err
 	}
@@ -426,12 +427,13 @@ func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionNa
 	// the view read that follows the resolve (attach.go, IsAttached) sees the
 	// live session instead of the document's miss.
 	live, _ := liveRetryFor(vr)
-	return b.resolveFreshPass(ctx, live, name, startEnv, false)
+	return b.resolveFreshPass(ctx, live, name, startEnv)
 }
 
-// resolveFreshPass is one resolveFresh attempt. snapshot has the meaning it has
-// in resolveLivePass.
-func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string, snapshot bool) (Binding, bool, error) {
+// resolveFreshPass is one resolveFresh attempt. It derives snapshot-ness from
+// vr, with the meaning it has in resolveLivePass.
+func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string) (Binding, bool, error) {
+	snapshot := answersFromDocument(vr)
 	mayWrite := !snapshot
 	var stale []Binding
 	var hint Binding
@@ -468,7 +470,7 @@ func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name Sessi
 	if startEnv == nil && hint.Name != "" {
 		scanName, record = hint.Name, hint
 	}
-	got, ok, err := b.findLive(ctx, vr, scanName, scanPolicy{record: record, startEnv: startEnv, save: mayWrite, snapshot: snapshot})
+	got, ok, err := b.findLive(ctx, vr, scanName, scanPolicy{record: record, startEnv: startEnv, save: mayWrite})
 	if err != nil {
 		// Rex could not answer the scan: keep the stale records so a retry
 		// still sees that a binding existed.
@@ -586,9 +588,10 @@ type scanPolicy struct {
 	// pane would replace the committed record of the pane that replaced it.
 	save bool
 	// snapshot marks a traversal of a published document rather than a live
-	// view. A document that predates a restart still lists the retired pane,
-	// so a pane whose block is not the record's own is not found: only the
-	// live pass may settle (and save) an adoption.
+	// view. findLive sets it from the reader it traverses; a caller must not
+	// supply it. A document that predates a restart still lists the retired
+	// pane, so a pane whose block is not the record's own is not found: only
+	// the live pass may settle (and save) an adoption.
 	snapshot bool
 }
 
@@ -701,6 +704,7 @@ func appendLabel(labels []string, label string) []string {
 // returns the binding a scan adopts. With pol.save it saves that binding; a
 // read-only policy leaves the store untouched and returns no CreatedAt.
 func (b *Binder) findLive(ctx context.Context, vr viewReader, name SessionName, pol scanPolicy) (Binding, bool, error) {
+	pol.snapshot = answersFromDocument(vr)
 	// Search every accepted namespace, canonical first: a pane that exists only
 	// in a legacy session must still be found, and the canonical session not
 	// holding it is not evidence the city does not (CodeRabbit fix).

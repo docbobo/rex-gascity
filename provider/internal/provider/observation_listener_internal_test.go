@@ -418,3 +418,104 @@ func TestSnapshotPassWritesNothingWhenTheLiveRetryFails(t *testing.T) {
 		t.Errorf("stored binding = %+v, want the committed record %+v untouched", saved, committed)
 	}
 }
+
+// TestScanPolicySnapshotIsDerivedFromTheReader is REQ-002: findLive derives
+// snapshot-ness from the reader it traverses, so one identical policy value
+// cannot make a document traversal behave live. The restart fixture's document
+// still lists the retired block:dog-1 while the live view names block:dog-2.
+func TestScanPolicySnapshotIsDerivedFromTheReader(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("snapshot reader", func(t *testing.T) {
+		client, binder, store, committed, document := restartBetweenDocumentAndObservation(t)
+		got, ok, err := binder.findLive(ctx, newSnapshotViews(client, document), committed.Name,
+			scanPolicy{record: committed, save: true})
+		if err != nil {
+			t.Fatalf("findLive: %v", err)
+		}
+		if ok {
+			t.Fatalf("findLive = %+v, true; want false: a document traversal must not settle the retired pane", got)
+		}
+		if saved, present := store.Load(committed.Name); !present || !reflect.DeepEqual(saved, committed) {
+			t.Errorf("stored binding = %+v, want the committed record %+v untouched", saved, committed)
+		}
+	})
+
+	t.Run("live reader", func(t *testing.T) {
+		client, binder, store, committed, _ := restartBetweenDocumentAndObservation(t)
+		got, ok, err := binder.findLive(ctx, newOpViews(client), committed.Name,
+			scanPolicy{record: committed, save: true})
+		if err != nil {
+			t.Fatalf("findLive: %v", err)
+		}
+		if !ok || got.BlockID != "block:dog-2" {
+			t.Fatalf("findLive = %+v, %v; want the live pane block:dog-2", got, ok)
+		}
+		saved, present := store.Load(committed.Name)
+		if !present || !reflect.DeepEqual(saved, got) {
+			t.Errorf("stored binding = %+v, want the returned binding %+v", saved, got)
+		}
+	})
+}
+
+// TestResolvePassSnapshotComesFromTheReader is REQ-001: a pass derives
+// snapshot-ness from the reader it is handed, so a document pass never drops a
+// stale record while a live pass still does. The live view has lost the pane,
+// while the document published before it vanished still lists block:dog-1.
+func TestResolvePassSnapshotComesFromTheReader(t *testing.T) {
+	ctx := context.Background()
+
+	fixture := func(t *testing.T) (*observationClient, *Binder, *MemoryStore, Binding, listenerstate.State) {
+		t.Helper()
+		client := newObservationClient()
+		client.Sessions = []rex.Session{{ID: "session:acme", Label: testLabel}}
+		client.View = rex.SessionView{
+			SessionID: "session:acme",
+			Label:     testLabel,
+			Windows:   []rex.Window{{ID: "window:Indigo", Label: "Rig: Indigo"}},
+		}
+		client.VanishedBlocks = map[rex.BlockID]bool{"block:dog-1": true}
+		record := indigoBinding()
+		store := NewMemoryStore()
+		store.Save(record)
+		binder := NewBinder(client, newBindingTable(store, NewMemoryMetaStore()), testLabel, testTown)
+		published := rex.SessionView{
+			SessionID: "session:acme",
+			Label:     testLabel,
+			Windows: []rex.Window{{
+				ID:     "window:Indigo",
+				Label:  "Rig: Indigo",
+				Blocks: []rex.Block{{ID: "block:dog-1", Label: "dog-1"}},
+			}},
+		}
+		return client, binder, store, record, listenerDocumentFor(published)
+	}
+
+	t.Run("snapshot reader", func(t *testing.T) {
+		client, binder, store, record, document := fixture(t)
+		got, ok, err := binder.resolveLivePass(ctx, newSnapshotViews(client, document), record.Name)
+		if err != nil {
+			t.Fatalf("resolveLivePass: %v", err)
+		}
+		if ok {
+			t.Fatalf("resolveLivePass = %+v, true; want false from the document's stale pane", got)
+		}
+		if saved, present := store.Load(record.Name); !present || !reflect.DeepEqual(saved, record) {
+			t.Errorf("stored binding = %+v, present = %v; want the record %+v untouched", saved, present, record)
+		}
+	})
+
+	t.Run("live reader", func(t *testing.T) {
+		client, binder, store, record, _ := fixture(t)
+		got, ok, err := binder.resolveLivePass(ctx, newOpViews(client), record.Name)
+		if err != nil {
+			t.Fatalf("resolveLivePass: %v", err)
+		}
+		if ok {
+			t.Fatalf("resolveLivePass = %+v, true; want false: the live view lost the pane", got)
+		}
+		if saved, present := store.Load(record.Name); present {
+			t.Errorf("stored binding = %+v after a live pass; want the stale record dropped", saved)
+		}
+	})
+}
