@@ -175,10 +175,10 @@ function M.run(config)
 					refs[block_index] = {
 						block_id = block.block_id or state.null,
 						flavor = block.flavor or state.null,
-						label = block.label or state.null,
-						owner = block.owner or state.null,
-						creator_name = block.creator_name or state.null,
-						host_id = block.host_id or state.null,
+						label = block.label or "",
+						owner = block.owner or "",
+						creator_name = block.creator_name or "",
+						host_id = block.host_id or "",
 					}
 				end
 				layers[layer_index] = { blocks = as_array(refs) }
