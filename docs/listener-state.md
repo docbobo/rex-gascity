@@ -214,12 +214,12 @@ no scalar value — a lone surrogate, a truncated unit, a non-hex digit — is
 malformed JSON and rejects the file. A declared scalar is checked too: `null`
 where the schema declares a string or an integer, an empty string where it
 declares `minLength: 1`, and a `pid` below `0` all reject the whole file.
-`null` is accepted only for `child`, `foreground`, `last_exit`, `clients` and
-`program_status`, the five fields the schema declares nullable. A required
-array is an array: `null` is rejected there, while a JSON `[]` is the empty
-array the schema permits. That distinction carries the meaning of `clients` and
-`program_status.records` (R13): a null is unknown, an empty array is a
-successful read that found nothing.
+`null` is accepted only for `child`, `foreground`, `last_exit`, `clients`,
+`program_status` and `program_status.records[].updated_at`, the six fields the
+schema declares nullable. A required array is an array: `null` is rejected
+there, while a JSON `[]` is the empty array the schema permits. That distinction
+carries the meaning of `clients` and `program_status.records` (R13): a null is
+unknown, an empty array is a successful read that found nothing.
 
 **R3 — Freshness.** A `published_at` older than the bound is "no listener".
 The default bound is 3 s, because the listener republishes every 1–2 s.
