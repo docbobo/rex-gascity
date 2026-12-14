@@ -839,6 +839,15 @@ or an unset state dir writes nothing and never affects `stop`.
 The full inventory (meaning, when set, durable vs incidental) and the observed
 RPP session-name forms are in `docs/REX-CONTRACT.md` §13.
 
+### Diagnostics writers
+
+Every artifact under `<state dir>/diagnostics/` is written through
+`Provider.diagnostic`, which owns one path rule for all four callers. It does
+nothing when the canonical state directory is empty, sanitizes the binding name
+by replacing every character outside `A-Za-z0-9._-` with `_`, and writes
+`<state dir>/diagnostics/<name><suffix>`. Write errors are ignored: the writer
+is best effort and never changes a delivery, start or stop result.
+
 ### Startup timing diagnostic (GCREX-58)
 
 Every `start` that delivers a nudge writes
