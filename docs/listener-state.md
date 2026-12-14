@@ -140,8 +140,10 @@ are required.
 
 `program_status` is the listener's `block.method program_status` read and has
 three states (R13): `null` means unknown — the read failed or has not run;
-`{read_at, records: []}` means a successful read found no record; and a record
-array means a successful read. Each record is projected to exactly
+`{read_at, records: []}` means a successful read found no record; and an object
+with a non-empty record array means a successful read. A present object always
+carries `records` as an array, so `records: null` rejects the file rather than
+meaning unknown. Each record is projected to exactly
 `{id, state, kind, updated_at}`, where `state` is the raw OSC 7501 word, `kind`
 is the raw record kind, and `updated_at` is RFC 3339 or `null` when Rex omitted
 it. The document publishes the projected records, not a reduced verdict:
@@ -217,9 +219,12 @@ declares `minLength: 1`, and a `pid` below `0` all reject the whole file.
 `null` is accepted only for `child`, `foreground`, `last_exit`, `clients`,
 `program_status` and `program_status.records[].updated_at`, the six fields the
 schema declares nullable. A required array is an array: `null` is rejected
-there, while a JSON `[]` is the empty array the schema permits. That distinction
-carries the meaning of `clients` and `program_status.records` (R13): a null is
-unknown, an empty array is a successful read that found nothing.
+there, while a JSON `[]` is the empty array the schema permits. That
+distinction carries the meaning of `clients` and `program_status` (R13): a null
+is unknown, an empty array is a successful read that found nothing.
+`program_status` carries its null on the whole object, not on `records`: once
+the object is present, `records` must be an array, so a `records: null`
+rejects the file instead of meaning unknown.
 
 **R3 — Freshness.** A `published_at` older than the bound is "no listener".
 The default bound is 3 s, because the listener republishes every 1–2 s.
@@ -282,13 +287,17 @@ still never answers dead. The limit is timestamp-only: a forward clock step can
 widen trust to the batch that just ran, and ordering a snapshot against the
 event stream would need a generation the document intentionally lacks.
 
-**R13 — Secondary facts are three-state.** `clients` and
-`program_status.records` each publish one of three states. `null` means the
-read failed or has not run, and the reader must fall through live.
-`[]`/`records: []` means a successful read found nothing, and the reader may
-answer from it. A non-empty value means a successful read. A failed read
-publishes `null`; it never substitutes `[]` or `records: []`, because those
-would turn an unknown into a definite negative.
+**R13 — Secondary facts are three-state.** `clients` and `program_status`
+each publish one of three states. `null` means the read failed or has not run,
+and the reader must fall through live. For `clients`, `[]` means a successful
+read found nothing, and an array of clients means a successful read. For
+`program_status`, the three states are `null`, an object `{read_at, records}`
+with `records: []`, and that object with a non-empty `records` array; a reader
+may answer from either object state. A failed read publishes
+`program_status: null`; it never substitutes `records: []`, because that would
+turn an unknown into a definite negative. `program_status.records` itself is
+never `null`: once the object is present, `records` is an array, so
+`records: null` rejects the file (R2).
 
 **R14 — Read schedule.** The seed reads `session.view`, one
 `session.list_clients`, and, per block, `block.method process` and
@@ -323,22 +332,24 @@ consult the document (ADR-0044 and ADR-0050,
 `provider/internal/provider/listenerviews.go`). They answer their `session.view`
 structure from it, a pane's liveness only when the document last saw that
 program running, attachment from a non-null `clients` list, and last activity
-from a present `program_status.records` list. A missing block, a `last_exit`, or an empty process snapshot
-answers nothing, so the op reads live. A block the writer re-read inside the
-settle bound answers nothing too, so a just-changed block goes live (`R12`). The
-document may therefore say "alive" for the freshness bound, but it may never say
-"dead"; `R7` is what makes that safe, and `R6` is what keeps a launch or a kill
-on a live read (`Start`'s already-running pre-check included).
+from a non-null `program_status` object. A missing block, a `last_exit`, or an
+empty process snapshot answers nothing, so the op reads live. A block the
+writer re-read inside the settle bound answers nothing too, so a just-changed
+block goes live (`R12`). The document may therefore say "alive" for the
+freshness bound, but it may never say "dead"; `R7` is what makes that safe, and
+`R6` is what keeps a launch or a kill on a live read (`Start`'s already-running
+pre-check included).
 
 `is-attached` answers from the document when `clients` is known: `[]` is a
 definite "nobody is watching", and an app client that owns the block in the
-active window is attachment. A `null` list promotes the observation memo (drops
-the document and every view it cached) and then reads `session.list_clients`
-and the view live, so one answer never mixes a document client list with a live
-view. `get-last-activity` reduces a present record list with the same
-`reduceProgramStatus` rule the live read uses; `records: []` is a successful
-empty read, so activity takes the `block.format` fingerprint fallback exactly as
-before, and a `null` list reads `block.method program_status` live.
+active window is attachment. A `null` `clients` value promotes the observation
+memo (drops the document and every view it cached) and then reads
+`session.list_clients` and the view live, so one answer never mixes a document
+client list with a live view. `get-last-activity` reduces the records of a
+non-null `program_status` with the same `reduceProgramStatus` rule the live read
+uses; `records: []` is a successful empty read, so activity takes the
+`block.format` fingerprint fallback exactly as before, and a null
+`program_status` reads `block.method program_status` live.
 
 Two reads stay live even for those ops: `block.format` for the empty-record
 fallback, and the `ListSessions` scan an uncached resolve makes. Any `null`
