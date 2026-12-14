@@ -42,9 +42,12 @@ missing facts:
 
 The Lua listener seeds both facts, re-reads clients on `session_view_changed`
 and once per existing 1-2 s tick, and re-reads one block's program status on
-`program_status_changed` / `program_status_removed` (a removal publishes
-`records: []` with no Rex call). Program status is never polled per tick. A
-failed read publishes `null`, never an empty value.
+`program_status_changed` and on `program_status_removed`. A removal is a hint,
+not proof of an empty status: Rex events carry no ordering guarantee, so a
+change that follows a removal inside the drain window must resolve against Rex.
+A removal whose block now reports nothing publishes `records: []` because the
+read found nothing. Program status is never polled per tick. A failed read
+publishes `null`, never an empty value.
 
 The provider's observation memo carries both facts. `IsAttached` answers from a
 non-null client list and promotes the memo on a null one, so a document client
@@ -85,6 +88,12 @@ rejection and the republish.
 - **Keep live reads only, or poll faster.** The listener already receives the
   program-status events and holds the connection; a faster poll adds Rex
   processes without removing the publication gap.
+- **Publish `records: []` on a removal without a Rex call.** Rex events are
+  hints and carry no ordering guarantee, so a `program_status_changed` that
+  follows a `program_status_removed` before the 50 ms drain would be hidden by
+  the empty array, and `get-last-activity` would use its format fallback until
+  the next status event for that block. One read on a rare event is cheaper
+  than a wrong answer.
 - **A provider short-TTL cache in the state dir.** It adds a second freshness
   rule and a second writer beside the listener, and a reader would have to
   reconcile two clocks.
