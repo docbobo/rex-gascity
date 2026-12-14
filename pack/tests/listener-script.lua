@@ -546,8 +546,8 @@ do
 		fail("seed clients: got a non-empty or non-array value, want []")
 	end
 	expect("seed client reads", counts(host, "session.list_clients"), 1)
-	expect("seed process reads", counts(host, "block.process"), 2)
-	expect("seed program-status reads", counts(host, "block.program_status"), 2)
+	expect("seed process reads", counts(host, "block.process"), 3)
+	expect("seed program-status reads", counts(host, "block.program_status"), 3)
 	expect("seed block entry keys", keys(document.blocks.b1), "process,program_status,read_at")
 	expect("seed program status", #document.blocks.b1.program_status.records, 0)
 	local text = read(state_path(config))
