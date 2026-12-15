@@ -1308,9 +1308,9 @@ local function status_host_with(options)
 	return start(config, options)
 end
 
--- (aa) A program-status event re-reads exactly its own block; a removal
--- publishes records: [] for that block with no Rex call, and no other block's
--- entry moves.
+-- (aa) A program-status event re-reads exactly its own block; a removal also
+-- re-reads it, so Rex's current state decides the records published, and no
+-- other block's entry moves.
 do
 	local host = status_host_with({
 		clients = { { client_id = "c1", info = { kind = "app" } } },
@@ -1344,9 +1344,11 @@ do
 
 	clear_calls(host)
 	host.publishes = 0
+	host.program_statuses.b1 = {}
 	host.fire("terminal.program_status_removed", { block_id = "b1" })
 	advance(host, 0.05)
-	expect("removal program reads", counts(host, "block.program_status"), 0)
+	expect("removal program reads", counts(host, "block.program_status"), 1)
+	expect("removal program block", host.calls[1].args.block_id, "b1")
 	expect("removal process reads", counts(host, "block.process"), 0)
 	expect("removal publishes", host.publishes, 1)
 	document = snapshot(host, config)
@@ -1355,7 +1357,31 @@ do
 	end
 	expect("removal b2 state", document.blocks.b2.program_status.records[1].state, "working")
 	expect("removal b2 read_at", document.blocks.b2.read_at, b2_read_at)
-	pass("program status: an event re-reads one block, a removal publishes [] with no call")
+	pass("program status: an event re-reads one block, a removal resolves against Rex")
+end
+
+-- (aa2) A removal and a later change for the same block before the drain
+-- coalesce into one Rex read, and the drain publishes the current state. Rex
+-- events are hints with no ordering guarantee, so a change can follow a
+-- removal inside one 50 ms window.
+do
+	local host = status_host_with({
+		program_statuses = {
+			b1 = { { id = "r-1", state = "idle", kind = "", updated_at = "2026-12-08T10:00:00Z" } },
+		},
+	})
+	snapshot(host, config)
+	clear_calls(host)
+	host.publishes = 0
+	host.fire("terminal.program_status_removed", { block_id = "b1" })
+	host.program_statuses.b1 = { { id = "r-2", state = "working", kind = "", updated_at = "2026-12-08T10:00:03Z" } }
+	host.fire("terminal.program_status_changed", { block_id = "b1" })
+	advance(host, 0.05)
+	expect("removal-then-change reads", counts(host, "block.program_status"), 1)
+	expect("removal-then-change publishes", host.publishes, 1)
+	local document = snapshot(host, config)
+	expect("removal-then-change state", document.blocks.b1.program_status.records[1].state, "working")
+	pass("program status: a change after a removal before the drain wins")
 end
 
 -- (ab) A tick polls clients once, carries a changed list in that publish, leaves
@@ -1422,6 +1448,13 @@ do
 	expect("failed program status", document.blocks.b1.program_status, state.null)
 	expect("failed program status warn", count_logs(host, "block program_status b1 failed"), 1)
 	expect("failed program status publishes", host.publishes, 1)
+	clear_calls(host)
+	host.publishes = 0
+	host.fire("terminal.program_status_removed", { block_id = "b1" })
+	advance(host, 0.05)
+	expect("failed removal program reads", counts(host, "block.program_status"), 1)
+	expect("failed removal status", snapshot(host, config).blocks.b1.program_status, state.null)
+	expect("failed removal publishes", host.publishes, 0)
 	pass("failure: a failed read publishes null, never an empty value")
 end
 

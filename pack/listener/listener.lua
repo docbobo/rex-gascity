@@ -471,20 +471,16 @@ function M.run(config)
 	end
 
 	-- mark_program_status only marks one block's program status dirty; the drain
-	-- re-reads that block once, or publishes records: [] for a removal without a
-	-- Rex call. An event for a block the session view does not hold is ignored.
-	local function mark_program_status(removed)
-		return function(event)
-			if type(event) ~= "table" or event.block_id == nil or not known_blocks[event.block_id] then
-				return
-			end
-			if removed then
-				dirty_status[event.block_id] = "removed"
-			elseif dirty_status[event.block_id] == nil then
-				dirty_status[event.block_id] = "changed"
-			end
-			schedule()
+	-- re-reads that block once. A removal is not proof of an empty status: Rex
+	-- events are hints with no ordering guarantee, so a change that follows a
+	-- removal before the drain must still resolve against Rex. An event for a
+	-- block the session view does not hold is ignored.
+	local function mark_program_status(event)
+		if type(event) ~= "table" or event.block_id == nil or not known_blocks[event.block_id] then
+			return
 		end
+		dirty_status[event.block_id] = true
+		schedule()
 	end
 
 	local function mark_blocks(event)
@@ -532,23 +528,16 @@ function M.run(config)
 			end
 		end
 		local status_dirty = {}
-		for block_id, action in pairs(dirty_status) do
-			status_dirty[#status_dirty + 1] = { id = block_id, removed = action == "removed" }
+		for block_id in pairs(dirty_status) do
+			status_dirty[#status_dirty + 1] = block_id
 		end
 		dirty_status = {}
-		table.sort(status_dirty, function(left, right) return left.id < right.id end)
-		for _, target in ipairs(status_dirty) do
-			if known_blocks[target.id] and document.blocks[target.id] ~= nil then
-				local before = document.blocks[target.id].program_status
-				if target.removed then
-					document.blocks[target.id].program_status = {
-						read_at = timestamp(),
-						records = as_array({}),
-					}
-				else
-					read_program_status(target.id)
-				end
-				if not same_program_status(before, document.blocks[target.id].program_status) then
+		table.sort(status_dirty)
+		for _, block_id in ipairs(status_dirty) do
+			if known_blocks[block_id] and document.blocks[block_id] ~= nil then
+				local before = document.blocks[block_id].program_status
+				read_program_status(block_id)
+				if not same_program_status(before, document.blocks[block_id].program_status) then
 					changed = true
 				end
 			end
@@ -561,8 +550,8 @@ function M.run(config)
 	rex.on("session_view_changed", mark_session)
 	rex.on("terminal.process_changed", mark_blocks)
 	rex.on("terminal.child_exited", mark_blocks)
-	rex.on("terminal.program_status_changed", mark_program_status(false))
-	rex.on("terminal.program_status_removed", mark_program_status(true))
+	rex.on("terminal.program_status_changed", mark_program_status)
+	rex.on("terminal.program_status_removed", mark_program_status)
 
 	-- Heartbeat: the provider touches the file; the listener exits when it stops
 	-- being touched. A missing or unreadable file is stale by contract

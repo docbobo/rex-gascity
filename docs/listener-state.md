@@ -294,9 +294,11 @@ would turn an unknown into a definite negative.
 `session.list_clients`, and, per block, `block.method process` and
 `block.method program_status`. `program_status_changed` and
 `program_status_removed` mark one block; the 50 ms drain re-reads that block's
-program status or, for a removal, publishes `records: []` with no Rex call.
-Program status is never polled per tick. `session_view_changed` re-reads the
-view and `session.list_clients` together, and each existing tick polls
+program status in both cases. A removal is a hint, not a `records: []` verdict:
+Rex events carry no ordering guarantee, so a change that follows a removal
+inside one drain window still resolves against Rex. Program status is never
+polled per tick. `session_view_changed` re-reads the view and
+`session.list_clients` together, and each existing tick polls
 `session.list_clients` once; the tick's republish carries a change, and an
 unchanged list publishes nothing new. Program status is seed plus events;
 clients are seed, view change and one poll per tick.
