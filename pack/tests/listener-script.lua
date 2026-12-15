@@ -482,9 +482,17 @@ local function make_process(overrides)
 	return process
 end
 
+local unowned_block = make_block("b4", "unowned")
+unowned_block.owner = nil
+
 local seed_windows = {
-	make_window("win-1", "main", { make_block("b1", "shell"), make_block("b2", "logs") }),
+	make_window("win-1", "main", {
+		make_block("b1", "shell"),
+		make_block("b2", "logs"),
+		unowned_block,
+	}),
 }
+seed_windows[1].focused_block_id = "b4"
 local seed_views = {
 	["rex-s-0001"] = make_view(7, seed_windows),
 	["rex-s-0002"] = make_view(9, { make_window("win-9", "other", { make_block("b9", "other") }) }),
@@ -492,6 +500,7 @@ local seed_views = {
 local seed_processes = {
 	b1 = make_process(),
 	b2 = make_process({ child = { command = { "sleep", "1" } }, foreground = "sleep" }),
+	b4 = make_process(),
 }
 local seed_options = { views = seed_views, processes = seed_processes, dirs = { [tmp] = true } }
 
@@ -511,8 +520,9 @@ expect("envelope schema", document.schema, "rex.listener.state.v2")
 expect("envelope build id", document.build_id, config.build_id)
 pass("envelope: five keys, schema and build id")
 
--- (b) Seed: one read of the configured session, all six block-ref keys as
--- state.null where absent, and an array-shaped windows list that survives the
+-- (b) Seed: one read of the configured session, the four optional block-ref
+-- strings as "" where absent (null is not a string to the Go reader), and an
+-- array-shaped windows list that survives the
 -- codec as an array rather than an empty-map object.
 do
 	expect("seed publishes", host.publishes, 1)
@@ -527,6 +537,8 @@ do
 	expect("seed block ref keys", keys(ref), "block_id,creator_name,flavor,host_id,label,owner")
 	expect("seed block id", ref.block_id, "b1")
 	expect("seed block label", ref.label, "shell")
+	local unowned_ref = entry.windows[1].layers[1].blocks[3]
+	expect("seed unowned owner is an empty string", unowned_ref.owner, "")
 	expect("seed session reads", counts(host, "session.view"), 1)
 	expect("seed read session", host.calls[1].args.session_id, config.session)
 	expect("seed session keys", keys(entry), "active_window_id,clients,label,read_at,revision,windows")
@@ -534,8 +546,8 @@ do
 		fail("seed clients: got a non-empty or non-array value, want []")
 	end
 	expect("seed client reads", counts(host, "session.list_clients"), 1)
-	expect("seed process reads", counts(host, "block.process"), 2)
-	expect("seed program-status reads", counts(host, "block.program_status"), 2)
+	expect("seed process reads", counts(host, "block.process"), 3)
+	expect("seed program-status reads", counts(host, "block.program_status"), 3)
 	expect("seed block entry keys", keys(document.blocks.b1), "process,program_status,read_at")
 	expect("seed program status", #document.blocks.b1.program_status.records, 0)
 	local text = read(state_path(config))
