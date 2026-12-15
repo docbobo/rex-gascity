@@ -443,15 +443,21 @@ func TestScanPolicySnapshotIsDerivedFromTheReader(t *testing.T) {
 
 	t.Run("live reader", func(t *testing.T) {
 		client, binder, store, committed, _ := restartBetweenDocumentAndObservation(t)
-		got, ok, err := binder.findLive(ctx, newOpViews(client), committed.Name,
-			scanPolicy{record: committed, save: true})
+		// Start with the document's retired pane stored, not the committed
+		// block:dog-2 record: if findLive adopts block:dog-2 without saving it,
+		// the store still holds block:dog-1, which differs from the reply.
+		stale := committed
+		stale.BlockID = "block:dog-1"
+		store.Save(stale)
+		got, ok, err := binder.findLive(ctx, newOpViews(client), stale.Name,
+			scanPolicy{record: stale, save: true})
 		if err != nil {
 			t.Fatalf("findLive: %v", err)
 		}
 		if !ok || got.BlockID != "block:dog-2" {
 			t.Fatalf("findLive = %+v, %v; want the live pane block:dog-2", got, ok)
 		}
-		saved, present := store.Load(committed.Name)
+		saved, present := store.Load(stale.Name)
 		if !present || !reflect.DeepEqual(saved, got) {
 			t.Errorf("stored binding = %+v, want the returned binding %+v", saved, got)
 		}
