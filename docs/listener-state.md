@@ -180,7 +180,7 @@ key when the pane's process has no ancestor (GCREX-31,
 absence. The writer emits `[]` for that case: never an absent key, never
 `null`. `child` and `foreground` are projected the same way when present and
 stay `null` when the snapshot has no such process, and each `ancestors` entry
-goes through the same `project_process` (`pack/listener/listener.lua:373`), so
+goes through the same `project_process` (`pack/listener/publication.lua:184`), so
 an ancestor carries those four fields and nothing else.
 `pack/tests/listener-script.lua` asserts the exact key set of every projected
 ancestor; an entry written in the old `{command=…}` shape fails the

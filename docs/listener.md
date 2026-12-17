@@ -11,6 +11,8 @@ script itself: how to run it by hand, what it needs, and how it ends.
 
 The script is `pack/listener/listener.lua`. It is plain Lua 5.1 and calls only
 documented `rex do` host APIs plus `os` and `io`.
+It is the host adapter: document projection and publication policy live in
+`pack/listener/publication.lua`, which it loads.
 
 ## Operator controls
 
