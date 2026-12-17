@@ -95,7 +95,7 @@ jobs:
         env:
           VERSION: ${{ inputs.tag }}
         run: ./dist/$ASSET version | jq -e --arg v "$VERSION" '.version == $v'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.ASSET }}
           path: dist/${{ env.ASSET }}
@@ -110,7 +110,7 @@ jobs:
         with:
           ref: ${{ needs.gate.outputs.sha }}
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
