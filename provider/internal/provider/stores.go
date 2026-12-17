@@ -147,7 +147,7 @@ func (t *bindingTable) Lookup(name SessionName) ([]Binding, error) {
 		if seen[cand.Name] {
 			continue
 		}
-		if slices.Contains(cand.Aliases, name) || cand.ClaimSessionID == string(name) {
+		if slices.Contains(cand.Aliases, name) || (cand.ClaimSessionID != "" && cand.ClaimSessionID == string(name)) {
 			out = append(out, cand)
 			seen[cand.Name] = true
 		}
