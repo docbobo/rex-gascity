@@ -227,4 +227,264 @@ function M.block_gone(err)
 	return err == "not_found" or err:find("code=not_found", 1, true) ~= nil
 end
 
+
+-- M.new(opts) returns the publication object: it owns the document table,
+-- known_blocks, the dirty sets and the seeded flag. Reads, the clock and the
+-- warn sink are injected; the module performs the atomic state.json write and
+-- rename itself, so the publication protocol has one owner.
+function M.new(opts)
+	local pub = {}
+	local session_id = opts.session_id
+	local directory = opts.directory
+	local now = opts.now
+	local host_read_session = opts.read_session
+	local host_read_clients = opts.read_clients
+	local host_read_process = opts.read_process
+	local host_read_program_status = opts.read_program_status
+	local warn = opts.warn
+
+	local document = {
+		schema = state.SCHEMA_V2,
+		build_id = opts.build_id,
+		published_at = now(),
+		sessions = {},
+		blocks = {},
+	}
+	local known_blocks = {}
+	local dirty_session = false
+	local dirty_blocks = {}
+	local dirty_status = {}
+	local seeded = false
+
+	function pub:document()
+		return document
+	end
+
+	function pub:publish()
+		document.published_at = now()
+		local temporary = directory .. "/state.json.tmp"
+		local destination = directory .. "/state.json"
+		local ok, err = pcall(function()
+			local file, open_err = io.open(temporary, "wb")
+			if file == nil then
+				error(open_err or ("cannot open " .. temporary), 0)
+			end
+			local wrote, write_err = file:write(state.encode(document))
+			file:close()
+			if not wrote then
+				error(write_err or ("cannot write " .. temporary), 0)
+			end
+			local renamed, rename_err = os.rename(temporary, destination)
+			if not renamed then
+				error(rename_err or ("cannot rename " .. temporary), 0)
+			end
+		end)
+		if not ok then
+			os.remove(temporary)
+			warn("listener: publish failed: " .. tostring(err))
+			return false
+		end
+		return true
+	end
+
+	local function read_session()
+		local view, err = host_read_session()
+		if view == nil or type(view) ~= "table" then
+			warn("listener: session.view failed: " .. tostring(err))
+			return false
+		end
+		document.sessions[session_id] = M.session_entry(view, now())
+		known_blocks = {}
+		for _, window in ipairs(view.windows or {}) do
+			for _, layer in ipairs(window.layers or {}) do
+				for _, block in ipairs(layer.blocks or {}) do
+					if block.block_id ~= nil then
+						known_blocks[block.block_id] = true
+					end
+				end
+			end
+		end
+		return true
+	end
+
+	-- read_clients refreshes the one session's clients. A failed read publishes
+	-- null: it must never publish [] in place of a failure, because [] is a
+	-- definite "no clients" and would tell the provider nobody is watching.
+	local function read_clients()
+		local reply, err = host_read_clients()
+		local clients = M.project_clients(reply)
+		local entry = document.sessions[session_id]
+		if clients == nil then
+			warn("listener: session.list_clients failed: " .. tostring(err))
+			if entry ~= nil then
+				entry.clients = state.null
+			end
+			return false
+		end
+		if entry ~= nil then
+			entry.clients = clients
+		end
+		return true
+	end
+
+	-- read_program_status re-reads one block's program status. A failed read
+	-- leaves the field null and never publishes records: [], which is a
+	-- successful empty read. A block with no entry has nothing to update.
+	local function read_program_status(block_id)
+		local block = document.blocks[block_id]
+		if block == nil then
+			return false
+		end
+		local reply, err = host_read_program_status(block_id)
+		local entry = M.project_program_status(reply, now())
+		if entry == nil then
+			warn("listener: block program_status " .. block_id .. " failed: " .. tostring(err))
+			block.program_status = state.null
+			return false
+		end
+		block.program_status = entry
+		return true
+	end
+
+	local function read_block(block_id)
+		local process, err = host_read_process(block_id)
+		if process == nil then
+			if M.block_gone(err) then
+				-- The pane is definitively gone: drop the entry so this batch
+				-- publishes the removal. The session view stays the structure
+				-- authority; this is only the early signal.
+				document.blocks[block_id] = nil
+				return true
+			end
+			warn("listener: block process " .. block_id .. " failed: " .. tostring(err))
+			return false
+		end
+		local previous = document.blocks[block_id]
+		local program_status = state.null
+		if previous ~= nil and previous.program_status ~= nil then
+			program_status = previous.program_status
+		end
+		document.blocks[block_id] = {
+			read_at = now(),
+			process = M.process_entry(process),
+			program_status = program_status,
+		}
+		return true
+	end
+
+	local function seed()
+		if not read_session() then
+			return false
+		end
+		read_clients()
+		for block_id in pairs(known_blocks) do
+			read_block(block_id)
+			read_program_status(block_id)
+		end
+		return true
+	end
+
+	function pub:mark_session(event)
+		if type(event) == "table" and event.session_id ~= nil and event.session_id ~= session_id then
+			return false
+		end
+		dirty_session = true
+		return true
+	end
+
+	-- mark_program_status only marks one block's program status dirty; the drain
+	-- re-reads that block once. A removal is not proof of an empty status:
+	-- events are hints with no ordering guarantee, so a change that follows a
+	-- removal before the drain must still resolve against the host. An event for
+	-- a block the session view does not hold is ignored.
+	function pub:mark_program_status(event)
+		if type(event) ~= "table" or event.block_id == nil or not known_blocks[event.block_id] then
+			return false
+		end
+		dirty_status[event.block_id] = true
+		return true
+	end
+
+	function pub:mark_blocks(event)
+		if type(event) == "table" and event.block_id ~= nil then
+			dirty_blocks[event.block_id] = true
+		else
+			for block_id in pairs(known_blocks) do
+				dirty_blocks[block_id] = true
+			end
+		end
+		return true
+	end
+
+	-- drain re-reads each dirty target once, whatever the number of events in
+	-- the window, and publishes only when a re-read changed something.
+	function pub:drain()
+		local changed = false
+		if dirty_session then
+			dirty_session = false
+			if read_session() then
+				read_clients()
+				changed = true
+				for block_id in pairs(document.blocks) do
+					if not known_blocks[block_id] then
+						document.blocks[block_id] = nil
+					end
+				end
+			end
+		end
+		local dirty = {}
+		for block_id in pairs(dirty_blocks) do
+			dirty[#dirty + 1] = block_id
+		end
+		dirty_blocks = {}
+		table.sort(dirty)
+		for _, block_id in ipairs(dirty) do
+			if known_blocks[block_id] and read_block(block_id) then
+				changed = true
+			end
+		end
+		local status_dirty = {}
+		for block_id in pairs(dirty_status) do
+			status_dirty[#status_dirty + 1] = block_id
+		end
+		dirty_status = {}
+		table.sort(status_dirty)
+		for _, block_id in ipairs(status_dirty) do
+			if known_blocks[block_id] and document.blocks[block_id] ~= nil then
+				local before = document.blocks[block_id].program_status
+				read_program_status(block_id)
+				if not M.same_program_status(before, document.blocks[block_id].program_status) then
+					changed = true
+				end
+			end
+		end
+		if changed then
+			return pub:publish()
+		end
+		return false
+	end
+
+	-- tick is the initial seed/publish and each periodic tick. Before the seed
+	-- succeeds it retries the seed and publishes nothing; once seeded it polls
+	-- clients and republishes unconditionally for freshness/liveness.
+	function pub:tick()
+		if not seeded then
+			seeded = seed()
+		else
+			-- Clients are the one secondary fact polled per tick: one read, and
+			-- the tick's republish carries a change. Program status is seed plus
+			-- events, never a per-tick poll.
+			read_clients()
+		end
+		-- A failed seed retries on the next tick; an empty document is never
+		-- published, because it would claim a city with no sessions.
+		if seeded then
+			return pub:publish()
+		end
+		return false
+	end
+
+	return pub
+end
+
 return M
