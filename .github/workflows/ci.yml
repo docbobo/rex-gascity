@@ -78,7 +78,7 @@ jobs:
 
   conformance:
     name: Conformance
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - name: Start the job timer
