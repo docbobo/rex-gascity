@@ -98,6 +98,10 @@ type ListenerCityDoctor struct {
 	// re-deriving either. Both are set only when the document parsed.
 	documentState listenerstate.State
 	documentAt    time.Time
+
+	// assess is the one interpretation of this row's collected evidence:
+	// state, inspection error, document observation and cleanup eligibility.
+	assess listenerAssessment
 }
 
 // ListenerDoctorReport is every city's row plus whether anything was fixed.
@@ -243,16 +247,8 @@ func listenerDoctorCity(dir string, opts ListenerDoctorOptions) ListenerCityDoct
 		c.DocumentErr = docErr.Error()
 	case docOK:
 		c.Document = true
-		c.DocumentBuild = st.BuildID
-		c.DocumentAge = now.Sub(st.PublishedAt)
-		c.DocumentFresh = st.Fresh(now, maxAge)
 		c.documentState = st
 		c.documentAt = now
-		// Future-dated beyond the reader's tolerance: the document claims a
-		// publication time more than maxAge ahead of the clock (REQ-004).
-		if maxAge > 0 && -c.DocumentAge > maxAge {
-			c.FutureDated = true
-		}
 	}
 
 	if info, err := os.Stat(c.HeartbeatPath); err == nil {
@@ -264,6 +260,8 @@ func listenerDoctorCity(dir string, opts ListenerDoctorOptions) ListenerCityDoct
 		c.LastLog = lastLogLine(c.LogPath)
 	}
 
+	listenerDoctorRefresh(&c, ageErr)
+
 	// Show the build the process/document claims: the pid record first, the
 	// document second (REQ-005).
 	if hasPid {
@@ -271,126 +269,98 @@ func listenerDoctorCity(dir string, opts ListenerDoctorOptions) ListenerCityDoct
 	} else if c.Document {
 		c.ObservedBuildID = c.DocumentBuild
 	}
-
-	// A document ReadFile error is only a listener state when a live listener
-	// of this build exists (wedged). Without one, a foreign fresh document
-	// cannot be ruled out, so it stays an inspection failure (REQ-007,
-	// REQ-011). A devel build has no listener at all and is stopped with a
-	// note (REQ-012).
-	sameBuildLive := c.Identity && c.CurrentBuildID != "" && c.PidBuildID == c.CurrentBuildID
-	if c.DocumentErr != "" && !sameBuildLive && c.CurrentBuildID != "" {
-		c.Err = c.DocumentErr
-	}
-
-	listenerDoctorRefresh(&c, ageErr)
 	if opts.Fix || opts.DryRun {
 		listenerDoctorClear(&c, opts, ageErr)
 	}
 	return c
 }
 
-// listenerDoctorRefresh applies the pure classifier and derives the human
-// fault/note from the same evidence.
+// listenerDoctorRefresh runs the one assessment over the row's collected
+// evidence and applies its result: state, inspection error, document
+// observation and the rendered fault/note.
 func listenerDoctorRefresh(c *ListenerCityDoctor, ageErr error) {
-	c.State = listenerDoctorClassify(*c)
-	c.Fault = listenerDoctorFault(*c)
-	c.Note = listenerDoctorNote(*c, ageErr)
+	ev := listenerDoctorEvidence(c)
+	a := listenerDoctorAssess(ev)
+	c.assess = a
+	c.State = a.state
+	c.Err = a.err
+	c.DocumentBuild = a.documentBuild
+	c.DocumentAge = a.documentAge
+	c.DocumentFresh = a.documentFresh
+	c.FutureDated = a.futureDated
+	c.Fault = listenerDoctorFault(a, ev)
+	c.Note = listenerDoctorNote(a, ev, ageErr)
 }
 
-// listenerDoctorClassify is the pure precedence rule (REQ-001):
-// inspection error (not a state) > wrong-build > wedged > running > stopped.
-func listenerDoctorClassify(c ListenerCityDoctor) string {
-	if c.Err != "" {
-		return ""
+// listenerDoctorEvidence reads the collected plain-value evidence back off a
+// row for the pure assessment and the operator text renderers.
+func listenerDoctorEvidence(c *ListenerCityDoctor) listenerEvidence {
+	return listenerEvidence{
+		CurrentBuildID: c.CurrentBuildID,
+		MaxAge:         c.ThresholdMaxAge,
+		StaleAfter:     c.ThresholdStaleAfter,
+		Pid:            c.Pid,
+		PidBuildID:     c.PidBuildID,
+		Identity:       c.Identity,
+		Document:       c.Document,
+		DocumentState:  c.documentState,
+		DocumentAt:     c.documentAt,
+		DocumentErr:    c.DocumentErr,
+		HasHeartbeat:   c.HasHeartbeat,
+		HeartbeatAge:   c.HeartbeatAge,
 	}
-	if c.CurrentBuildID == "" {
-		// Devel/unidentified build: no listener is trusted, never
-		// wrong-build (REQ-012).
-		return ListenerStateStopped
-	}
-	live := c.Identity
-	sameBuild := live && c.PidBuildID == c.CurrentBuildID
-
-	wrong := live && c.PidBuildID != c.CurrentBuildID
-	if c.Document && c.DocumentFresh && c.DocumentBuild != c.CurrentBuildID {
-		wrong = true
-	}
-	if wrong {
-		return ListenerStateWrongBuild
-	}
-	if sameBuild {
-		if c.DocumentErr == "" && listenerDoctorDocumentCurrent(c) &&
-			c.HasHeartbeat && c.HeartbeatAge <= c.ThresholdStaleAfter {
-			return ListenerStateRunning
-		}
-		return ListenerStateWedged
-	}
-	return ListenerStateStopped
 }
 
-// listenerDoctorDocumentCurrent reports whether the document is one the reader
-// would serve. The rule is listenerstate's shared verdict; only the age policy
-// differs: with the cache disabled (maxAge = 0) the age test is not applicable,
-// so presence, parse and identity still decide.
-func listenerDoctorDocumentCurrent(c ListenerCityDoctor) bool {
-	if !c.Document || c.DocumentErr != "" {
-		return false
-	}
-	policy := listenerstate.AgePolicy{Bound: c.ThresholdMaxAge}
-	if c.ThresholdMaxAge <= 0 {
-		policy = listenerstate.AgePolicy{PresenceOnly: true}
-	}
-	return c.documentState.Verdict(c.documentAt, c.CurrentBuildID, policy).Accepted
-}
-
-// listenerDoctorFault names the one thing that is wrong for a city, or "". A
-// stopped city is healthy and never carries a fault.
-func listenerDoctorFault(c ListenerCityDoctor) string {
-	switch c.State {
+// listenerDoctorFault renders the one thing that is wrong for a city from the
+// assessment's classification, or "". A stopped city is healthy and never
+// carries a fault.
+func listenerDoctorFault(a listenerAssessment, ev listenerEvidence) string {
+	switch a.state {
 	case ListenerStateWrongBuild:
-		if c.Identity && c.PidBuildID != c.CurrentBuildID {
+		if a.wrongBuildByPid {
 			return fmt.Sprintf("listener pid %d records build %q, the current build is %q",
-				c.Pid, c.PidBuildID, c.CurrentBuildID)
+				ev.Pid, ev.PidBuildID, ev.CurrentBuildID)
 		}
 		return fmt.Sprintf("the fresh document records build %q, the current build is %q",
-			c.DocumentBuild, c.CurrentBuildID)
+			a.documentBuild, ev.CurrentBuildID)
 	case ListenerStateWedged:
 		var parts []string
-		switch {
-		case c.DocumentErr != "":
-			parts = append(parts, "the document is unreadable: "+c.DocumentErr)
-		case !c.Document:
+		switch a.documentProblem {
+		case listenerDocumentUnreadable:
+			parts = append(parts, "the document is unreadable: "+ev.DocumentErr)
+		case listenerDocumentMissing:
 			parts = append(parts, "no state document has been published")
-		case c.FutureDated:
+		case listenerDocumentFutureDated:
 			parts = append(parts, fmt.Sprintf("the document is future-dated by %s",
-				(-c.DocumentAge).Round(time.Second)))
-		case c.DocumentBuild != c.CurrentBuildID:
+				(-a.documentAge).Round(time.Second)))
+		case listenerDocumentForeignBuild:
 			parts = append(parts, fmt.Sprintf("the document build %q does not match the current build %q",
-				c.DocumentBuild, c.CurrentBuildID))
-		case c.ThresholdMaxAge > 0 && !c.DocumentFresh:
+				a.documentBuild, ev.CurrentBuildID))
+		case listenerDocumentStale:
 			parts = append(parts, fmt.Sprintf("the document is %s old, older than max_age %s",
-				c.DocumentAge.Round(time.Second), c.ThresholdMaxAge))
+				a.documentAge.Round(time.Second), ev.MaxAge))
 		}
-		switch {
-		case !c.HasHeartbeat:
+		switch a.heartbeatProblem {
+		case listenerHeartbeatMissing:
 			parts = append(parts, "the heartbeat is missing")
-		case c.HeartbeatAge > c.ThresholdStaleAfter:
+		case listenerHeartbeatStale:
 			parts = append(parts, fmt.Sprintf("the heartbeat is %s old, older than stale_after %s",
-				c.HeartbeatAge.Round(time.Second), c.ThresholdStaleAfter))
+				ev.HeartbeatAge.Round(time.Second), ev.StaleAfter))
 		}
 		return fmt.Sprintf("pid %d is a live listener of this build but %s",
-			c.Pid, strings.Join(parts, "; "))
+			ev.Pid, strings.Join(parts, "; "))
 	}
 	return ""
 }
 
-// listenerDoctorNote explains a healthy-but-notable row: devel, sidecar debris,
-// a gone writer and an invalid bound are notes, not faults.
-func listenerDoctorNote(c ListenerCityDoctor, ageErr error) string {
-	if c.Err != "" {
+// listenerDoctorNote renders the healthy-but-notable explanation from the
+// assessment: devel, sidecar debris, a gone writer and an invalid bound are
+// notes, not faults.
+func listenerDoctorNote(a listenerAssessment, ev listenerEvidence, ageErr error) string {
+	if a.err != "" {
 		return ""
 	}
-	if c.CurrentBuildID == "" {
+	if ev.CurrentBuildID == "" {
 		return "provider has no build identity; the listener is not applicable"
 	}
 	var notes []string
@@ -398,30 +368,30 @@ func listenerDoctorNote(c ListenerCityDoctor, ageErr error) string {
 		notes = append(notes, fmt.Sprintf("invalid %s (%v): using the default %s",
 			listenerMaxAgeEnv, ageErr, listenerstate.DefaultMaxAge))
 	}
-	if c.State == ListenerStateStopped {
+	if a.state == ListenerStateStopped {
 		switch {
-		case c.HasHeartbeat && c.Pid == 0:
+		case ev.HasHeartbeat && ev.Pid == 0:
 			notes = append(notes, "heartbeat exists but no listener pid is recorded")
-		case c.Pid != 0 && !c.Identity:
-			notes = append(notes, fmt.Sprintf("pid record names pid %d, which is not a live listener of this build", c.Pid))
-		case c.Pid == 0 && !c.Document && !c.HasHeartbeat:
+		case ev.Pid != 0 && !ev.Identity:
+			notes = append(notes, fmt.Sprintf("pid record names pid %d, which is not a live listener of this build", ev.Pid))
+		case ev.Pid == 0 && !ev.Document && !ev.HasHeartbeat:
 			notes = append(notes, "no document, no heartbeat: listener not needed yet")
 		}
-		if c.Document && c.DocumentFresh && c.DocumentBuild == c.CurrentBuildID && !c.Identity {
+		if ev.Document && a.documentFresh && a.documentBuild == ev.CurrentBuildID && !ev.Identity {
 			notes = append(notes, "the last document is fresh but its writer is gone")
 		}
 	}
 	return strings.Join(notes, "; ")
 }
 
-// listenerDoctorClear is the bounded fix (REQ-008): only a stopped city whose
-// pid is not a verified live listener and whose document is readable and not
-// fresh loses its sidecars. A document that cannot be read leaves freshness
+// listenerDoctorClear is the bounded fix (REQ-008): the assessment has already
+// decided eligibility (c.assess.cleanup) -- a stopped city whose pid is not a
+// verified live listener and whose document is readable and not fresh. A document that cannot be read leaves freshness
 // unknown — the devel build keeps its row stopped (REQ-012) — so it is not
 // debris and its sidecars stay. state.json is never removed and no process is
 // ever signalled.
 func listenerDoctorClear(c *ListenerCityDoctor, opts ListenerDoctorOptions, ageErr error) {
-	if c.Err != "" || c.State != ListenerStateStopped || c.Identity || c.DocumentErr != "" || c.DocumentFresh {
+	if !c.assess.cleanup {
 		return
 	}
 	for _, path := range []string{c.PidPath, c.HeartbeatPath, c.LogPath} {
