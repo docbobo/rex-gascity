@@ -15,6 +15,9 @@
 # 3. `pack/tests/listener-script.lua` drives `pack/listener/listener.lua` with a
 #    fake `rex` host: handlers, coalescing, seeding, publishing, the tick and the
 #    heartbeat exit, all deterministic and with no live server.
+# 4. Static adapter assertions: `pack/listener/listener.lua` holds none of the
+#    projection, process or read helpers moved to the module, and
+#    `pack/listener/publication.lua` makes no `rex.` host call.
 #
 # The Lua interpreter is not a runtime dependency of the pack: a bare lua5.1 does
 # in CI (which installs lua5.1), the `rex do` host supplies Lua 5.1 when Rex is
@@ -61,6 +64,29 @@ driver=$repo/pack/tests/listener-script.lua
 	echo "check-listener-state: the retained v1 fixture does not exist" >&2
 	exit 1
 }
+
+# REQ-002: the host adapter must hold no moved projection/process/read policy,
+# and the publication module must not call the host API. POSIX grep only; any
+# hit fails with the offending line.
+for token in \
+	session_entry \
+	project_clients \
+	project_program_status \
+	same_program_status \
+	project_process \
+	process_entry \
+	home_string \
+	block_gone \
+	read_block; do
+	if hit=$(grep -n "$token" "$repo/pack/listener/listener.lua"); then
+		printf 'check-listener-state: listener.lua still contains moved policy %s:\n%s\n' "$token" "$hit" >&2
+		exit 1
+	fi
+done
+if hit=$(grep -n 'rex\.' "$repo/pack/listener/publication.lua"); then
+	printf 'check-listener-state: publication.lua contains a rex. host call:\n%s\n' "$hit" >&2
+	exit 1
+fi
 
 # The driver publishes with real io/rename, so its scratch state directory and
 # the listener/ subtree must exist before it runs.

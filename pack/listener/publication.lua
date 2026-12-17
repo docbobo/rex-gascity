@@ -1,6 +1,6 @@
 -- Gas City listener: document projection and publication policy.
 --
--- This module owns the rex.listener.state.v2 document policy that used to sit
+-- This module owns the v2 listener state document policy (docs/listener-state.md) that used to sit
 -- inside pack/listener/listener.lua: session, client, program-status and
 -- process projection, dirty-set draining, change detection, seeding and the
 -- atomic state.json write. It is plain Lua 5.1 with no host API calls: the
