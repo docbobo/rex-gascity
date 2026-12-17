@@ -534,8 +534,21 @@ Empty names and duplicates are dropped; each alias points at the same pane as
 the primary binding.
 
 `IsRunning`, `Stop`, `ClearScrollback`, `PeekLines`, `Binding`, and the metadata ops
-resolve through those aliases. `IsRunning` is true when the name is the primary
-binding or an alias of any live primary binding that answers to it.
+resolve through those aliases and through the gc session ID a binding claims.
+At `start` the start config's `GC_SESSION_ID` is stored on the binding as
+`ClaimSessionID` (`provider/internal/provider/provider.go:619`,
+`provider/internal/provider/identity.go:85`), and every binding lookup answers
+when that field equals the requested name
+(`provider/internal/provider/stores.go:150`,
+`provider/internal/provider/binding.go:387`). That lets gc address a running
+session by its session bead id without a live label scan. The claimed-ID match
+applies only when the binding has a recorded claim: a legacy binding, or one
+started without `GC_SESSION_ID`, carries no `ClaimSessionID` and resolves only
+by its primary name and aliases; an empty claim id matches no non-empty name.
+`ListRunning(prefix)` does not match claimed session IDs; it matches primary
+names and aliases only. `IsRunning` is true when the name is the primary
+binding, an alias, or the claimed session ID of any live primary binding that
+answers to it.
 `ListRunning(prefix)` emits a live primary name when it matches the prefix,
 plus each matching alias when the prefix is non-empty, sorted and deduped. This
 is what lets gc's rig-qualified probes (`is-running

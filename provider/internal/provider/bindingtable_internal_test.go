@@ -256,3 +256,42 @@ func TestBindingTableLooksUpClaimSessionID(t *testing.T) {
 		})
 	}
 }
+
+// TestBindingTableEmptyClaimSessionIDDoesNotMatchEmptyName pins that a record
+// with no claimed session id never answers to the empty name: an empty claim
+// is absence, not a match for Lookup("") or matchesName(record, "").
+func TestBindingTableEmptyClaimSessionIDDoesNotMatchEmptyName(t *testing.T) {
+	adapters := map[string]func(t *testing.T) (bindingRecords, MetaStore){
+		"memory": func(t *testing.T) (bindingRecords, MetaStore) {
+			return NewMemoryStore(), NewMemoryMetaStore()
+		},
+		"file": func(t *testing.T) (bindingRecords, MetaStore) {
+			return NewFileStore(t.TempDir()), NewFileMetaStore(t.TempDir())
+		},
+		"composite": func(t *testing.T) (bindingRecords, MetaStore) {
+			return newCompositeBindingStore(NewMemoryStore(), NewFileStore(t.TempDir())),
+				newCompositeMetaStore(NewMemoryMetaStore(), NewFileMetaStore(t.TempDir()))
+		},
+	}
+	for kind, mk := range adapters {
+		t.Run(kind, func(t *testing.T) {
+			recs, meta := mk(t)
+			table := newBindingTable(recs, meta)
+			a := fullBinding("a")
+			a.ClaimSessionID = ""
+			if err := table.Write(a.Name, a); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			got, err := table.Lookup("")
+			if err != nil {
+				t.Fatalf("Lookup(\"\"): %v", err)
+			}
+			if len(got) != 0 {
+				t.Errorf("Lookup(\"\") = %+v; want no records for an empty claim session id", got)
+			}
+			if matchesName(a, "") {
+				t.Error("matchesName(record with empty claim session id, \"\") = true, want false")
+			}
+		})
+	}
+}
