@@ -329,6 +329,7 @@ sh pack/tests/check-docs.sh       # runs the sh fences of the operator docs
 | `check-doctor-rex-version.sh` | The doctor check fails on an older rex CLI and passes on an equal or newer one. |
 | `check-trace-stats.sh` | `scripts/provider-trace-stats.sh` prints the golden table. It skips with no `jq`. |
 | `check-ci.sh` | `scripts/docs-only.sh` accepts only documentation paths, and `scripts/ci-timings.sh` computes p50 and p90 from job durations. Neither needs the network. |
+| `check-worktree-reaper.sh` | `scripts/worktree-reaper.sh` proves shipped work through ancestor, rebase (cherry), content and merged-PR evidence, and removes only proven clean worktrees. |
 | `check-conformance.sh` | Conformance exits 0 on a real provider and non-zero on a failing one. |
 | `check-release.sh`, `check-release-version.sh` | The release gate accepts only `v<[pack] version>` and the workflow runs it. |
 | `check-mark-released.sh` | `pack/mark-released.sh` refuses a missing, draft or prerelease tag, rewrites only the README release block, and is idempotent. It never tags or publishes. |
@@ -367,6 +368,21 @@ make hooks           # enable the versioned git hooks in .githooks
 Go 1.27 or newer builds the provider. `make hooks` sets `core.hooksPath=.githooks`. The pre-commit hook runs `golangci-lint` on the staged Go files and blocks the commit on findings.
 
 The linter set is pinned in `provider/.golangci.yml` (`errcheck`, `govet`, `ineffassign`, `staticcheck`, `unused`). Run the whole module by hand from `provider/` with `golangci-lint run ./...`.
+
+### Worktree reaper
+
+Per-bead worktrees live under the git-ignored `worktrees/` directory.
+`scripts/worktree-reaper.sh` resolves each worktree's bead and removes only
+clean, closed-bead worktrees whose work is proven shipped: HEAD is an ancestor
+of `origin/main`, every commit is patch-equivalent (rebase), every changed
+path has the same blob on `origin/main` (squash), or a merged PR names the
+worktree branch, the bead id, or the bead's recorded `gc.pr_url`. Everything
+else is listed and kept. Dry-run by default.
+
+```sh
+scripts/worktree-reaper.sh            # print the plan
+scripts/worktree-reaper.sh --apply    # remove the proven-shipped worktrees
+```
 
 ## Documentation
 
