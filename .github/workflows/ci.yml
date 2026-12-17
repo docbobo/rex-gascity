@@ -38,7 +38,7 @@ jobs:
       # provider/go.mod: this repository has no dependencies, and a Go toolchain
       # bump is the only change that may invalidate the cache.
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: provider/go.mod
           cache: true
@@ -116,7 +116,7 @@ jobs:
 
       - name: Set up Go
         if: steps.docs.outputs.docs_only != 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: provider/go.mod
           cache: true
