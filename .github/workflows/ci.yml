@@ -136,7 +136,7 @@ jobs:
         if: steps.docs.outputs.docs_only != 'true'
         uses: golangci/golangci-lint-action@v8
         with:
-          version: v2.15.0
+          version: v2.16.0
           working-directory: provider
 
       - name: Build the provider
