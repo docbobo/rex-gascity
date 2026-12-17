@@ -384,7 +384,7 @@ func (b *Binder) liveOnly(ctx context.Context, vr viewReader, bd Binding) (Bindi
 // addresses a running session by that id, so a record that answered only to
 // its launch name would force every read into a live label scan.
 func matchesName(bd Binding, name SessionName) bool {
-	return bd.Name == name || slices.Contains(bd.Aliases, name) || bd.ClaimSessionID == string(name)
+	return bd.Name == name || slices.Contains(bd.Aliases, name) || (bd.ClaimSessionID != "" && bd.ClaimSessionID == string(name))
 }
 
 // revalidate checks a stored binding against the live Rex session view. A
