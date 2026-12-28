@@ -57,6 +57,16 @@ func (r *recordingProvider) StartNew(_ context.Context, name string, cfg provide
 	return nil
 }
 
+func (r *recordingProvider) Provision(_ context.Context, name string, cfg provider.Config) error {
+	r.record("Provision", name, cfg)
+	return nil
+}
+
+func (r *recordingProvider) Launch(_ context.Context, name string, cfg provider.Config) error {
+	r.record("Launch", name, cfg)
+	return nil
+}
+
 func (r *recordingProvider) Stop(_ context.Context, name string) error {
 	r.record("Stop", name)
 	return nil

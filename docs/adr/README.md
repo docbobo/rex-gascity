@@ -81,3 +81,4 @@ live in the `AGENTS.md` files.
 | [0049](0049-optimise-the-runtime-shim-warm-path-in-place.md) | Optimise the runtime shim warm path in place | Accepted |
 | [0050](0050-the-listener-document-carries-clients-and-program-status.md) | The listener document carries clients and program status | Proposed |
 | [0051](0051-worktree-reaping-proves-shipped-work-by-content-and-merged-pr-evidence.md) | Worktree reaping proves shipped work by content and merged-PR evidence | Proposed |
+| [0052](0052-split-launch.md) | Let gc queue the first turn after startup dialogs | Proposed |

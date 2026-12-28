@@ -94,7 +94,7 @@ func TestStartWithoutEnvUnderNameLockResolvesStaleRecordToLivePane(t *testing.T)
 
 	lockCtx := withLockOperation(ctx)
 	err := p.withNameLock(lockCtx, SessionName(name), func() error {
-		_, err := p.start(lockCtx, name, Config{Argv: []string{"claude"}})
+		_, err := p.start(lockCtx, name, Config{Argv: []string{"claude"}}, weldedStart)
 		return err
 	})
 	if err != nil {

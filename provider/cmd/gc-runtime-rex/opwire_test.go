@@ -44,31 +44,34 @@ func matrixCases() []matrixCase {
 		stdout: "{\"outcome\":\"gone\",\"detail\":\"pane gone\"}\n",
 		stderr: "gone: pane gone\n",
 	}
-	return []matrixCase{
-		{
-			op:    "start",
+	var cases []matrixCase
+	for _, op := range []string{"start", "provision", "launch"} {
+		cases = append(cases, matrixCase{
+			op:    op,
 			probe: provider.ErrFreshCollision,
 			want: wantWire{
 				code:   exitFreshCollision,
-				stderr: "gc-runtime-rex: start: session \"rex-dog\" already exists (fresh_only)\n",
+				stderr: "gc-runtime-rex: " + op + ": session \"rex-dog\" already exists (fresh_only)\n",
 			},
 		},
-		{
-			op:    "start",
-			probe: rex.ErrUnavailable,
-			want: wantWire{
-				code:   exitTempFail,
-				stderr: fmt.Sprintf("gc-runtime-rex: start: matrix: %v\n", rex.ErrUnavailable),
+			matrixCase{
+				op:    op,
+				probe: rex.ErrUnavailable,
+				want: wantWire{
+					code:   exitTempFail,
+					stderr: fmt.Sprintf("gc-runtime-rex: %s: matrix: %v\n", op, rex.ErrUnavailable),
+				},
 			},
-		},
-		{
-			op:    "start",
-			probe: provider.ErrAlreadyRunning,
-			want: wantWire{
-				code:   exitFail,
-				stderr: "gc-runtime-rex: start: session \"rex-dog\" already running\n",
-			},
-		},
+			matrixCase{
+				op:    op,
+				probe: provider.ErrAlreadyRunning,
+				want: wantWire{
+					code:   exitFail,
+					stderr: "gc-runtime-rex: " + op + ": session \"rex-dog\" already running\n",
+				},
+			})
+	}
+	return append(cases, []matrixCase{
 		{
 			op:    "peek",
 			probe: provider.ErrNoScreen,
@@ -89,7 +92,7 @@ func matrixCases() []matrixCase {
 		{op: "send-keys", probe: inputOutcomeProbe, want: inputOutcome},
 		{op: "interrupt", probe: inputOutcomeProbe, want: inputOutcome},
 		{op: "clear-scrollback", probe: inputOutcomeProbe, want: inputOutcome},
-	}
+	}...)
 }
 
 // assertWire renders probe through op's row table and asserts the exact wire

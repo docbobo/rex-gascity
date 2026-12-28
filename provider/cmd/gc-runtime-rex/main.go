@@ -40,7 +40,7 @@ const (
 )
 
 // handshake is the protocol op's reply. It declares only what is implemented:
-// no proc.exec, proc.provision, proc.stream or tty.attach, and no fs.host.
+// no proc.exec, proc.stream or tty.attach, and no fs.host.
 // locality=local states the deployment fact that Rex boxes run on the
 // controller host under the same user (local spool and unix socket). It is
 // false behind a tunnel to a remote server; see docs/rex-provider.md.
@@ -58,7 +58,7 @@ const (
 // has no input-outcome vocabulary and ignores the token, so 80 stays a plain
 // error there — the same answer it gives an undeclared pack.
 func handshake() string {
-	return `{"version":0,"locality":"local","capabilities":["report-attachment","report-activity","idle-boundary","carrier.ops","input-outcome","observe.v1","city-scoped"]}`
+	return `{"version":0,"locality":"local","capabilities":["report-attachment","report-activity","idle-boundary","carrier.ops","input-outcome","observe.v1","city-scoped","proc.provision","proc.launch"]}`
 }
 
 // buildVersion is the version the `version` op reports. A pack build may set
@@ -271,7 +271,6 @@ type opSpec struct {
 // other unrecognized op also exits 2.
 var unimplemented = map[string]bool{
 	"exec":          true,
-	"provision":     true,
 	"watch-startup": true,
 }
 
@@ -285,6 +284,8 @@ var keyedOps = map[string]bool{
 
 var ops = map[string]opSpec{
 	"start":             {1, "start <name>", "StartNew", opStart},
+	"provision":         {1, "provision <name>", "Provision", startHandler(rppProvider.Provision)},
+	"launch":            {1, "launch <name>", "Launch", startHandler(rppProvider.Launch)},
 	"stop":              {1, "stop <name>", "Stop", opStop},
 	"attach":            {1, "attach <name>", "", opAttach},
 	"is-running":        {1, "is-running <name>", "IsRunning", opIsRunning},
@@ -479,38 +480,42 @@ func seedProcessNames(cfg *startConfig) {
 	cfg.Env["GT_PROCESS_NAMES"] = strings.Join(names, ",")
 }
 
-func opStart(ctx context.Context, p rppProvider, args []string, stdin io.Reader, _ io.Writer) error {
-	name := args[0]
-	raw, err := io.ReadAll(stdin)
-	if err != nil {
-		return fmt.Errorf("read config: %w", err)
+var opStart = startHandler(rppProvider.StartNew)
+
+// The three lifecycle operations share the start wire format.
+func startHandler(call func(rppProvider, context.Context, string, provider.Config) error) func(context.Context, rppProvider, []string, io.Reader, io.Writer) error {
+	return func(ctx context.Context, p rppProvider, args []string, stdin io.Reader, _ io.Writer) error {
+		name := args[0]
+		raw, err := io.ReadAll(stdin)
+		if err != nil {
+			return fmt.Errorf("read config: %w", err)
+		}
+		var cfg startConfig
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return errors.New("parse start config: empty stdin")
+		}
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return fmt.Errorf("parse config: %w", err)
+		}
+		seedProcessNames(&cfg)
+		return call(p, ctx, name, provider.Config{
+			Argv:               launch.CommandArgv(cfg.Command),
+			WorkDir:            cfg.WorkDir,
+			Env:                cfg.Env,
+			PreStart:           cfg.PreStart,
+			Nudge:              cfg.Nudge,
+			Lifecycle:          cfg.Lifecycle,
+			PackOverlayDirs:    cfg.PackOverlayDirs,
+			SessionSetup:       cfg.SessionSetup,
+			SessionSetupScript: cfg.SessionSetupScript,
+			SessionLive:        cfg.SessionLive,
+			OverlayDir:         cfg.OverlayDir,
+			CopyFiles:          cfg.CopyFiles,
+			FreshOnly:          cfg.FreshOnly,
+			ReadyPromptPrefix:  cfg.ReadyPromptPrefix,
+			ReadyDelayMS:       cfg.ReadyDelayMS,
+		})
 	}
-	var cfg startConfig
-	if len(bytes.TrimSpace(raw)) == 0 {
-		return errors.New("parse start config: empty stdin")
-	}
-	if err := json.Unmarshal(raw, &cfg); err != nil {
-		return fmt.Errorf("parse config: %w", err)
-	}
-	seedProcessNames(&cfg)
-	err = p.StartNew(ctx, name, provider.Config{
-		Argv:               launch.CommandArgv(cfg.Command),
-		WorkDir:            cfg.WorkDir,
-		Env:                cfg.Env,
-		PreStart:           cfg.PreStart,
-		Nudge:              cfg.Nudge,
-		Lifecycle:          cfg.Lifecycle,
-		PackOverlayDirs:    cfg.PackOverlayDirs,
-		SessionSetup:       cfg.SessionSetup,
-		SessionSetupScript: cfg.SessionSetupScript,
-		SessionLive:        cfg.SessionLive,
-		OverlayDir:         cfg.OverlayDir,
-		CopyFiles:          cfg.CopyFiles,
-		FreshOnly:          cfg.FreshOnly,
-		ReadyPromptPrefix:  cfg.ReadyPromptPrefix,
-		ReadyDelayMS:       cfg.ReadyDelayMS,
-	})
-	return err
 }
 
 func opStop(ctx context.Context, p rppProvider, args []string, _ io.Reader, _ io.Writer) error {

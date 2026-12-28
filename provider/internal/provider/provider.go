@@ -428,10 +428,34 @@ func (p *Provider) Binding(name string) (Binding, bool, error) {
 // ErrAlreadyRunning. The startup nudge is delivered after the locks are
 // released, so its bounded readiness wait cannot stall other starts or stops.
 func (p *Provider) StartNew(ctx context.Context, name string, cfg Config) error {
+	return p.startPhase(ctx, name, cfg, weldedStart)
+}
+
+type startPhase uint8
+
+const (
+	weldedStart startPhase = iota
+	provisionOnly
+	launchOnly
+)
+
+// Provision prepares the local work directory. There is no per-agent Rex
+// process or binding until Launch. The controller supplies the config again.
+func (p *Provider) Provision(ctx context.Context, name string, cfg Config) error {
+	return p.startPhase(ctx, name, cfg, provisionOnly)
+}
+
+// Launch starts the agent in the prepared directory. gc owns the first turn
+// on this path and queues it after handling interactive startup dialogs.
+func (p *Provider) Launch(ctx context.Context, name string, cfg Config) error {
+	return p.startPhase(ctx, name, cfg, launchOnly)
+}
+
+func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phase startPhase) error {
 	ctx = withLockOperation(ctx)
 	var launch startResult
 	err := p.withNameLock(ctx, SessionName(name), func() error {
-		if cfg.FreshOnly {
+		if cfg.FreshOnly && phase != launchOnly {
 			// fresh_only refuses a name any record holds, live or dead, and
 			// never recycles or reuses it (herdr-core _check_name,
 			// herdrcore/lifecycle.py:755-756). A stale binding is a record, and
@@ -447,27 +471,83 @@ func (p *Provider) StartNew(ctx context.Context, name string, cfg Config) error 
 		}
 		// Start is a mutating path, so its liveness pre-check reads live: a
 		// stale "not running" would launch a second process into the same name.
-		running, err := p.isRunningLive(ctx, name)
+		var (
+			launchTarget Binding
+			running      bool
+			err          error
+		)
+		if phase == launchOnly {
+			// Resolve with the same projected env p.start uses. A stale
+			// stored address misses isRunningLive even though config-derived
+			// labels still find the live pane.
+			resolveEnv := startResolveEnv(cfg)
+			launchTarget, running, err = p.binder.Resolve(ctx, ResolveRequest{
+				Name: SessionName(name), StartEnv: resolveEnv, Mode: ResolveFresh,
+			})
+		} else {
+			running, err = p.isRunningLive(ctx, name)
+		}
 		if err != nil {
 			return err
 		}
 		if cfg.FreshOnly && running {
 			return fmt.Errorf("%w: %s", ErrFreshCollision, name)
 		}
-		if running {
+		if running && phase != launchOnly {
 			return fmt.Errorf("%w: %s", ErrAlreadyRunning, name)
 		}
+		if phase == provisionOnly {
+			plan, _ := p.startPlan(name, &cfg)
+			return p.prepareWorkDir(ctx, plan, cfg)
+		}
+		if phase == launchOnly {
+			if err := p.requireWorkDir(cfg.WorkDir); err != nil {
+				return err
+			}
+			if running {
+				bd := launchTarget
+				// A relaunch must not stop another name through an alias.
+				if bd.Name != SessionName(name) {
+					return fmt.Errorf("%w: %s", ErrAlreadyRunning, name)
+				}
+				// stop clears the old pane's metadata. Carry only the launch
+				// fence that gc leaves unchanged on warm starts (RPP-PROVISION-005).
+				env := make(map[string]string, len(cfg.Env)+3)
+				for k, v := range cfg.Env {
+					env[k] = v
+				}
+				for _, key := range []string{"GC_RUNTIME_EPOCH", "GC_CONTINUATION_EPOCH", "GC_INSTANCE_TOKEN"} {
+					if env[key] != "" {
+						continue
+					}
+					v, found, err := p.metaGet(bd.Name, key)
+					if err != nil {
+						return err
+					}
+					if found && v != "" {
+						env[key] = v
+					}
+				}
+				cfg.Env = env
+				if err := p.stop(ctx, name); err != nil {
+					return err
+				}
+			}
+		}
 		var startErr error
-		launch, startErr = p.start(ctx, name, cfg)
+		launch, startErr = p.start(ctx, name, cfg, phase)
 		return startErr
 	})
-	if err != nil {
+	if err != nil || phase == provisionOnly {
 		return err
 	}
 	if err := p.failIfAgentEnded(ctx, name, launch, cfg); err != nil {
 		return err
 	}
 	p.runSessionSetup(ctx, name, launch, cfg)
+	if phase == launchOnly {
+		return nil
+	}
 	return p.deliverStartupNudge(ctx, name, launch, cfg)
 }
 
@@ -513,7 +593,7 @@ type startResult struct {
 	env map[string]string
 }
 
-func (p *Provider) start(ctx context.Context, name string, cfg Config) (startResult, error) {
+func (p *Provider) start(ctx context.Context, name string, cfg Config, phase startPhase) (startResult, error) {
 	n := SessionName(name)
 	plan, attempt := p.startPlan(name, &cfg)
 
@@ -531,8 +611,10 @@ func (p *Provider) start(ctx context.Context, name string, cfg Config) (startRes
 		return startResult{}, err
 	}
 
-	if err := p.prepareWorkDir(ctx, plan, cfg); err != nil {
-		return startResult{}, err
+	if phase == weldedStart {
+		if err := p.prepareWorkDir(ctx, plan, cfg); err != nil {
+			return startResult{}, err
+		}
 	}
 
 	// Seed identity, launch the pane, and record it or roll back. launchPane

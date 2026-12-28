@@ -16,6 +16,8 @@ type opFixture struct {
 
 var opFixtures = map[string]opFixture{
 	"start":             {[]string{"s"}, `{"command":"sleep 300"}`},
+	"provision":         {[]string{"s"}, `{"command":"sleep 300"}`},
+	"launch":            {[]string{"s"}, `{"command":"sleep 300"}`},
 	"stop":              {[]string{"s"}, ""},
 	"attach":            {[]string{"s"}, ""},
 	"is-running":        {[]string{"s"}, ""},

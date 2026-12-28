@@ -288,6 +288,7 @@ Operations — 18 rows:
 | `is-attached` | `script is-attached <name>` | — | `true` or `false` |
 | `exec` | `script exec <name>` | command | combined output (op exit == command exit) |
 | `provision` | `script provision <name>` | JSON config | — |
+| `launch` | `script launch <name>` | JSON config | —; exit 73 for a `fresh_only` collision |
 | `server-stop` | `script server-stop` | — | — |
 
 `server-stop` stops only a server the city owns. The ownership record
@@ -319,7 +320,7 @@ request/response `exec` connection cannot carry a stream.
 Handshake (`protocol` op):
 
 ```json
-{"version": 0, "locality": "local", "capabilities": ["report-attachment", "report-activity", "idle-boundary", "carrier.ops", "input-outcome", "observe.v1", "city-scoped"]}
+{"version": 0, "locality": "local", "capabilities": ["report-attachment", "report-activity", "idle-boundary", "carrier.ops", "input-outcome", "observe.v1", "city-scoped", "proc.provision", "proc.launch"]}
 ```
 
 `locality` is not in the 1.5.1 baseline, and a baseline gc drops it. Our
@@ -352,6 +353,13 @@ The pinned baseline has exactly **six** capability strings
 | `proc.provision` | implements `provision` (box without agent); requires `proc.exec` |
 | `proc.stream` | reserved: the persistent bidirectional `stream` op |
 | `tty.attach` | reserved: the interactive PTY `attach` connection op |
+
+**Version-qualified extension at gc `8c18b46cb` — split launch (ADR-0052).**
+Upstream commit `8c18b46cb` adds the split-launch operation. `proc.provision`
+stages the local work directory and runs pre-start hooks without launching an
+agent; `proc.launch` starts or replaces the agent without typing, and gc
+queues the first turn after dialog handling. Our handshake declares both, and
+gc 1.5.1 ignores them as unknown capabilities.
 
 **Not in the pinned baseline — declare only alongside the behavior it gates.**
 Earlier drafts of the provider plan used
@@ -831,8 +839,8 @@ and ADR-0014 (D3, D4).
   the behavior they gate (`idle` in GCREX-63; the five carrier ops and typed
   exit 80 in GCREX-70) — and `"locality":"local"`. The locality states that
   the Rex server is local to the controller host and is false behind a remote
-  tunnel. `proc.exec`/`proc.provision`
-  are not declared because `exec`/`provision` stay unimplemented (exit 2).
+  tunnel. `proc.exec` remains unimplemented (exit 2). `proc.provision` pairs
+  with `proc.launch` rather than running tmux via `exec`.
 - **No city in an RPP invocation (resolved, GCREX-17; pilot GCREX-6).** RPP
   carries only the op and session name, and the exec runtime provider passes the
   caller's environment through unchanged, so `GC_REX_CITY`, `GC_CITY_PATH` and

@@ -85,7 +85,7 @@ const dog = "Indigo--dog-1"
 func TestProtocolHandshake(t *testing.T) {
 	h, _ := newHarness(t)
 	r := h.must("", "protocol")
-	want := `{"version":0,"locality":"local","capabilities":["report-attachment","report-activity","idle-boundary","carrier.ops","input-outcome","observe.v1","city-scoped"]}` + "\n"
+	want := `{"version":0,"locality":"local","capabilities":["report-attachment","report-activity","idle-boundary","carrier.ops","input-outcome","observe.v1","city-scoped","proc.provision","proc.launch"]}` + "\n"
 	if r.stdout != want {
 		t.Fatalf("stdout = %q, want %q", r.stdout, want)
 	}
@@ -109,7 +109,7 @@ func TestProtocolHandshake(t *testing.T) {
 	for _, c := range hs["capabilities"].([]any) {
 		caps = append(caps, c.(string))
 	}
-	if !slices.Equal(caps, []string{"report-attachment", "report-activity", "idle-boundary", "carrier.ops", "input-outcome", "observe.v1", "city-scoped"}) {
+	if !slices.Equal(caps, []string{"report-attachment", "report-activity", "idle-boundary", "carrier.ops", "input-outcome", "observe.v1", "city-scoped", "proc.provision", "proc.launch"}) {
 		t.Errorf("capabilities = %v", caps)
 	}
 }
@@ -192,7 +192,6 @@ func TestUnknownAndUnimplementedOps(t *testing.T) {
 	for _, args := range [][]string{
 		{"nosuchop", dog},
 		{"exec", dog},
-		{"provision", dog},
 		{"watch-startup", dog},
 		{},
 	} {
@@ -206,7 +205,7 @@ func TestUnknownAndUnimplementedOps(t *testing.T) {
 func TestMissingNameIsFailure(t *testing.T) {
 	h, _ := newHarness(t)
 	for _, args := range [][]string{
-		{"start"}, {"stop"}, {"is-running"}, {"interrupt"}, {"nudge"},
+		{"start"}, {"provision"}, {"launch"}, {"stop"}, {"is-running"}, {"interrupt"}, {"nudge"},
 		{"send-keys"}, {"clear-scrollback"}, {"process-alive"}, {"peek"},
 		{"get-last-activity"}, {"is-attached"},
 		{"set-meta"}, {"get-meta"}, {"remove-meta"},
