@@ -428,10 +428,34 @@ func (p *Provider) Binding(name string) (Binding, bool, error) {
 // ErrAlreadyRunning. The startup nudge is delivered after the locks are
 // released, so its bounded readiness wait cannot stall other starts or stops.
 func (p *Provider) StartNew(ctx context.Context, name string, cfg Config) error {
+	return p.startPhase(ctx, name, cfg, weldedStart)
+}
+
+type startPhase uint8
+
+const (
+	weldedStart startPhase = iota
+	provisionOnly
+	launchOnly
+)
+
+// Provision prepares the local work directory. There is no per-agent Rex
+// process or binding until Launch. The controller supplies the config again.
+func (p *Provider) Provision(ctx context.Context, name string, cfg Config) error {
+	return p.startPhase(ctx, name, cfg, provisionOnly)
+}
+
+// Launch starts the agent in the prepared directory. gc owns the first turn
+// on this path and queues it after handling interactive startup dialogs.
+func (p *Provider) Launch(ctx context.Context, name string, cfg Config) error {
+	return p.startPhase(ctx, name, cfg, launchOnly)
+}
+
+func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phase startPhase) error {
 	ctx = withLockOperation(ctx)
 	var launch startResult
 	err := p.withNameLock(ctx, SessionName(name), func() error {
-		if cfg.FreshOnly {
+		if cfg.FreshOnly && phase != launchOnly {
 			// fresh_only refuses a name any record holds, live or dead, and
 			// never recycles or reuses it (herdr-core _check_name,
 			// herdrcore/lifecycle.py:755-756). A stale binding is a record, and
@@ -454,20 +478,45 @@ func (p *Provider) StartNew(ctx context.Context, name string, cfg Config) error 
 		if cfg.FreshOnly && running {
 			return fmt.Errorf("%w: %s", ErrFreshCollision, name)
 		}
-		if running {
+		if running && phase != launchOnly {
 			return fmt.Errorf("%w: %s", ErrAlreadyRunning, name)
 		}
+		if phase == provisionOnly {
+			plan, _ := p.startPlan(name, &cfg)
+			return p.prepareWorkDir(ctx, plan, cfg)
+		}
+		if phase == launchOnly {
+			if err := p.requireWorkDir(cfg.WorkDir); err != nil {
+				return err
+			}
+			if running {
+				// A relaunch must not stop another name through an alias.
+				bd, ok, err := p.binder.Resolve(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh})
+				if err != nil {
+					return err
+				}
+				if !ok || bd.Name != SessionName(name) {
+					return fmt.Errorf("%w: %s", ErrAlreadyRunning, name)
+				}
+				if err := p.stop(ctx, name); err != nil {
+					return err
+				}
+			}
+		}
 		var startErr error
-		launch, startErr = p.start(ctx, name, cfg)
+		launch, startErr = p.start(ctx, name, cfg, phase)
 		return startErr
 	})
-	if err != nil {
+	if err != nil || phase == provisionOnly {
 		return err
 	}
 	if err := p.failIfAgentEnded(ctx, name, launch, cfg); err != nil {
 		return err
 	}
 	p.runSessionSetup(ctx, name, launch, cfg)
+	if phase == launchOnly {
+		return nil
+	}
 	return p.deliverStartupNudge(ctx, name, launch, cfg)
 }
 
@@ -513,7 +562,7 @@ type startResult struct {
 	env map[string]string
 }
 
-func (p *Provider) start(ctx context.Context, name string, cfg Config) (startResult, error) {
+func (p *Provider) start(ctx context.Context, name string, cfg Config, phase startPhase) (startResult, error) {
 	n := SessionName(name)
 	plan, attempt := p.startPlan(name, &cfg)
 
@@ -531,8 +580,10 @@ func (p *Provider) start(ctx context.Context, name string, cfg Config) (startRes
 		return startResult{}, err
 	}
 
-	if err := p.prepareWorkDir(ctx, plan, cfg); err != nil {
-		return startResult{}, err
+	if phase == weldedStart {
+		if err := p.prepareWorkDir(ctx, plan, cfg); err != nil {
+			return startResult{}, err
+		}
 	}
 
 	// Seed identity, launch the pane, and record it or roll back. launchPane

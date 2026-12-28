@@ -63,19 +63,23 @@ var inputOutcomeRows = []opErrorRow{
 	asRow(inputOutcomeProbe, exitInputOutcome, emitInputOutcome),
 }
 
+var startRows = []opErrorRow{
+	isRow(provider.ErrFreshCollision, exitFreshCollision, emitFormat(func(c wireContext, _ error) string {
+		return fmt.Sprintf("session %q already exists (fresh_only)", c.session)
+	})),
+	isRow(rex.ErrUnavailable, exitTempFail, emitErrorText),
+	isRow(provider.ErrAlreadyRunning, exitFail, emitFormat(func(c wireContext, _ error) string {
+		return fmt.Sprintf("session %q already running", c.session)
+	})),
+}
+
 // opErrors declares every non-default wire result per op. A nil entry states
 // that the op answers only the default row; the matrix test requires one entry
 // per op in ops, so a new op cannot ship without a decision.
 var opErrors = map[string][]opErrorRow{
-	"start": {
-		isRow(provider.ErrFreshCollision, exitFreshCollision, emitFormat(func(c wireContext, _ error) string {
-			return fmt.Sprintf("session %q already exists (fresh_only)", c.session)
-		})),
-		isRow(rex.ErrUnavailable, exitTempFail, emitErrorText),
-		isRow(provider.ErrAlreadyRunning, exitFail, emitFormat(func(c wireContext, _ error) string {
-			return fmt.Sprintf("session %q already running", c.session)
-		})),
-	},
+	"start":     startRows,
+	"provision": startRows,
+	"launch":    startRows,
 	"peek": {
 		isRow(provider.ErrNoScreen, exitNoScreen, emitFormat(func(c wireContext, _ error) string {
 			return fmt.Sprintf("no screen for '%s'", c.session)

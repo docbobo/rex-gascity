@@ -12,6 +12,8 @@ import (
 // recordingProvider to see which provider call a request turns into.
 type rppProvider interface {
 	StartNew(ctx context.Context, name string, cfg provider.Config) error
+	Provision(ctx context.Context, name string, cfg provider.Config) error
+	Launch(ctx context.Context, name string, cfg provider.Config) error
 	Stop(ctx context.Context, name string) error
 	IsRunning(ctx context.Context, name string) (bool, error)
 	Interrupt(ctx context.Context, name string) error
