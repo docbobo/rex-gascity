@@ -915,7 +915,9 @@ On controllers supporting `proc.provision` plus `proc.launch`, `provision`
 stages the directory and runs `pre_start`. `launch` creates the pane and
 runs session setup without replaying preparation or typing the seed. A
 `fresh_only` launch refuses a running agent (exit 73); a warm relaunch
-replaces it. gc handles dialogs and queues the first turn via `nudge`.
+replaces it. On warm replacement, omitted or empty instance tokens and
+runtime or continuation epochs keep their previous values. Nonempty
+values replace them. gc handles dialogs and queues the first turn via `nudge`.
 The legacy startup timing file below is not a delivery receipt on this path.
 
 For legacy `start` the exec script owns the startup seed (`nudge`). gc's exec

@@ -11,7 +11,7 @@ import (
 
 func TestSplitLaunchFreshCollisionAndReplacement(t *testing.T) {
 	h, _ := newHarness(t)
-	const cfg = `{"command":"sleep 300","fresh_only":true,"env":{"GC_SESSION_ID":"one"}}`
+	const cfg = `{"command":"sleep 300","fresh_only":true,"env":{"GC_SESSION_ID":"one","GC_INSTANCE_TOKEN":"t1","GC_RUNTIME_EPOCH":"3","GC_CONTINUATION_EPOCH":"4"}}`
 	h.must(cfg, "provision", dog)
 	h.must(cfg, "launch", dog)
 	for _, op := range []string{"provision", "launch"} {
@@ -20,7 +20,12 @@ func TestSplitLaunchFreshCollisionAndReplacement(t *testing.T) {
 	if got := h.must("", "get-meta", dog, "GC_SESSION_ID").stdout; got != "one" {
 		t.Fatalf("fresh collision changed identity: %q", got)
 	}
-	h.must(`{"command":"sleep 301","env":{"GC_SESSION_ID":"two"},"pre_start":["exit 1"]}`, "launch", dog)
+	h.must(`{"command":"sleep 301","env":{"GC_SESSION_ID":"two","GC_RUNTIME_EPOCH":"","GC_CONTINUATION_EPOCH":"5"},"pre_start":["exit 1"]}`, "launch", dog)
+	for key, want := range map[string]string{"GC_INSTANCE_TOKEN": "t1", "GC_RUNTIME_EPOCH": "3", "GC_CONTINUATION_EPOCH": "5"} {
+		if got := h.must("", "get-meta", dog, key).stdout; got != want {
+			t.Errorf("warm %s = %q, want %q", key, got, want)
+		}
+	}
 	if got := h.must("", "get-meta", dog, "GC_SESSION_ID").stdout; got != "two" {
 		t.Fatalf("relaunch identity: %q", got)
 	}

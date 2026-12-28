@@ -498,6 +498,25 @@ func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phas
 				if !ok || bd.Name != SessionName(name) {
 					return fmt.Errorf("%w: %s", ErrAlreadyRunning, name)
 				}
+				// stop clears the old pane's metadata. Carry only the launch
+				// fence that gc leaves unchanged on warm starts (RPP-PROVISION-005).
+				env := make(map[string]string, len(cfg.Env)+3)
+				for k, v := range cfg.Env {
+					env[k] = v
+				}
+				for _, key := range []string{"GC_RUNTIME_EPOCH", "GC_CONTINUATION_EPOCH", "GC_INSTANCE_TOKEN"} {
+					if env[key] != "" {
+						continue
+					}
+					v, found, err := p.metaGet(bd.Name, key)
+					if err != nil {
+						return err
+					}
+					if found && v != "" {
+						env[key] = v
+					}
+				}
+				cfg.Env = env
 				if err := p.stop(ctx, name); err != nil {
 					return err
 				}
