@@ -26,6 +26,8 @@ tab and a block.
   session (`docs/rex-provider.md`, Identity Mapping).
 - Starts for one rig serialize, because two agents can race to create the rig
   tab.
+- ADR-0053 (proposed) makes "one tab per rig" the default **Tab rule**, not a
+  fixed mapping: a city's rules may place one rig's agents in several tabs.
 
 ## Alternatives rejected
 
