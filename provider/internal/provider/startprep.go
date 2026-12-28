@@ -43,6 +43,17 @@ func (p *Provider) startPlan(name string, cfg *Config) (launch.Plan, string) {
 	return plan, attempt
 }
 
+// startResolveEnv returns the projected env ResolveFresh uses for a
+// config-derived label scan. ResolveFresh treats nil as no start env and
+// rescans stale record labels instead, so normalize an empty projection.
+func startResolveEnv(cfg Config) map[string]string {
+	env := launch.Project(cfg.Env)
+	if env == nil {
+		return map[string]string{}
+	}
+	return env
+}
+
 // prepareWorkDir readies the work_dir for the launch. It runs four steps in a
 // fixed order and stops at the first error, which it returns as is:
 //

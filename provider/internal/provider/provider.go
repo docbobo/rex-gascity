@@ -471,7 +471,22 @@ func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phas
 		}
 		// Start is a mutating path, so its liveness pre-check reads live: a
 		// stale "not running" would launch a second process into the same name.
-		running, err := p.isRunningLive(ctx, name)
+		var (
+			launchTarget Binding
+			running      bool
+			err          error
+		)
+		if phase == launchOnly {
+			// Resolve with the same projected env p.start uses. A stale
+			// stored address misses isRunningLive even though config-derived
+			// labels still find the live pane.
+			resolveEnv := startResolveEnv(cfg)
+			launchTarget, running, err = p.binder.Resolve(ctx, ResolveRequest{
+				Name: SessionName(name), StartEnv: resolveEnv, Mode: ResolveFresh,
+			})
+		} else {
+			running, err = p.isRunningLive(ctx, name)
+		}
 		if err != nil {
 			return err
 		}
@@ -490,12 +505,9 @@ func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phas
 				return err
 			}
 			if running {
+				bd := launchTarget
 				// A relaunch must not stop another name through an alias.
-				bd, ok, err := p.binder.Resolve(ctx, ResolveRequest{Name: SessionName(name), Mode: ResolveFresh})
-				if err != nil {
-					return err
-				}
-				if !ok || bd.Name != SessionName(name) {
+				if bd.Name != SessionName(name) {
 					return fmt.Errorf("%w: %s", ErrAlreadyRunning, name)
 				}
 				// stop clears the old pane's metadata. Carry only the launch

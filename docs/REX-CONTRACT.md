@@ -350,10 +350,16 @@ The pinned baseline has exactly **six** capability strings
 | `report-attachment` | `is-attached <name>` is called and trusted |
 | `report-activity` | `get-last-activity <name>` is meaningful for idle/health decisions |
 | `proc.exec` | `exec`'s process exit carries the in-box command's exit, disambiguating the overloaded exit 2 |
-| `proc.provision` | stages the local work directory and runs pre-start hooks without launching an agent |
-| `proc.launch` | starts or replaces the agent without typing; gc queues the first turn after dialog handling (ADR-0052) |
+| `proc.provision` | implements `provision` (box without agent); requires `proc.exec` |
 | `proc.stream` | reserved: the persistent bidirectional `stream` op |
 | `tty.attach` | reserved: the interactive PTY `attach` connection op |
+
+**Version-qualified extension at gc `8c18b46cb` — split launch (ADR-0052).**
+Upstream commit `8c18b46cb` adds the split-launch operation. `proc.provision`
+stages the local work directory and runs pre-start hooks without launching an
+agent; `proc.launch` starts or replaces the agent without typing, and gc
+queues the first turn after dialog handling. Our handshake declares both, and
+gc 1.5.1 ignores them as unknown capabilities.
 
 **Not in the pinned baseline — declare only alongside the behavior it gates.**
 Earlier drafts of the provider plan used
