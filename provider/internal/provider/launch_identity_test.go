@@ -10,6 +10,11 @@ import (
 // the legacy labels in tablabel_test.go, and the pane labels and aliases in
 // pane_label_test.go and binding_test.go. The launch-identity module owns the
 // env reads, so one table proves them together.
+//
+// The tab label a start now takes is the embedded tab-rule outcome (ADR-0053),
+// including the ADR-documented move of a non-town name with empty GC_RIG to the
+// town tab. launchIdentity.TabLabel stays the legacy name-derived label for
+// records and windows older builds wrote.
 func TestLaunchIdentity(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -47,7 +52,7 @@ func TestLaunchIdentity(t *testing.T) {
 			name:      "rig name without GC_RIG",
 			sess:      "Indigo--dog-1",
 			env:       map[string]string{},
-			wantTab:   "[rig] Indigo",
+			wantTab:   "[city] my-city",
 			wantPane:  "dog-1",
 			wantTabs:  []string{"Indigo"},
 			wantLPane: "dog-1",
@@ -77,8 +82,12 @@ func TestLaunchIdentity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := newLaunchIdentity(tt.sess, tt.env, "my-city")
-			if got.TabLabel() != tt.wantTab {
-				t.Errorf("TabLabel() = %q, want %q", got.TabLabel(), tt.wantTab)
+			tab, _, err := defaultTabRules().evaluate(tt.env, string(tt.sess), "my-city")
+			if err != nil {
+				t.Fatalf("evaluate default tab rules: %v", err)
+			}
+			if tab != tt.wantTab {
+				t.Errorf("start tab = %q, want %q", tab, tt.wantTab)
 			}
 			if got.PaneLabel() != tt.wantPane {
 				t.Errorf("PaneLabel() = %q, want %q", got.PaneLabel(), tt.wantPane)
