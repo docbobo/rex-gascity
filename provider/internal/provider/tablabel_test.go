@@ -42,9 +42,9 @@ func TestStartTownPaneUsesCityPinLabel(t *testing.T) {
 	}
 }
 
-// TestStartRigPaneUsesRigPrefix starts a rig-qualified name without GC_RIG: the
-// tab is "Rig: " plus the name split.
-func TestStartRigPaneUsesRigPrefix(t *testing.T) {
+// TestStartRigNameWithoutGCRigUsesTownTab starts a rig-qualified name with
+// empty GC_RIG: under ADR-0053 the embedded defaults take the town tab.
+func TestStartRigNameWithoutGCRigUsesTownTab(t *testing.T) {
 	pinCity(t, "")
 	fake := faketest.New()
 	p := New("acme", fake)
@@ -52,8 +52,8 @@ func TestStartRigPaneUsesRigPrefix(t *testing.T) {
 	if err := p.StartNew(context.Background(), "Indigo--dog-1", Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if got := fake.CreatedWindows[0].Label; got != "[rig] Indigo" {
-		t.Errorf("rig tab label = %q, want %q", got, "[rig] Indigo")
+	if got := fake.CreatedWindows[0].Label; got != "[city] Gas City" {
+		t.Errorf("tab label = %q, want %q", got, "[city] Gas City")
 	}
 }
 
@@ -92,7 +92,7 @@ func TestResolveFreshRediscoversPaneUnderRigLabel(t *testing.T) {
 	p := New("acme", fake, WithBindingStore(store))
 	ctx := context.Background()
 
-	if err := p.StartNew(ctx, "Indigo--dog-1", Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(ctx, "Indigo--dog-1", Config{Argv: []string{"claude"}, Env: map[string]string{"GC_RIG": "Indigo"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	if err := store.Drop("Indigo--dog-1"); err != nil {

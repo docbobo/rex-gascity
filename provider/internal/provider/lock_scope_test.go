@@ -158,14 +158,15 @@ func TestDistinctStartsLaunchConcurrently(t *testing.T) {
 	dir := t.TempDir()
 	fake := &barrierLaunchFake{Fake: faketest.New(), open: make(chan struct{})}
 	names := []string{"Indigo--a", "Zephyr--b"}
+	envs := []map[string]string{{"GC_RIG": "Indigo"}, {"GC_RIG": "Zephyr"}}
 	errs := make(chan error, len(names))
 	var wg sync.WaitGroup
-	for _, name := range names {
+	for i, name := range names {
 		p := provider.New("acme", fake, provider.WithNamespace(provider.NewNamespaceForDirs(dir)))
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- p.StartNew(context.Background(), name, provider.Config{Argv: []string{"pi"}})
+			errs <- p.StartNew(context.Background(), name, provider.Config{Argv: []string{"pi"}, Env: envs[i]})
 		}()
 	}
 	wg.Wait()

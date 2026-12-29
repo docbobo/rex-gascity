@@ -18,7 +18,7 @@ func started(t *testing.T) (*faketest.Fake, *provider.Provider) {
 	t.Helper()
 	fake := faketest.New()
 	p := provider.New("acme", fake)
-	if err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{Argv: []string{"claude"}, Env: map[string]string{"GC_RIG": "Indigo"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	// Start now performs a post-launch liveness read; these tests measure the

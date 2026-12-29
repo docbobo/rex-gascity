@@ -353,3 +353,33 @@ func (r tabRule) renderIfMatch(startEnv map[string]string, sessionName, city str
 	}
 	return clampRexLabel(rendered), true
 }
+
+// startTab is the tab label evaluated for one start and whether the winning
+// rule was the catch-all (the town tab, placed first when it is created).
+type startTab struct {
+	label string
+	town  bool
+}
+
+// startTabProcessEnv returns the provider process env keys tab rules read for
+// one start. GC_EXEC_CITY_PATH selects the city root; the start env's
+// GC_CITY_PATH is the fallback during a start.
+func startTabProcessEnv() map[string]string {
+	return map[string]string{"GC_EXEC_CITY_PATH": os.Getenv("GC_EXEC_CITY_PATH")}
+}
+
+// evaluateStartTab loads the city's tab rules fresh for this start, warns once
+// on a load error, and evaluates them with the projected start env, the start
+// name and the city name (the town tab label, falling back to Gas City).
+func (p *Provider) evaluateStartTab(name SessionName, env map[string]string) startTab {
+	rules, err := startTabRules(startTabProcessEnv(), env)
+	if err != nil {
+		p.warnf("start %s: rex.toml: %v; using embedded tab rules", name, err)
+	}
+	city := p.townTab
+	if city == "" {
+		city = townTabFallback
+	}
+	label, town, _ := rules.evaluate(env, string(name), city)
+	return startTab{label: label, town: town}
+}

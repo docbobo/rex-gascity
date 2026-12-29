@@ -188,14 +188,17 @@ func TestStartDerivesPaneLabelFromEnv(t *testing.T) {
 
 func TestStartDerivesTabFromNameWithoutRig(t *testing.T) {
 	ctx := context.Background()
+	for _, k := range []string{"GC_EXEC_CITY_NAME", "GC_EXEC_CITY_PATH", "GC_REX_CITY"} {
+		t.Setenv(k, "")
+	}
 	fake := faketest.New()
 	p := provider.New("acme", fake)
 
 	if err := p.StartNew(ctx, "Indigo--dog-1", provider.Config{Argv: []string{"claude"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if got := fake.CreatedWindows[0].Label; got != "[rig] Indigo" {
-		t.Errorf("tab label = %q, want %q", got, "[rig] Indigo")
+	if got := fake.CreatedWindows[0].Label; got != "[city] Gas City" {
+		t.Errorf("tab label = %q, want the ADR-0053 town catch-all %q", got, "[city] Gas City")
 	}
 	b, _ := mustBinding(t)(p.Binding("Indigo--dog-1"))
 	if len(b.Aliases) != 0 {
