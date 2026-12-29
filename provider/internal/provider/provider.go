@@ -169,6 +169,11 @@ type Provider struct {
 	// label the resolution rungs still accept.
 	townTab string
 
+	// tabRulesRoot is the city root the migration's tagged-labels step reads
+	// rex.toml from for this provider's city. Starts resolve their rules from
+	// the start env instead; empty means the embedded rules.
+	tabRulesRoot string
+
 	bindings BindingTable
 	// bindingRecords is only used while options run; New assembles the one
 	// BindingTable from it and the meta store, and nothing reads this field

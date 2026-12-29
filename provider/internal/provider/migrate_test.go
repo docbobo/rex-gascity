@@ -25,6 +25,7 @@ func migrateBase(t *testing.T) string {
 	t.Setenv("GC_REX_CITY", "")
 	t.Setenv("GC_CITY", "")
 	t.Setenv("GC_CITY_PATH", "")
+	t.Setenv("GC_HOME", t.TempDir())
 	return base
 }
 
@@ -2795,15 +2796,15 @@ func TestMigrateMergeRejectsSymlinkedDestinationOwnershipRecord(t *testing.T) {
 	}
 }
 
-// writeMigrateRexToml writes a city's rex.toml and points GC_CITY_PATH at it
-// for the duration of the test so stepTaggedLabels loads these rules.
-func writeMigrateRexToml(t *testing.T, body string) {
+// writeMigrateRexToml writes a city root holding rex.toml and returns it so
+// the test can give that root to the provider (withTabRulesRoot).
+func writeMigrateRexToml(t *testing.T, body string) string {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, tabRulesFileName), []byte(body), 0o644); err != nil {
 		t.Fatalf("write rex.toml: %v", err)
 	}
-	t.Setenv("GC_CITY_PATH", root)
+	return root
 }
 
 // TestMigrateTaggedLabelsKeepsRuleProducedTab proves the tagged-labels
@@ -2840,9 +2841,9 @@ func TestMigrateTaggedLabelsKeepsRuleProducedTab(t *testing.T) {
 			dir := seedMigrateCity(t, base, "acme", rec)
 			fake := migrateFake("acme")
 			fake.Views[rec.SessionID].Windows[0].Label = tc.tab
-			writeMigrateRexToml(t, tc.toml)
+			root := writeMigrateRexToml(t, tc.toml)
 
-			p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)))
+			p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)), withTabRulesRoot(root))
 			res, err := stepTaggedLabels(context.Background(), p)
 			if err != nil {
 				t.Fatalf("tagged labels: %v", err)
@@ -2899,9 +2900,9 @@ func TestMigrateTaggedLabelsConvertsPreTagLabelsNoRuleCanProduce(t *testing.T) {
 			rec.TabLabel = tc.stored
 			fake.Views[rec.SessionID].Windows[0].Label = tc.stored
 			dir := seedMigrateCity(t, base, "acme", rec)
-			writeMigrateRexToml(t, "[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^crew$'\ntab = \"crew\"\n")
+			root := writeMigrateRexToml(t, "[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^crew$'\ntab = \"crew\"\n")
 
-			p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)))
+			p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)), withTabRulesRoot(root))
 			res, err := stepTaggedLabels(context.Background(), p)
 			if err != nil {
 				t.Fatalf("tagged labels: %v", err)
@@ -2931,9 +2932,9 @@ func TestMigrateTaggedLabelsLoaderErrorFallsBackToDefaults(t *testing.T) {
 	rec := migrateRecord("acme")
 	dir := seedMigrateCity(t, base, "acme", rec)
 	fake := migrateFake("acme")
-	writeMigrateRexToml(t, "[[tab_rule]]\nmatch.env.GC_INSTANCE_TOKEN = 'secret'\ntab = \"crew\"\n")
+	root := writeMigrateRexToml(t, "[[tab_rule]]\nmatch.env.GC_INSTANCE_TOKEN = 'secret'\ntab = \"crew\"\n")
 
-	p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)))
+	p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)), withTabRulesRoot(root))
 	res, err := stepTaggedLabels(context.Background(), p)
 	if err != nil {
 		t.Fatalf("tagged labels: %v", err)
@@ -2959,5 +2960,84 @@ func TestMigrateTaggedLabelsLoaderErrorFallsBackToDefaults(t *testing.T) {
 	}
 	if got := fake.Views[rec.SessionID].Windows[0].Label; got != "[rig] acme" {
 		t.Errorf("window label = %q, want embedded-default conversion [rig] acme", got)
+	}
+}
+
+// TestMigrateCitiesLoadsTabRulesFromEachCityRoot proves the tagged-labels step
+// reads a city's rex.toml from that city's own root, resolved per city, not
+// from one process-wide city path. The two cities declare distinct catch-all
+// tabs; if either city used the other city's rules its stored label would be
+// rewritten to a pre-tag form instead of kept.
+func TestMigrateCitiesLoadsTabRulesFromEachCityRoot(t *testing.T) {
+	base := migrateBase(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	type cityCase struct {
+		city string
+		tab  string
+		root string
+		fake *faketest.Fake
+		rec  Binding
+	}
+	cases := []cityCase{
+		{city: "acme", tab: "crew-acme"},
+		{city: "beta", tab: "crew-beta"},
+	}
+	var registry strings.Builder
+	for i := range cases {
+		c := &cases[i]
+		c.root = t.TempDir()
+		body := fmt.Sprintf("[[tab_rule]]\ntab = %q\n", c.tab)
+		if err := os.WriteFile(filepath.Join(c.root, tabRulesFileName), []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s rex.toml: %v", c.city, err)
+		}
+		fmt.Fprintf(&registry, "[[cities]]\npath = %q\nname = %q\n\n", c.root, c.city)
+		c.rec = migrateRecord(c.city)
+		c.rec.TabLabel = c.tab
+		c.fake = migrateFake(c.city)
+		c.fake.Views[c.rec.SessionID].Windows[0].Label = c.tab
+		seedMigrateCity(t, base, c.city, c.rec)
+	}
+	if err := os.WriteFile(filepath.Join(gcHome, "cities.toml"), []byte(registry.String()), 0o644); err != nil {
+		t.Fatalf("write cities.toml: %v", err)
+	}
+
+	clients := func(city, _ string) (rex.Client, bool) {
+		for i := range cases {
+			if cases[i].city == city {
+				return cases[i].fake, true
+			}
+		}
+		t.Fatalf("unexpected city %q", city)
+		return nil, false
+	}
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	for i := range cases {
+		c := cases[i]
+		cm := cityReport(t, rep, c.city)
+		if cm.To != StateVersion {
+			t.Errorf("%s: To = %d, want %d (manual %v, err %q)", c.city, cm.To, StateVersion, cm.Manual, cm.Err)
+		}
+		if len(cm.Manual) != 0 || cm.Err != "" {
+			t.Errorf("%s: manual = %v, err = %q, want none", c.city, cm.Manual, cm.Err)
+		}
+		if got := c.fake.Views[c.rec.SessionID].Windows[0].Label; got != c.tab {
+			t.Errorf("%s: window label = %q, want rule-produced %q kept", c.city, got, c.tab)
+		}
+		dir := filepath.Join(base, c.city)
+		got, ok := NewFileStore(filepath.Join(dir, "bindings")).Load(c.rec.Name)
+		if !ok {
+			t.Fatalf("%s: read record: not found", c.city)
+		}
+		if got.TabLabel != c.tab {
+			t.Errorf("%s: record tab = %q, want rule-produced %q kept", c.city, got.TabLabel, c.tab)
+		}
+		if got.SessionLabel != "[city] "+c.city {
+			t.Errorf("%s: session label = %q, want canonical", c.city, got.SessionLabel)
+		}
 	}
 }

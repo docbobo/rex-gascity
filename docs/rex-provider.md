@@ -673,7 +673,13 @@ start <name>: rex.toml: <error>; using embedded tab rules
 The migration exemption: the tagged-labels step loads the city's `rex.toml`
 with the same loader and keeps a stored or live tab label that any city rule or
 embedded default can produce; pre-tag labels no rule can produce
-(`__town`, `Rig: <rig>`, the bare rig name) still convert. Match conditions
+(`__town`, `Rig: <rig>`, the bare rig name) still convert. Each migrated
+city's rules come from that city's own root: the step resolves the city name
+through gc's supervisor registry (`$GC_HOME/cities.toml`, default
+`~/.gc/cities.toml`), falling back to `GC_EXEC_CITY_PATH` or
+`GC_CITY_PATH` only when that path names the city (by its basename or the
+process city pin), so one city's rules are never applied to another city in
+the same migration walk. Match conditions
 are ignored for the exemption, conservatively: if any start could have
 rendered the label under a configured rule, the migration must not rename it.
 A load error during migration falls back to the embedded defaults and adds a
@@ -789,7 +795,8 @@ The provider advances a city one ordered step at a time:
    label that names the record's session (or exactly the label the record
    stores); a pane that names another session is a manual step, because copying
    its label into the record would make the Binder accept a pane it rejects.
-   The step loads the city's `rex.toml` with the tab-rules loader and exempts
+   The step loads each city's own `rex.toml` (its root resolved per city;
+   see the migration exemption above) with the tab-rules loader and exempts
    a stored or live tab label that any city rule or embedded default can
    produce (match conditions are ignored, conservatively): such a label is
    already canonical and is not renamed. Pre-tag labels no rule can produce

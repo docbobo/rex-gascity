@@ -94,6 +94,12 @@ type MigrateOptions struct {
 	ProviderOptions []Option
 }
 
+// withTabRulesRoot sets the city root whose rex.toml the migration's
+// tagged-labels step reads. Empty keeps the embedded rules.
+func withTabRulesRoot(root string) Option {
+	return func(p *Provider) { p.tabRulesRoot = root }
+}
+
 // CityStep is one step in a city's plan or result.
 type CityStep struct {
 	Version  int      `json:"version"`
@@ -317,6 +323,9 @@ func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Clie
 	// gc per-op env), so its town tab is the city it is migrating. A town-level
 	// record then gains "[city] <city>" instead of the unpinned fallback.
 	p.townTab = townTabName(city)
+	// Each city loads its own rex.toml; the process env names at most the
+	// current city, not every city the walk advances.
+	p.tabRulesRoot = migrationCityRoot(city)
 
 	applied := make([]CityStep, 0, len(planned))
 	for _, step := range planned {
@@ -1014,7 +1023,7 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 		return res, nil
 	}
 
-	rules, loadErr := loadMigrationTabRules()
+	rules, loadErr := loadTabRules(p.tabRulesRoot)
 	if loadErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf(
 			"rex.toml: %v; using embedded tab rules", loadErr))
@@ -1204,17 +1213,6 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 		}
 	}
 	return res, nil
-}
-
-// loadMigrationTabRules resolves the city root the way start does and loads
-// rex.toml through the one tab-rules loader. A missing file returns the
-// embedded defaults with no error (REQ-006, REQ-007).
-func loadMigrationTabRules() (tabRules, error) {
-	e := env()
-	return loadTabRules(tabRulesCityRoot(
-		map[string]string{"GC_EXEC_CITY_PATH": e.ExecCityPath},
-		map[string]string{"GC_CITY_PATH": e.CityPath},
-	))
 }
 
 // pretagRecordNeeds reports whether a binding record still carries a pre-tag
