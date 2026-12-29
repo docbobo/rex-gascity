@@ -31,7 +31,7 @@ jobs:
     steps:
       - name: Start the job timer
         run: echo "GC_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # cache: true keeps GOMODCACHE and GOCACHE between runs. setup-go keys
       # go.sum and skips caching when that file is absent, so point it at
@@ -84,7 +84,7 @@ jobs:
       - name: Start the job timer
         run: echo "GC_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
