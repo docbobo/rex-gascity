@@ -94,11 +94,11 @@ func (p *Provider) stop(ctx context.Context, name string) error {
 // Start then writes a new one, so the survivor reap finishes first or the pid
 // runs on with no record. A reap error is returned as is. Otherwise relaunch,
 // done and err are resolveStartTarget's.
-func (p *Provider) recycleName(ctx context.Context, n SessionName, cfg Config) (relaunch, done bool, err error) {
+func (p *Provider) recycleName(ctx context.Context, n SessionName, cfg Config, tab *startTab) (relaunch, done bool, err error) {
 	if err := p.reapStartSurvivors(ctx, n); err != nil {
 		return false, false, err
 	}
-	return p.resolveStartTarget(ctx, n, cfg)
+	return p.resolveStartTarget(ctx, n, cfg, tab)
 }
 
 // reapStartSurvivors finishes the cleanup a prior stop or failed launch left
@@ -128,9 +128,9 @@ func (p *Provider) reapStartSurvivors(ctx context.Context, n SessionName) error 
 // idempotent and must return before it stages or launches anything. relaunch
 // reports that a record existed, which launchPane turns into the relaunch
 // handoff.
-func (p *Provider) resolveStartTarget(ctx context.Context, n SessionName, cfg Config) (relaunch, done bool, err error) {
+func (p *Provider) resolveStartTarget(ctx context.Context, n SessionName, cfg Config, tab *startTab) (relaunch, done bool, err error) {
 	old, found, err := p.binder.Resolve(ctx, ResolveRequest{
-		Name: n, StartEnv: cfg.Env, Mode: ResolveFresh,
+		Name: n, StartEnv: cfg.Env, StartTab: tab, Mode: ResolveFresh,
 	})
 	if err != nil {
 		return false, false, err

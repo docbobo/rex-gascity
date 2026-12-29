@@ -21,9 +21,11 @@ func migrateBase(t *testing.T) string {
 	t.Setenv("GC_EXEC_STATE_DIR", base)
 	t.Setenv("GC_REX_STATE_DIR", base)
 	t.Setenv("GC_EXEC_CITY_NAME", "")
+	t.Setenv("GC_EXEC_CITY_PATH", "")
 	t.Setenv("GC_REX_CITY", "")
 	t.Setenv("GC_CITY", "")
 	t.Setenv("GC_CITY_PATH", "")
+	t.Setenv("GC_HOME", t.TempDir())
 	return base
 }
 
@@ -2791,5 +2793,291 @@ func TestMigrateMergeRejectsSymlinkedDestinationOwnershipRecord(t *testing.T) {
 				t.Errorf("bindings left the source before the linked destination record was settled")
 			}
 		})
+	}
+}
+
+// writeMigrateRexToml writes a city root holding rex.toml and returns it so
+// the test can give that root to the provider (withTabRulesRoot).
+func writeMigrateRexToml(t *testing.T, body string) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, tabRulesFileName), []byte(body), 0o644); err != nil {
+		t.Fatalf("write rex.toml: %v", err)
+	}
+	return root
+}
+
+// TestMigrateTaggedLabelsKeepsRuleProducedTab proves the tagged-labels
+// migration leaves a tab label alone when any city rule or embedded default
+// can produce it, on both the binding record and the live window, while still
+// canonicalizing the record's session and pane labels (REQ-009).
+func TestMigrateTaggedLabelsKeepsRuleProducedTab(t *testing.T) {
+	cases := []struct {
+		name string
+		toml string
+		tab  string
+	}{
+		{
+			name: "city rule",
+			toml: "[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^crew$'\ntab = \"crew\"\n",
+			tab:  "crew",
+		},
+		{
+			name: "city catch-all",
+			toml: "[[tab_rule]]\ntab = \"HQ {city}\"\n",
+			tab:  "HQ acme",
+		},
+		{
+			name: "embedded default",
+			toml: "[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^crew$'\ntab = \"crew\"\n",
+			tab:  "[rig] acme",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := migrateBase(t)
+			rec := migrateRecord("acme")
+			rec.TabLabel = tc.tab
+			dir := seedMigrateCity(t, base, "acme", rec)
+			fake := migrateFake("acme")
+			fake.Views[rec.SessionID].Windows[0].Label = tc.tab
+			root := writeMigrateRexToml(t, tc.toml)
+
+			p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)), withTabRulesRoot(root))
+			res, err := stepTaggedLabels(context.Background(), p)
+			if err != nil {
+				t.Fatalf("tagged labels: %v", err)
+			}
+			if len(res.Manual) != 0 {
+				t.Errorf("manual = %v, want none", res.Manual)
+			}
+			if got := fake.Views[rec.SessionID].Windows[0].Label; got != tc.tab {
+				t.Errorf("window label = %q, want rule-produced %q kept", got, tc.tab)
+			}
+			for _, call := range fake.LabelCalls {
+				if call.Kind == "window" {
+					t.Errorf("renamed window %s to %q, want rule-produced tab kept", call.WindowID, call.Label)
+				}
+			}
+			got, ok := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name)
+			if !ok {
+				t.Fatalf("read record: not found")
+			}
+			if got.TabLabel != tc.tab {
+				t.Errorf("record tab = %q, want rule-produced %q kept", got.TabLabel, tc.tab)
+			}
+			if got.SessionLabel != "[city] acme" || got.PaneLabel != "[worker] (acme--worker)" {
+				t.Errorf("record labels = %q/%q, want session and pane canonicalized", got.SessionLabel, got.PaneLabel)
+			}
+		})
+	}
+}
+
+// TestMigrateTaggedLabelsReportsRuleProducedTabMismatch proves a record that
+// needs no rewrite still reports a stored rule-produced tab that disagrees
+// with the live window's rule-produced label.
+func TestMigrateTaggedLabelsReportsRuleProducedTabMismatch(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	rec.SessionLabel = "[city] acme"
+	rec.TabLabel = "crew"
+	rec.PaneLabel = "[worker] (acme--worker)"
+	dir := seedMigrateCity(t, base, "acme", rec)
+	fake := migrateFake("acme")
+	fake.Sessions[0].Label = "[city] acme"
+	fake.Views[rec.SessionID] = rex.SessionView{
+		SessionID: rec.SessionID,
+		Label:     "[city] acme",
+		Windows: []rex.Window{{
+			ID:    rec.WindowID,
+			Label: "ops",
+			Blocks: []rex.Block{{
+				ID:    rec.BlockID,
+				Label: "[worker] (acme--worker)",
+			}},
+		}},
+	}
+	root := writeMigrateRexToml(t, "[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^crew$'\ntab = \"crew\"\n[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^ops$'\ntab = \"ops\"\n")
+	p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)), withTabRulesRoot(root))
+	res, err := stepTaggedLabels(context.Background(), p)
+	if err != nil {
+		t.Fatalf("tagged labels: %v", err)
+	}
+	if len(res.Manual) == 0 {
+		t.Errorf("manual = none, want the stored/live rule-produced tab mismatch reported")
+	}
+	for _, call := range fake.LabelCalls {
+		if call.Kind == "window" {
+			t.Errorf("renamed window %s to %q, want neither label touched", call.WindowID, call.Label)
+		}
+	}
+}
+
+// TestMigrateTaggedLabelsConvertsPreTagLabelsNoRuleCanProduce proves the
+// exemption does not stop the migration converting pre-tag labels no city rule
+// or embedded default can produce (REQ-009).
+func TestMigrateTaggedLabelsConvertsPreTagLabelsNoRuleCanProduce(t *testing.T) {
+	cases := []struct {
+		name   string
+		stored string
+		want   string
+		town   bool
+	}{
+		{name: "rig prefix", stored: "Rig: acme", want: "[rig] acme"},
+		{name: "bare rig", stored: "acme", want: "[rig] acme"},
+		{name: "town sentinel", stored: "__town", want: "[city] Gas City", town: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			base := migrateBase(t)
+			rec := migrateRecord("acme")
+			fake := migrateFake("acme")
+			if tc.town {
+				rec.Name = "acme"
+				rec.PaneLabel = "acme"
+				fake.Views[rec.SessionID].Windows[0].Blocks[0].Label = "acme"
+			}
+			rec.TabLabel = tc.stored
+			fake.Views[rec.SessionID].Windows[0].Label = tc.stored
+			dir := seedMigrateCity(t, base, "acme", rec)
+			root := writeMigrateRexToml(t, "[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^crew$'\ntab = \"crew\"\n")
+
+			p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)), withTabRulesRoot(root))
+			res, err := stepTaggedLabels(context.Background(), p)
+			if err != nil {
+				t.Fatalf("tagged labels: %v", err)
+			}
+			if len(res.Manual) != 0 {
+				t.Errorf("manual = %v, want none", res.Manual)
+			}
+			if got := fake.Views[rec.SessionID].Windows[0].Label; got != tc.want {
+				t.Errorf("window label = %q, want converted %q", got, tc.want)
+			}
+			got, ok := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name)
+			if !ok {
+				t.Fatalf("read record: not found")
+			}
+			if got.TabLabel != tc.want {
+				t.Errorf("record tab = %q, want converted %q", got.TabLabel, tc.want)
+			}
+		})
+	}
+}
+
+// TestMigrateTaggedLabelsLoaderErrorFallsBackToDefaults proves a rex.toml load
+// error does not stop the tagged-labels step: the step warns, uses the
+// embedded defaults, and converts pre-tag labels as usual (REQ-007, REQ-009).
+func TestMigrateTaggedLabelsLoaderErrorFallsBackToDefaults(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	dir := seedMigrateCity(t, base, "acme", rec)
+	fake := migrateFake("acme")
+	root := writeMigrateRexToml(t, "[[tab_rule]]\nmatch.env.GC_INSTANCE_TOKEN = 'secret'\ntab = \"crew\"\n")
+
+	p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)), withTabRulesRoot(root))
+	res, err := stepTaggedLabels(context.Background(), p)
+	if err != nil {
+		t.Fatalf("tagged labels: %v", err)
+	}
+	if len(res.Warnings) != 1 {
+		t.Fatalf("warnings = %v, want one rex.toml loader warning", res.Warnings)
+	}
+	if warn := res.Warnings[0]; !strings.Contains(warn, "rex.toml") || !strings.Contains(warn, "GC_INSTANCE_TOKEN") {
+		t.Errorf("warning = %q, want the rex.toml loader error included", warn)
+	}
+	if len(res.Manual) != 0 {
+		t.Errorf("manual = %v, want none", res.Manual)
+	}
+	got, ok := NewFileStore(filepath.Join(dir, "bindings")).Load(rec.Name)
+	if !ok {
+		t.Fatalf("read record: not found")
+	}
+	if got.TabLabel != "[rig] acme" {
+		t.Errorf("record tab = %q, want embedded-default conversion [rig] acme", got.TabLabel)
+	}
+	if got.SessionLabel != "[city] acme" || got.PaneLabel != "[worker] (acme--worker)" {
+		t.Errorf("record labels = %q/%q, want session and pane canonicalized", got.SessionLabel, got.PaneLabel)
+	}
+	if got := fake.Views[rec.SessionID].Windows[0].Label; got != "[rig] acme" {
+		t.Errorf("window label = %q, want embedded-default conversion [rig] acme", got)
+	}
+}
+
+// TestMigrateCitiesLoadsTabRulesFromEachCityRoot proves the tagged-labels step
+// reads a city's rex.toml from that city's own root, resolved per city, not
+// from one process-wide city path. The two cities declare distinct catch-all
+// tabs; if either city used the other city's rules its stored label would be
+// rewritten to a pre-tag form instead of kept.
+func TestMigrateCitiesLoadsTabRulesFromEachCityRoot(t *testing.T) {
+	base := migrateBase(t)
+	gcHome := t.TempDir()
+	t.Setenv("GC_HOME", gcHome)
+
+	type cityCase struct {
+		city string
+		tab  string
+		root string
+		fake *faketest.Fake
+		rec  Binding
+	}
+	cases := []cityCase{
+		{city: "acme", tab: "crew-acme"},
+		{city: "beta", tab: "crew-beta"},
+	}
+	var registry strings.Builder
+	for i := range cases {
+		c := &cases[i]
+		c.root = t.TempDir()
+		body := fmt.Sprintf("[[tab_rule]]\ntab = %q\n", c.tab)
+		if err := os.WriteFile(filepath.Join(c.root, tabRulesFileName), []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s rex.toml: %v", c.city, err)
+		}
+		fmt.Fprintf(&registry, "[[cities]]\npath = %q\nname = %q\n\n", c.root, c.city)
+		c.rec = migrateRecord(c.city)
+		c.rec.TabLabel = c.tab
+		c.fake = migrateFake(c.city)
+		c.fake.Views[c.rec.SessionID].Windows[0].Label = c.tab
+		seedMigrateCity(t, base, c.city, c.rec)
+	}
+	if err := os.WriteFile(filepath.Join(gcHome, "cities.toml"), []byte(registry.String()), 0o644); err != nil {
+		t.Fatalf("write cities.toml: %v", err)
+	}
+
+	clients := func(city, _ string) (rex.Client, bool) {
+		for i := range cases {
+			if cases[i].city == city {
+				return cases[i].fake, true
+			}
+		}
+		t.Fatalf("unexpected city %q", city)
+		return nil, false
+	}
+	rep, err := MigrateCities(context.Background(), clients, MigrateOptions{})
+	if err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	for i := range cases {
+		c := cases[i]
+		cm := cityReport(t, rep, c.city)
+		if cm.To != StateVersion {
+			t.Errorf("%s: To = %d, want %d (manual %v, err %q)", c.city, cm.To, StateVersion, cm.Manual, cm.Err)
+		}
+		if len(cm.Manual) != 0 || cm.Err != "" {
+			t.Errorf("%s: manual = %v, err = %q, want none", c.city, cm.Manual, cm.Err)
+		}
+		if got := c.fake.Views[c.rec.SessionID].Windows[0].Label; got != c.tab {
+			t.Errorf("%s: window label = %q, want rule-produced %q kept", c.city, got, c.tab)
+		}
+		dir := filepath.Join(base, c.city)
+		got, ok := NewFileStore(filepath.Join(dir, "bindings")).Load(c.rec.Name)
+		if !ok {
+			t.Fatalf("%s: read record: not found", c.city)
+		}
+		if got.TabLabel != c.tab {
+			t.Errorf("%s: record tab = %q, want rule-produced %q kept", c.city, got.TabLabel, c.tab)
+		}
+		if got.SessionLabel != "[city] "+c.city {
+			t.Errorf("%s: session label = %q, want canonical", c.city, got.SessionLabel)
+		}
 	}
 }

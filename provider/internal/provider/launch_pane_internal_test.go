@@ -33,8 +33,8 @@ func TestRecordOrDiscardRetiresPaneWhenRecordFails(t *testing.T) {
 	}}}
 	store := &failOnceRecordStore{MemoryStore: NewMemoryStore()}
 	p := New("acme", c, WithBindingStore(store))
-	p.recordProvisionalBinding(reapDog, "session:acme", "", "attempt", Config{})
-	bd := p.newBinding(reapDog, "session:acme", "window:Indigo", "block:dog-1", "split", "attempt", Config{})
+	p.recordProvisionalBinding(reapDog, "session:acme", "", "attempt", Config{}, startTab{label: "Rig: Indigo"})
+	bd := p.newBinding(reapDog, "session:acme", "window:Indigo", "block:dog-1", "split", "attempt", Config{}, startTab{label: "Rig: Indigo"})
 
 	key := metaKey{reapDog, startMetaKeys()[0]}
 	if err := p.meta.Write(key, "seeded"); err != nil {
@@ -198,9 +198,12 @@ func launchPaneFor(ctx context.Context, p *Provider, name string, cfg Config, re
 	plan := launch.NewPlan(launch.Config{Argv: cfg.Argv, Env: env, WorkDir: cfg.WorkDir, Label: paneLabelFor(n, env)})
 	cfg.Env = plan.Env
 	req := launchRequest{
-		name:     n,
-		attempt:  "attempt-seam",
-		tab:      tabLabel(n, cfg.Env, p.townTab),
+		name:    n,
+		attempt: "attempt-seam",
+		tab: startTab{
+			label: tabLabel(n, cfg.Env, p.townTab),
+			town:  newLaunchIdentity(n, cfg.Env, p.townTab).IsTownTab(),
+		},
 		spec:     plan.Spec,
 		relaunch: relaunch,
 		cfg:      cfg,

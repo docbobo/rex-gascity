@@ -110,7 +110,7 @@ func observationLive(t *testing.T) (*observationClient, *Provider, Binding) {
 	t.Helper()
 	client := newObservationClient()
 	p := New("acme", client)
-	if err := p.StartNew(context.Background(), observationName, Config{Argv: []string{"claude"}}); err != nil {
+	if err := p.StartNew(context.Background(), observationName, Config{Argv: []string{"claude"}, Env: map[string]string{"GC_RIG": "Indigo"}}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	bd, ok := mustBinding(t)(p.Binding(observationName))

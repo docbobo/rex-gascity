@@ -169,6 +169,11 @@ type Provider struct {
 	// label the resolution rungs still accept.
 	townTab string
 
+	// tabRulesRoot is the city root the migration's tagged-labels step reads
+	// rex.toml from for this provider's city. Starts resolve their rules from
+	// the start env instead; empty means the embedded rules.
+	tabRulesRoot string
+
 	bindings BindingTable
 	// bindingRecords is only used while options run; New assembles the one
 	// BindingTable from it and the meta store, and nothing reads this field
@@ -475,14 +480,19 @@ func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phas
 			launchTarget Binding
 			running      bool
 			err          error
+			preTab       *startTab
+			preRules     tabRules
 		)
 		if phase == launchOnly {
 			// Resolve with the same projected env p.start uses. A stale
 			// stored address misses isRunningLive even though config-derived
 			// labels still find the live pane.
 			resolveEnv := startResolveEnv(cfg)
+			preRules = p.loadStartTabRules(SessionName(name), resolveEnv)
+			tab := p.evaluateStartTabRules(preRules, SessionName(name), resolveEnv)
+			preTab = &tab
 			launchTarget, running, err = p.binder.Resolve(ctx, ResolveRequest{
-				Name: SessionName(name), StartEnv: resolveEnv, Mode: ResolveFresh,
+				Name: SessionName(name), StartEnv: resolveEnv, StartTab: &tab, Mode: ResolveFresh,
 			})
 		} else {
 			running, err = p.isRunningLive(ctx, name)
@@ -516,6 +526,7 @@ func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phas
 				for k, v := range cfg.Env {
 					env[k] = v
 				}
+				restored := false
 				for _, key := range []string{"GC_RUNTIME_EPOCH", "GC_CONTINUATION_EPOCH", "GC_INSTANCE_TOKEN"} {
 					if env[key] != "" {
 						continue
@@ -526,16 +537,24 @@ func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phas
 					}
 					if found && v != "" {
 						env[key] = v
+						restored = true
 					}
 				}
 				cfg.Env = env
+				if restored {
+					// A tab rule can match a restored key (GC_RUNTIME_EPOCH or
+					// GC_CONTINUATION_EPOCH); evaluate the final env, with the
+					// rule set already loaded and warned once.
+					tab := p.evaluateStartTabRules(preRules, SessionName(name), cfg.Env)
+					preTab = &tab
+				}
 				if err := p.stop(ctx, name); err != nil {
 					return err
 				}
 			}
 		}
 		var startErr error
-		launch, startErr = p.start(ctx, name, cfg, phase)
+		launch, startErr = p.start(ctx, name, cfg, phase, preTab)
 		return startErr
 	})
 	if err != nil || phase == provisionOnly {
@@ -593,11 +612,17 @@ type startResult struct {
 	env map[string]string
 }
 
-func (p *Provider) start(ctx context.Context, name string, cfg Config, phase startPhase) (startResult, error) {
+func (p *Provider) start(ctx context.Context, name string, cfg Config, phase startPhase, preTab *startTab) (startResult, error) {
 	n := SessionName(name)
 	plan, attempt := p.startPlan(name, &cfg)
+	var tab startTab
+	if preTab != nil {
+		tab = *preTab
+	} else {
+		tab = p.evaluateStartTab(n, cfg.Env)
+	}
 
-	relaunch, done, err := p.recycleName(ctx, n, cfg)
+	relaunch, done, err := p.recycleName(ctx, n, cfg, &tab)
 	if err != nil {
 		return startResult{}, err
 	}
@@ -624,15 +649,21 @@ func (p *Provider) start(ctx context.Context, name string, cfg Config, phase sta
 	// A tab started by an older build carries its pre-bracketed-tags label
 	// ("Rig: <rig>", or the bare pin). Joining it instead of creating a
 	// second tab keeps an upgrade from splitting the rig across two tabs.
-	legacyTabs := id.LegacyTabLabels()
-	if tab := legacyRigTabFor(n, cfg.Env); tab != "" {
-		legacyTabs = append(legacyTabs, tab)
+	// Only the default mapping's own tab joins a legacy window: when a city
+	// rule picks another tab, that configured tab wins and the start opens
+	// it instead of adopting a legacy label.
+	var legacyTabs []string
+	if tab.label == id.TabLabel() {
+		legacyTabs = id.LegacyTabLabels()
+		if legacy := legacyRigTabFor(n, cfg.Env); legacy != "" {
+			legacyTabs = append(legacyTabs, legacy)
+		}
 	}
 	return p.launchPane(ctx, launchRequest{
 		name:      n,
 		attempt:   attempt,
 		session:   sid,
-		tab:       id.TabLabel(),
+		tab:       tab,
 		tabLegacy: legacyTabs,
 		spec:      plan.Spec,
 		relaunch:  relaunch,
@@ -683,7 +714,7 @@ func rectArea(r [4]float64) (float64, bool) {
 
 // newBinding builds the record for a new pane, started in the given mode
 // ("window" or "split").
-func (p *Provider) newBinding(n SessionName, sid rex.SessionID, wid rex.WindowID, block rex.BlockID, mode, attempt string, cfg Config) Binding {
+func (p *Provider) newBinding(n SessionName, sid rex.SessionID, wid rex.WindowID, block rex.BlockID, mode, attempt string, cfg Config, tab startTab) Binding {
 	id := newLaunchIdentity(n, cfg.Env, p.townTab)
 	return Binding{
 		Name:           n,
@@ -691,7 +722,7 @@ func (p *Provider) newBinding(n SessionName, sid rex.SessionID, wid rex.WindowID
 		SessionLabel:   rexSessionLabel(p.city),
 		WindowID:       wid,
 		BlockID:        block,
-		TabLabel:       id.TabLabel(),
+		TabLabel:       tab.label,
 		PaneLabel:      id.PaneLabel(),
 		Aliases:        id.Aliases(),
 		LaunchMode:     mode,

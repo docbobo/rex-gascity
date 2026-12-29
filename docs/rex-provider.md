@@ -288,6 +288,26 @@ process, re-runs the classifier after the removal, and a second run removes
 nothing. A `--dry-run` lists what it would remove and keeps the provider's exit
 code.
 
+#### Tab rules doctor row
+
+The pack registers `rex-gascity-runtime:rex-tab-rules`
+(`pack/doctor/rex-tab-rules/`). It runs
+`gc-runtime-rex tab-rules --doctor [--city <path>]`, which resolves the city
+root the way `start` does (`--city` overrides `GC_EXEC_CITY_PATH`, else
+`GC_CITY_PATH`), loads `rex.toml` with the same loader `start` uses, and
+prints findings prefixed `rex-tab-rules:`:
+
+- exit `0` — `rex.toml` is absent, or it is valid with no town-capture rule;
+- exit `1` — a rule ahead of the catch-all has no `match.env.GC_RIG`
+  condition and so captures town starts; `start` still applies it;
+- exit `2` — `rex.toml` fails to load (carrying the same loader error text
+  `start` warns about), or the city root is unreadable/unusable, or the
+  provider cannot be resolved.
+
+The check is read-only: there is no `fix.sh`, because a bad `rex.toml`
+belongs to the operator. `run.sh` preserves the provider's exit codes
+`0`/`1`/`2` unchanged, matching gc's pack protocol.
+
 #### Which command exposes which codes
 
 The provider and gc use different exit-code contracts, and a wedge must gate
@@ -298,6 +318,14 @@ The provider and gc use different exit-code contracts, and a wedge must gate
   `wrong-build`, `2` when the state base or a city cannot be read. The provider
   does not report a resolution failure: its binary is what would have to run to
   report it.
+- `gc-runtime-rex tab-rules --doctor [--city <path>]` — the provider. Exits
+  `0` clean (absent file or valid file with no town-capture rule), `1`
+  advisory warning (a rule ahead of the catch-all with no `match.env.GC_RIG`
+  condition), `2` load error, unreadable/unusable city root, or bad usage.
+- `gc doctor --check rex-gascity-runtime:rex-tab-rules` — the pack check. It
+  resolves the cached provider and passes the provider's `0`/`1`/`2` through
+  unchanged; a resolution failure exits `2`. There is no `fix.sh`: the check
+  is read-only.
 - `gc doctor --check rex-gascity-runtime:rex-listener` — the pack check. gc's
   pack protocol is `0` OK, `1` warning, `2` error, and only an error fails the
   run, so `run.sh` maps the provider's fault (`1`) and read error (`2`) onto
@@ -413,18 +441,20 @@ label carries a bracketed kind tag; the name after it is the identity.
 | Gas City | Rex | Label / Rule |
 |---|---|---|
 | City | Session | `[city] <city>` (one Rex session per city namespace); the pre-tag `gc:<city>` is still accepted |
-| Rig | Tab (window) | `[rig] <GC_RIG>` whenever `GC_RIG` is non-empty; otherwise `[rig] <rig>` for `<rig>--<agent>`, or `[city] <pin>` for town-level names with no `--` (`[city] Gas City` when no pin is set). The pane label never decides the tab |
+| Rig | Tab (window) | Chosen by the city's `rex.toml` tab rules; the embedded defaults are `[rig] <GC_RIG>` whenever `GC_RIG` is non-empty and `[city] <pin>` otherwise (`[city] Gas City` when no pin is set). The pane label never decides the tab; see [Tab rules](#tab-rules-rextoml) |
 | Agent | Pane (block) | `[<agent>] (<session>)`; the agent is the agent part of `GC_TEMPLATE` (else `GC_ALIAS`, then `GC_AGENT`, then the `BEADS_ACTOR` segment after the first `/`). An unaliased pool seat whose session name verifies as `<agent>-<bead id>` gets `[<agent>] (#<bead id>) #<session id>`; every other session keeps the long `(<GC_SESSION_NAME>)` form, and a town-level start keeps `[<agent>] (<name>)`. A start with no resolvable agent keeps the bare session name |
 
 - The bracketed text names the kind of identity that follows; only a pane with
   no agent identity stays bare (`mayor`, `shell`). One parenthesis rule serves
   all three levels: the contents of `(...)` are the identity.
-- Starting the first agent in a rig creates a new Rex tab labeled
-  `[rig] <rig>`; a start whose env carries `GC_RIG` joins `[rig] <GC_RIG>` even
-  when its runtime name has no `--` (a wisp instance such as
-  `gc__implementation-worker-mc-wisp-s5gax5`). A start with no `GC_RIG` and a
-  town-level name opens a tab labeled with the city pin (`[city] my-city`), or
-  `[city] Gas City` when the process has no pin.
+- Starting an agent opens the tab its evaluated tab rule names (see
+[Tab rules](#tab-rules-rextoml)); with no `rex.toml` the embedded defaults
+reproduce the earlier mapping: a start env carrying `GC_RIG` joins
+`[rig] <GC_RIG>` even when the runtime name has no `--` (a wisp instance
+`gc__implementation-worker-mc-wisp-s5gax5`), and a start with no `GC_RIG`
+and a town-level name opens the city pin tab (`[city] my-city`), or
+`[city] Gas City` when the process has no pin. A rig-shaped name with empty
+`GC_RIG` now takes the town tab for new starts (ADR-0053).
 - Session names are unchanged; the session *label* gains the tag. A pane label
   is display-only (see below).
 - The pane label is `"[<agent>] (<suffix>)"` (GCREX-5qel, gcrex-7n06r):
@@ -494,15 +524,21 @@ label carries a bracketed kind tag; the name after it is the identity.
 
 gc 1.5.1 starts pool and wisp instances under a runtime name that carries no
 `--` (`pi-mc-wisp-ybq1`, `core__control-dispatcher-mc-wisp-6znw`); the rig
-arrives out of band in the start config `env` as `GC_RIG`. The provider
-therefore derives the Rex tab label as:
+arrives out of band in the start config `env` as `GC_RIG`.
+
+The provider's embedded default tab rules (used when the city has no `rex.toml`) reproduce
+the fixed mapping:
 
 - a non-empty `GC_RIG` wins regardless of the name shape: `[rig] <GC_RIG>`,
   including a town-level name with no `--`;
-- with no `GC_RIG`, a town-level name uses the town label: `[city] <pin>`, or
-  `[city] Gas City` when no pin is set;
-- with no `GC_RIG`, a rig name (`<rig>--<agent>`) uses `[rig] ` plus
-  `SessionName(name).Rig()`.
+- with no `GC_RIG`, the catch-all uses the town label: `[city] <pin>`, or
+  `[city] Gas City` when no pin is set. A rig-shaped name (`<rig>--<agent>`)
+  with empty `GC_RIG` therefore takes the town tab for new starts
+  (ADR-0053); the legacy name-derived `[rig] <rig>` reader stays for stored
+  records.
+
+A city `rex.toml` overrides these defaults for new starts; see
+[Tab rules](#tab-rules-rextoml).
 
 Every generated label is clamped to Rex's 128-character limit, except the
 canonical session label: `[city] <city>` keeps the city identity whole, because
@@ -563,6 +599,99 @@ Bindings written before this change (or without a start-config env) carry no
 stored aliases and keep resolving by the derived tab label (the town label for
 town-level names, `[rig] <rig>` or the legacy `Rig: <rig>` from the name split
 otherwise) and the pane label.
+
+### Tab rules (`rex.toml`)
+
+A city can place a start's pane in a chosen tab by declaring ordered
+`[[tab_rule]]` tables in `<city root>/rex.toml`, beside `city.toml`
+(ADR-0053). The provider reads the file fresh on every `start`; nothing is
+cached across starts. A rule edit moves no running pane and relabels no live
+tab: the new rules apply to the next start of each agent (REQ-014).
+
+Grammar:
+
+```toml
+[[tab_rule]]
+match.name = 'crew-.*'            # regexp on the start name
+match.city = 'my-city'            # regexp on the resolved city name
+match.env.GC_TEMPLATE = '/crew$'  # regexp on a GC_* start-env key
+tab = 'crew'                      # template: {name}, {city}, {env.GC_*}
+```
+
+- Every condition in a rule must hold; an absent condition is ignored, and a
+  rule with no conditions is the catch-all.
+- `match.name`, `match.city` and `match.env.*` values are Go regexps
+  (unanchored unless written so).
+- `match.env` keys must start with `GC_`; `GC_INSTANCE_TOKEN` is never
+  readable by a rule.
+- `tab` is required. Placeholders are `{name}` (the start name), `{city}`
+  (the resolved city name; `match.city` and `{city}` share the same value,
+  including the `Gas City` fallback when no city pin is present) and
+  `{env.<KEY>}` for an allowed `GC_*` key. An unknown, malformed or
+  unclosed placeholder is a load error.
+- Unknown keys, a bad regexp, a missing `tab`, a disallowed env key or
+  placeholder, and a rule after the catch-all are load errors.
+
+Evaluation order:
+
+1. City rules in file order.
+2. The embedded defaults: `match.env.GC_RIG = '.+'` → `[rig] {env.GC_RIG}`,
+   then a catch-all → `[city] {city}`.
+3. The first matching rule whose render is non-empty wins; an empty render is
+   a non-match and evaluation continues. An unset start-env key reads as
+   `""`.
+4. The winning label is clamped to Rex's 128-rune limit
+   (`clampRexLabel`); the empty-render check runs on the unclamped render, so
+   clamping never turns a match into a skip.
+5. A winning catch-all makes the label the town tab, which is placed first
+   when the tab is created.
+
+The embedded defaults reproduce the earlier fixed mapping for new starts,
+except the ADR-0053 empty-`GC_RIG` case: a rig-shaped name with empty
+`GC_RIG` (for example `Indigo--dog-1`, with a directory that is not a
+configured rig) now takes the town tab for new starts. No stored record or
+live window is relabelled; the pre-tag readers keep reading old labels (see
+[State version and the migration](#state-version-and-the-migration)).
+
+`start` evaluates the rules once during planning and stores the resulting tab
+on the binding (`Binding.TabLabel`). Later operations (`stop`,
+`is-running`, `peek-lines`, ...) use that stored tab, so editing
+`rex.toml` never moves or renames a live pane. When a binding exists, its
+stored tab is the only tab searched.
+
+When no binding exists, `start` scans the evaluated tab first and then every
+tab for the pane identity, so a pane left in a tab an earlier rule chose is
+found and reused, and its window label is adopted into the new binding.
+
+A missing `rex.toml` means the embedded defaults with no warning. Any other
+load error falls back to the embedded defaults for that start and warns once
+through the provider warning sink (`p.warnf` / `WithWarnings`):
+
+```text
+start <name>: rex.toml: <error>; using embedded tab rules
+```
+
+The migration exemption: the tagged-labels step loads the city's `rex.toml`
+with the same loader and keeps a stored or live tab label that any city rule or
+embedded default can produce; pre-tag labels no rule can produce
+(`__town`, `Rig: <rig>`, the bare rig name) still convert. Each migrated
+city's rules come from that city's own root: the step resolves the city name
+through gc's supervisor registry (`$GC_HOME/cities.toml`, default
+`~/.gc/cities.toml`), falling back to `GC_EXEC_CITY_PATH` or
+`GC_CITY_PATH` only when that path names the city (by its basename or the
+process city pin), so one city's rules are never applied to another city in
+the same migration walk. Match conditions
+are ignored for the exemption, conservatively: if any start could have
+rendered the label under a configured rule, the migration must not rename it.
+A load error during migration falls back to the embedded defaults and adds a
+step warning instead of failing the step. The migration never applies rules to
+choose a new label; it only asks whether a stored label is already canonical
+(REQ-009, REQ-014).
+
+The pack registers the doctor row `rex-gascity-runtime:rex-tab-rules`
+(`pack/doctor/rex-tab-rules/`), which runs
+`gc-runtime-rex tab-rules --doctor [--city <path>]`: see
+[Tab rules doctor row](#tab-rules-doctor-row).
 
 ## State version and the migration
 
@@ -667,6 +796,14 @@ The provider advances a city one ordered step at a time:
    label that names the record's session (or exactly the label the record
    stores); a pane that names another session is a manual step, because copying
    its label into the record would make the Binder accept a pane it rejects.
+   The step loads each city's own `rex.toml` (its root resolved per city;
+   see the migration exemption above) with the tab-rules loader and exempts
+   a stored or live tab label that any city rule or embedded default can
+   produce (match conditions are ignored, conservatively): such a label is
+   already canonical and is not renamed. Pre-tag labels no rule can produce
+   still convert. A load error falls back to the embedded defaults and adds a
+   step warning instead of failing the step. The migration never applies rules
+   to choose a new label (REQ-009, REQ-014).
 
 After a city's steps succeed the runner writes its `format-version`, so the next
 run skips it. A step is idempotent: a second run finds nothing to do. The walk

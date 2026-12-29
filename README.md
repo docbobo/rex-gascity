@@ -34,6 +34,7 @@ rex-gascity/
     doctor/rex-binary/              gc doctor check: run.sh, fix.sh, doctor.toml
     doctor/rex-ui/                  gc doctor check for the Gas City UI
     doctor/rex-state-migrations/    gc doctor check: per-city state version steps
+    doctor/rex-tab-rules/           gc doctor check: rex.toml tab rules
     rex-min-version                 the rex CLI archive CI installs for conformance
     rex-min-api-revision            the oldest rex CLI API revision the pack drives
     release.sh                      the only publisher

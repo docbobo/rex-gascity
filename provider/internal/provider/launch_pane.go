@@ -48,7 +48,7 @@ type launchRequest struct {
 	name    SessionName
 	attempt string        // the one token per start call; the retry reuses it
 	session rex.SessionID // from start's first find-or-create
-	tab     string        // the rig tab label (start's hint.TabLabel)
+	tab     startTab      // the evaluated tab label and town catch-all flag
 	// tabLegacy lists the pre-bracketed-tags labels a window started by an
 	// older build still carries. A start joins one of them rather than
 	// creating a second tab for the same rig.
@@ -113,7 +113,7 @@ func (p *Provider) launchPane(ctx context.Context, req launchRequest) (res start
 		if err := p.seedStartIdentity(n, req.cfg.Env); err != nil {
 			return err
 		}
-		return p.recordProvisionalBinding(n, req.session, "", req.attempt, req.cfg)
+		return p.recordProvisionalBinding(n, req.session, "", req.attempt, req.cfg, req.tab)
 	}); err != nil {
 		return startResult{}, err
 	}
@@ -127,7 +127,7 @@ func (p *Provider) launchPane(ctx context.Context, req launchRequest) (res start
 		// launch once more; a second miss is returned as is.
 		if sid, err = p.findOrCreateCitySession(ctx); err == nil {
 			if err = p.withStateLock(ctx, func() error {
-				return p.recordProvisionalBinding(n, sid, "", req.attempt, req.cfg)
+				return p.recordProvisionalBinding(n, sid, "", req.attempt, req.cfg, req.tab)
 			}); err == nil {
 				launched, err = p.launchOnce(ctx, req, sid)
 			}
@@ -171,13 +171,13 @@ func (p *Provider) launchOnce(ctx context.Context, req launchRequest, sid rex.Se
 	}
 	defer releaseLaunch()
 	var launched startResult
-	err = p.withTabLock(ctx, req.tab, func() error {
+	err = p.withTabLock(ctx, req.tab.label, func() error {
 		view, err := p.client.SessionView(ctx, sid)
 		if err != nil {
 			return err
 		}
 		for _, w := range view.Windows {
-			if w.Label != req.tab && !slices.Contains(req.tabLegacy, w.Label) {
+			if w.Label != req.tab.label && !slices.Contains(req.tabLegacy, w.Label) {
 				continue
 			}
 			anchor, direction, ok := nextSplit(w)
@@ -189,7 +189,7 @@ func (p *Provider) launchOnce(ctx context.Context, req launchRequest, sid rex.Se
 				return err
 			}
 			if block != "" {
-				bd := p.newBinding(req.name, sid, w.ID, block, "split", req.attempt, req.cfg)
+				bd := p.newBinding(req.name, sid, w.ID, block, "split", req.attempt, req.cfg, req.tab)
 				// The window may answer to a legacy label: record the label it
 				// actually carries, not the one this build would have written.
 				bd.TabLabel = w.Label
@@ -206,17 +206,17 @@ func (p *Provider) launchOnce(ctx context.Context, req launchRequest, sid rex.Se
 		// must not steal focus. A split never moves the active tab either.
 		windowSpec := req.spec
 		windowSpec.Focus = !req.relaunch
-		wid, block, err := p.client.NewWindow(ctx, sid, req.tab, windowSpec)
+		wid, block, err := p.client.NewWindow(ctx, sid, req.tab.label, windowSpec)
 		if err != nil {
 			return err
 		}
 		if block != "" {
-			if err := p.recordOrDiscard(ctx, req.name, p.newBinding(req.name, sid, wid, block, "window", req.attempt, req.cfg)); err != nil {
+			if err := p.recordOrDiscard(ctx, req.name, p.newBinding(req.name, sid, wid, block, "window", req.attempt, req.cfg, req.tab)); err != nil {
 				return err
 			}
 			// The town tab goes first once, when it is created (#47). Still
 			// under the tab lock, after the binding is recorded.
-			if newLaunchIdentity(req.name, req.cfg.Env, p.townTab).IsTownTab() {
+			if req.tab.town {
 				p.placeTownTabFirst(ctx, req.name, sid, wid)
 			}
 		}

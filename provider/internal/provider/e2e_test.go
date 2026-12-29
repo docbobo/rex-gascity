@@ -55,6 +55,7 @@ func TestE2EAgentLifecycle(t *testing.T) {
 	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:    []string{"/bin/sh", "-c", script},
 		WorkDir: os.TempDir(),
+		Env:     map[string]string{"GC_RIG": "Indigo"},
 	}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -140,6 +141,7 @@ func TestE2EInputPath(t *testing.T) {
 	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:    []string{"/bin/sh"},
 		WorkDir: os.TempDir(),
+		Env:     map[string]string{"GC_RIG": "Indigo"},
 	}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -266,6 +268,7 @@ func TestE2EIdentityActivityAttachment(t *testing.T) {
 	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:    []string{"/bin/sh", "-c", "echo PHASE3-READY; exec sleep 120"},
 		WorkDir: os.TempDir(),
+		Env:     map[string]string{"GC_RIG": "Indigo"},
 	}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -497,6 +500,7 @@ func TestE2EAgentExitLiveness(t *testing.T) {
 	if err := p.StartNew(ctx, name, provider.Config{
 		Argv:    []string{"/bin/sh", "-c", "echo EXIT-MARK; sleep 1; exit 4"},
 		WorkDir: os.TempDir(),
+		Env:     map[string]string{"GC_RIG": "Indigo"},
 	}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -595,6 +599,7 @@ func TestE2EParallelStarts(t *testing.T) {
 			results <- startResult{name, p.StartNew(ctx, name, provider.Config{
 				Argv:    []string{"/bin/sh"},
 				WorkDir: os.TempDir(),
+				Env:     map[string]string{"GC_RIG": "Indigo"},
 			})}
 		}()
 	}

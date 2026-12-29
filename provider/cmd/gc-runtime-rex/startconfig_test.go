@@ -157,3 +157,63 @@ func TestStartConfigParity(t *testing.T) {
 		}
 	}
 }
+
+// TestStartPayloadTabRuleTemplateValues decodes a real gc start payload and
+// proves the GC_TEMPLATE values gc sends for a crew session and a pool session
+// match city tab rules (REQ-015). The template values are those observed in
+// this city's live sessions: rex-gascity/gc.implementation-worker (crew) and
+// bd.dog (pool).
+func TestStartPayloadTabRuleTemplateValues(t *testing.T) {
+	t.Setenv("GC_EXEC_CITY_PATH", "")
+	city := t.TempDir()
+	rules := "[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^rex-gascity/gc[.]implementation-worker$'\ntab = 'crew'\n" +
+		"[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^bd[.]dog$'\ntab = 'pool'\n"
+	if err := os.WriteFile(filepath.Join(city, "rex.toml"), []byte(rules), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name    string
+		env     string
+		wantTab string
+	}{
+		{
+			name:    "rex-gascity--gc.implementation-worker-3",
+			wantTab: "crew",
+			env: fmt.Sprintf(`{
+				"GC_RIG": "rex-gascity",
+				"GC_TEMPLATE": "rex-gascity/gc.implementation-worker",
+				"GC_ALIAS": "rex-gascity/gc.implementation-worker",
+				"GC_AGENT": "rex-gascity/gc.implementation-worker",
+				"GC_SESSION_NAME": "rex-gascity--gc.implementation-worker-3",
+				"GC_SESSION_ID": "mc-wisp-crew",
+				"GC_CITY_PATH": %q
+			}`, city),
+		},
+		{
+			name:    "bd.dog-1",
+			wantTab: "pool",
+			env: fmt.Sprintf(`{
+				"GC_RIG": "",
+				"GC_TEMPLATE": "bd.dog",
+				"GC_ALIAS": "",
+				"GC_AGENT": "mc-wisp-pool",
+				"GC_SESSION_NAME": "bd.dog-1",
+				"GC_SESSION_ID": "mc-wisp-pool",
+				"GC_CITY_PATH": %q
+			}`, city),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, fake := newHarness(t)
+			payload := fmt.Sprintf(`{"command":"sleep 300","env":%s}`, tt.env)
+			h.must(payload, "start", tt.name)
+			if len(fake.CreatedWindows) != 1 {
+				t.Fatalf("created windows = %d, want 1", len(fake.CreatedWindows))
+			}
+			if got := fake.CreatedWindows[0].Label; got != tt.wantTab {
+				t.Errorf("started tab = %q, want %q", got, tt.wantTab)
+			}
+		})
+	}
+}

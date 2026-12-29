@@ -41,6 +41,7 @@ func TestE2ERigSplitGrid(t *testing.T) {
 		if err := p.StartNew(ctx, name, provider.Config{
 			Argv:    []string{"/bin/sh"},
 			WorkDir: os.TempDir(),
+			Env:     map[string]string{"GC_RIG": "Indigo"},
 		}); err != nil {
 			t.Fatalf("Start %s: %v", name, err)
 		}

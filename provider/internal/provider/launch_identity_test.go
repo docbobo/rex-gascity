@@ -44,10 +44,14 @@ func TestLaunchIdentity(t *testing.T) {
 			wantClaim: "mc-456",
 		},
 		{
+			// ADR-0053: without GC_RIG the embedded tab rules take the
+			// catch-all, so a rig-shaped name with no rig lands in the town
+			// tab for new starts. launchIdentity.TabLabel stays the legacy
+			// name-based reader (REQ-011).
 			name:      "rig name without GC_RIG",
 			sess:      "Indigo--dog-1",
 			env:       map[string]string{},
-			wantTab:   "[rig] Indigo",
+			wantTab:   "[city] my-city",
 			wantPane:  "dog-1",
 			wantTabs:  []string{"Indigo"},
 			wantLPane: "dog-1",
@@ -77,8 +81,12 @@ func TestLaunchIdentity(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := newLaunchIdentity(tt.sess, tt.env, "my-city")
-			if got.TabLabel() != tt.wantTab {
-				t.Errorf("TabLabel() = %q, want %q", got.TabLabel(), tt.wantTab)
+			gotTab, _, err := embeddedTabRules().evaluate(tt.env, string(tt.sess), "my-city")
+			if err != nil {
+				t.Fatalf("evaluate() error: %v", err)
+			}
+			if gotTab != tt.wantTab {
+				t.Errorf("start tab = %q, want %q", gotTab, tt.wantTab)
 			}
 			if got.PaneLabel() != tt.wantPane {
 				t.Errorf("PaneLabel() = %q, want %q", got.PaneLabel(), tt.wantPane)

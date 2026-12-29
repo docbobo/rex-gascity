@@ -231,6 +231,10 @@ type ResolveRequest struct {
 	// A lost sidecar record therefore still rediscovers its pane.
 	// Read ops and record-driven rescans leave it nil.
 	StartEnv map[string]string
+	// StartTab is the tab label evaluated from the city tab rules for this
+	// start. When set, it is the fresh scan's primary tab and enables the
+	// every-tab pane-identity search.
+	StartTab *startTab
 	// Mode selects the resolution behavior. The zero value is ResolveCached.
 	Mode ResolveMode
 }
@@ -251,7 +255,7 @@ func (b *Binder) ResolveObserved(ctx context.Context, req ResolveRequest, vr vie
 	case ResolveLive:
 		return b.resolveLive(ctx, vr, req.Name)
 	case ResolveFresh:
-		return b.resolveFresh(ctx, vr, req.Name, req.StartEnv)
+		return b.resolveFresh(ctx, vr, req.Name, req.StartEnv, req.StartTab)
 	default:
 		cands, err := b.lookup(req.Name)
 		if err != nil {
@@ -322,7 +326,7 @@ func (b *Binder) resolveLivePass(ctx context.Context, vr viewReader, name Sessio
 	}
 	if len(cands) == 0 {
 		// Nothing cached: fall back to the label scan a fresh resolve performs.
-		bd, ok, err := b.resolveFreshPass(ctx, vr, name, nil)
+		bd, ok, err := b.resolveFreshPass(ctx, vr, name, nil, nil)
 		if err != nil || !ok {
 			return Binding{}, false, err
 		}
@@ -418,9 +422,9 @@ func (b *Binder) revalidate(ctx context.Context, vr viewReader, bd Binding) (Bin
 // its stored (or name-derived) labels. Any other view error is returned as is
 // and leaves the stored binding alone. A name with no pane is reported as false
 // with a nil error.
-func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string) (Binding, bool, error) {
+func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string, startTab *startTab) (Binding, bool, error) {
 	snapshot := answersFromDocument(vr)
-	got, ok, err := b.resolveFreshPass(ctx, vr, name, startEnv)
+	got, ok, err := b.resolveFreshPass(ctx, vr, name, startEnv, startTab)
 	if ok || err != nil || !snapshot {
 		return got, ok, err
 	}
@@ -429,12 +433,12 @@ func (b *Binder) resolveFresh(ctx context.Context, vr viewReader, name SessionNa
 	// the view read that follows the resolve (attach.go, IsAttached) sees the
 	// live session instead of the document's miss.
 	live, _ := liveRetryFor(vr)
-	return b.resolveFreshPass(ctx, live, name, startEnv)
+	return b.resolveFreshPass(ctx, live, name, startEnv, startTab)
 }
 
 // resolveFreshPass is one resolveFresh attempt. It derives snapshot-ness from
 // vr, with the meaning it has in resolveLivePass.
-func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string) (Binding, bool, error) {
+func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name SessionName, startEnv map[string]string, startTab *startTab) (Binding, bool, error) {
 	snapshot := answersFromDocument(vr)
 	mayWrite := !snapshot
 	var stale []Binding
@@ -472,7 +476,7 @@ func (b *Binder) resolveFreshPass(ctx context.Context, vr viewReader, name Sessi
 	if startEnv == nil && hint.Name != "" {
 		scanName, record = hint.Name, hint
 	}
-	got, ok, err := b.findLive(ctx, vr, scanName, scanPolicy{record: record, startEnv: startEnv, save: mayWrite})
+	got, ok, err := b.findLive(ctx, vr, scanName, scanPolicy{record: record, startEnv: startEnv, startTab: startTab, save: mayWrite})
 	if err != nil {
 		// Rex could not answer the scan: keep the stale records so a retry
 		// still sees that a binding existed.
@@ -585,6 +589,10 @@ type scanPolicy struct {
 	// startEnv is the projected start env for a fresh Start. When it is set,
 	// it wins over the record labels and supplies the legacy labels.
 	startEnv map[string]string
+	// startTab is the tab label evaluated from the city tab rules for this
+	// start. It is the primary candidate for a start-env scan and enables
+	// the every-tab pane-identity search.
+	startTab *startTab
 	// save records an adopted pane. A read op and a snapshot pass leave it
 	// false: a published document can predate a restart, and saving its stale
 	// pane would replace the committed record of the pane that replaced it.
@@ -631,17 +639,26 @@ func (b *Binder) resolveLabels(name SessionName, pol scanPolicy) resolvedLabels 
 		lbl.session = SessionName(strings.TrimSpace(pol.startEnv["GC_SESSION_NAME"]))
 		lbl.pane = id.PaneLabel()
 		lbl.aliases = id.Aliases()
-		lbl.tabs = appendLabel(nil, id.TabLabel())
-		// A pane started before GCREX-72 can sit in the name-derived rig tab,
-		// which the pre-GC_RIG start env did not record. Keep that candidate
-		// before the env-derived legacy tab.
-		for _, tab := range id.LegacyTabLabels() {
-			lbl.tabs = appendLabel(lbl.tabs, tab)
+		primaryTab := id.TabLabel()
+		if pol.startTab != nil && pol.startTab.label != "" {
+			primaryTab = pol.startTab.label
 		}
-		// A window started by an older build carries "Rig: <rig>", which no
-		// start env recorded.
-		if tab := legacyRigTabFor(name, pol.startEnv); tab != "" {
-			lbl.tabs = appendLabel(lbl.tabs, tab)
+		lbl.tabs = appendLabel(nil, primaryTab)
+		// The legacy rungs stand for the name-derived default tab. When a city
+		// rule selects another tab, that configured tab wins: the scan must not
+		// adopt a pre-GC_RIG or pre-bracket window in its place.
+		if primaryTab == id.TabLabel() {
+			// A pane started before GCREX-72 can sit in the name-derived rig tab,
+			// which the pre-GC_RIG start env did not record. Keep that candidate
+			// before the env-derived legacy tab.
+			for _, tab := range id.LegacyTabLabels() {
+				lbl.tabs = appendLabel(lbl.tabs, tab)
+			}
+			// A window started by an older build carries "Rig: <rig>", which no
+			// start env recorded.
+			if tab := legacyRigTabFor(name, pol.startEnv); tab != "" {
+				lbl.tabs = appendLabel(lbl.tabs, tab)
+			}
 		}
 		if legacy := id.LegacyPaneLabel(); legacy != lbl.pane {
 			lbl.legacyPanes = []string{legacy}
@@ -837,13 +854,14 @@ func (b *Binder) findInView(name SessionName, lbl resolvedLabels, pol scanPolicy
 	}
 	// A recordless resolve has no start env and so no tab to scope the search:
 	// a no-"--" session started with GC_RIG lives in a "Rig: <rig>" tab the
-	// name cannot derive. The session name is unique per city, so a suffix
-	// match in any tab is that session's pane. A bare label equal to the
-	// session name is NOT accepted here: another session's pane can carry the
-	// same bare label (a rigless "other--worker" is labelled "worker"), so a
-	// bare label only counts where a tab or record supplies attribution. The
-	// stored-record/hint path stays tab-scoped above.
-	if lbl.recordless {
+	// name cannot derive. A start scan with evaluated rules has no stored
+	// binding to scope it either (REQ-006). The session name is unique per
+	// city, so a suffix match in any tab is that session's pane. A bare label
+	// equal to the session name is NOT accepted here: another session's pane
+	// can carry the same bare label (a rigless "other--worker" is labelled
+	// "worker"), so a bare label only counts where a tab or record supplies
+	// attribution. The stored-record/hint path stays tab-scoped above.
+	if lbl.recordless || pol.startEnv != nil {
 		for _, w := range view.Windows {
 			for _, blk := range w.Blocks {
 				if identityMatch(identity, blk.Label) {

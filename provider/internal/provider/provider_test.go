@@ -19,6 +19,7 @@ func TestStartCreatesCitySessionRigTabAndAgentPane(t *testing.T) {
 	err := p.StartNew(context.Background(), "Indigo--dog-1", provider.Config{
 		Argv:    []string{"claude", "--flag"},
 		WorkDir: workDir,
+		Env:     map[string]string{"GC_RIG": "Indigo"},
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
@@ -37,8 +38,8 @@ func TestStartCreatesCitySessionRigTabAndAgentPane(t *testing.T) {
 	if w.Spec.Label != "dog-1" {
 		t.Errorf("pane label = %q, want %q", w.Spec.Label, "dog-1")
 	}
-	if !slices.Equal(w.Spec.Command, []string{"claude", "--flag"}) {
-		t.Errorf("pane command = %v, want [claude --flag]", w.Spec.Command)
+	if !slices.Equal(w.Spec.Command, []string{"env", "GC_RIG=Indigo", "claude", "--flag"}) {
+		t.Errorf("pane command = %v, want [env GC_RIG=Indigo claude --flag]", w.Spec.Command)
 	}
 	if w.Spec.Cwd != workDir {
 		t.Errorf("pane cwd = %q, want %q", w.Spec.Cwd, workDir)
@@ -99,6 +100,7 @@ func TestStartJoinsExistingRigTab(t *testing.T) {
 	err := p.StartNew(context.Background(), "Indigo--dog-2", provider.Config{
 		Argv:    []string{"claude"},
 		WorkDir: t.TempDir(),
+		Env:     map[string]string{"GC_RIG": "Indigo"},
 	})
 	if err != nil {
 		t.Fatalf("Start: %v", err)

@@ -94,6 +94,12 @@ type MigrateOptions struct {
 	ProviderOptions []Option
 }
 
+// withTabRulesRoot sets the city root whose rex.toml the migration's
+// tagged-labels step reads. Empty keeps the embedded rules.
+func withTabRulesRoot(root string) Option {
+	return func(p *Provider) { p.tabRulesRoot = root }
+}
+
 // CityStep is one step in a city's plan or result.
 type CityStep struct {
 	Version  int      `json:"version"`
@@ -317,6 +323,9 @@ func migrateCity(ctx context.Context, newClient func(city, dir string) (rex.Clie
 	// gc per-op env), so its town tab is the city it is migrating. A town-level
 	// record then gains "[city] <city>" instead of the unpinned fallback.
 	p.townTab = townTabName(city)
+	// Each city loads its own rex.toml; the process env names at most the
+	// current city, not every city the walk advances.
+	p.tabRulesRoot = migrationCityRoot(city)
 
 	applied := make([]CityStep, 0, len(planned))
 	for _, step := range planned {
@@ -1014,6 +1023,13 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 		return res, nil
 	}
 
+	rules, loadErr := loadTabRules(p.tabRulesRoot)
+	if loadErr != nil {
+		res.Warnings = append(res.Warnings, fmt.Sprintf(
+			"rex.toml: %v; using embedded tab rules", loadErr))
+		rules = embeddedTabRules()
+	}
+
 	sessions, err := p.client.ListSessions(ctx)
 	if err != nil {
 		return res, fmt.Errorf("migrate: list sessions: %w", err)
@@ -1034,19 +1050,14 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 
 	for _, sid := range order {
 		recs := bySession[sid]
-		anyRecordNeeds := false
-		for _, rec := range recs {
-			if _, _, _, needs := p.pretagRecordNeeds(rec); needs {
-				anyRecordNeeds = true
-				break
-			}
-		}
-		canonicalSession := rexSessionLabel(p.city)
+		sessionCity := p.city
+		canonicalSession := rexSessionLabel(sessionCity)
 		renameSession := false
 		// The live label names the city under either grammar. Deriving it from
 		// the live label keeps a dir that only knows "default" from rewriting
 		// the session, and its records, to "[city] default".
 		if city, ok := cityOfSessionLabel(live[sid]); ok && city != "" {
+			sessionCity = city
 			canonicalSession = rexSessionLabel(city)
 			renameSession = live[sid] != canonicalSession
 		} else {
@@ -1054,9 +1065,17 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 			// than the directory's fallback.
 			for _, rec := range recs {
 				if city, ok := cityOfSessionLabel(rec.SessionLabel); ok && city != "" {
+					sessionCity = city
 					canonicalSession = rexSessionLabel(city)
 					break
 				}
+			}
+		}
+		anyRecordNeeds := false
+		for _, rec := range recs {
+			if _, _, _, needs := p.pretagRecordNeeds(rec, &rules, sessionCity); needs {
+				anyRecordNeeds = true
+				break
 			}
 		}
 		if renameSession {
@@ -1104,8 +1123,22 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 		}
 
 		for _, rec := range recs {
-			_, canonicalTab, canonicalPane, needs := p.pretagRecordNeeds(rec)
+			storedTabCanonical := rec.TabLabel != "" &&
+				rules.canProduce(rec.TabLabel, sessionCity, string(rec.Name))
+			_, canonicalTab, canonicalPane, needs := p.pretagRecordNeeds(rec, &rules, sessionCity)
 			if !needs {
+				// A canonical record can still store a rule-produced tab that
+				// disagrees with the live window's rule-produced label. Leave both
+				// alone and report the mismatch, as the rewrite path below does.
+				if storedTabCanonical {
+					if window, ok := findWindow(view, rec.WindowID); ok &&
+						window.Label != rec.TabLabel &&
+						rules.canProduce(window.Label, sessionCity, string(rec.Name)) {
+						res.Manual = append(res.Manual, fmt.Sprintf(
+							"record %q stores rule-produced tab %q but live tab %s is labelled %q; relabel it by hand",
+							rec.Name, rec.TabLabel, rec.WindowID, window.Label))
+					}
+				}
 				continue
 			}
 			liveOK := true
@@ -1116,6 +1149,19 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 				res.Manual = append(res.Manual, fmt.Sprintf(
 					"record %q names tab %s, which live session %s does not have; the record is stale", rec.Name, rec.WindowID, sid))
 				liveOK = false
+			case window.Label != canonicalTab && rules.canProduce(window.Label, sessionCity, string(rec.Name)):
+				// A live label the city's rules can produce is canonical; keep
+				// it. The record follows the live label unless its stored label
+				// was already rule-produced and disagrees with the live one: then
+				// the migration leaves both alone and reports the mismatch.
+				if storedTabCanonical && rec.TabLabel != window.Label {
+					res.Manual = append(res.Manual, fmt.Sprintf(
+						"record %q stores rule-produced tab %q but live tab %s is labelled %q; relabel it by hand",
+						rec.Name, rec.TabLabel, rec.WindowID, window.Label))
+					liveOK = false
+				} else {
+					canonicalTab = window.Label
+				}
 			case window.Label != canonicalTab:
 				if tabFromStored(rec.Name, window.Label, p.townTab) != canonicalTab {
 					res.Manual = append(res.Manual, fmt.Sprintf(
@@ -1183,9 +1229,11 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 
 // pretagRecordNeeds reports whether a binding record still carries a pre-tag
 // spelling, and the canonical session, tab and pane labels it should carry. A
-// pane label the grammar cannot reconstruct (a bare agent with no identity
-// parenthesis) leaves pane empty and does not by itself mark the record.
-func (p *Provider) pretagRecordNeeds(rec Binding) (session, tab, pane string, needs bool) {
+// stored tab label the city's rules can produce is already canonical and is
+// returned unchanged (REQ-009). A pane label the grammar cannot reconstruct (a
+// bare agent with no identity parenthesis) leaves pane empty and does not by
+// itself mark the record.
+func (p *Provider) pretagRecordNeeds(rec Binding, rules *tabRules, city string) (session, tab, pane string, needs bool) {
 	// The stored session label names the city under either grammar. Deriving it
 	// from the label keeps a dir that only knows "default" from rewriting the
 	// record to "[city] default" and mislabelling the city.
@@ -1201,9 +1249,13 @@ func (p *Provider) pretagRecordNeeds(rec Binding) (session, tab, pane string, ne
 		sessionNeeds = rec.SessionLabel != "" && rec.SessionLabel != session
 	}
 	tab = tabFromStored(rec.Name, rec.TabLabel, p.townTab)
+	tabNeeds := rec.TabLabel != "" && rec.TabLabel != tab
+	if tabNeeds && rules != nil && rules.canProduce(rec.TabLabel, city, string(rec.Name)) {
+		tab = rec.TabLabel
+		tabNeeds = false
+	}
 	pane, _ = paneFromStored(rec.PaneLabel)
-	needs = sessionNeeds ||
-		(rec.TabLabel != "" && rec.TabLabel != tab) ||
+	needs = sessionNeeds || tabNeeds ||
 		(rec.PaneLabel != "" && pane != "" && rec.PaneLabel != pane)
 	return session, tab, pane, needs
 }
