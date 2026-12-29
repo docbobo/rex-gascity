@@ -336,6 +336,9 @@ func runWithContext(ctx context.Context, args []string, stdin io.Reader, stdout,
 	if op == "listener" {
 		return runListenerDoctor(rest, stdout, stderr)
 	}
+	if op == "tab-rules" {
+		return runTabRules(rest, stdout, stderr)
+	}
 	if op == "version" {
 		line, err := json.Marshal(versionReportFrom(currentBuildInfo(), buildVersion))
 		if err != nil {
@@ -933,6 +936,55 @@ func opGetMeta(ctx context.Context, p rppProvider, args []string, _ io.Reader, o
 
 func opRemoveMeta(ctx context.Context, p rppProvider, args []string, _ io.Reader, _ io.Writer) error {
 	return p.RemoveMeta(ctx, args[0], args[1])
+}
+
+// runTabRules is `gc-runtime-rex tab-rules --doctor [--city <path>]`, the row
+// behind pack/doctor/rex-tab-rules/run.sh. It resolves the city root the way
+// start does (--city overrides GC_EXEC_CITY_PATH, else GC_CITY_PATH), loads
+// rex.toml with the start path's shared loader, and never writes anything.
+//
+// Exit codes: 0 clean (absent file or valid file with no town-capture rule),
+// 1 a rule ahead of the catch-all with no match.env.GC_RIG condition (warning;
+// start still applies it), 2 a load error or an unreadable/unusable city root.
+func runTabRules(args []string, stdout, stderr io.Writer) int {
+	opts := provider.TabRulesDoctorOptions{}
+	doctor := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--doctor":
+			doctor = true
+		case "--city":
+			if i+1 >= len(args) {
+				fmt.Fprintln(stderr, "gc-runtime-rex: tab-rules: --city needs a path")
+				return exitUnknown
+			}
+			i++
+			opts.CityRoot = args[i]
+		default:
+			fmt.Fprintf(stderr, "gc-runtime-rex: tab-rules: unexpected argument %q\n", args[i])
+			return exitUnknown
+		}
+	}
+	if !doctor {
+		fmt.Fprintln(stderr, "gc-runtime-rex: tab-rules: missing --doctor; usage: gc-runtime-rex tab-rules --doctor [--city <path>]")
+		return exitUnknown
+	}
+	rep := provider.TabRulesDoctor(opts)
+	switch {
+	case rep.Err != nil:
+		fmt.Fprintf(stdout, "rex-tab-rules: %v\n", rep.Err)
+		return exitUnknown
+	case len(rep.Warnings) > 0:
+		for _, w := range rep.Warnings {
+			fmt.Fprintf(stdout, "rex-tab-rules: %s\n", w)
+		}
+		return exitFail
+	case rep.FilePresent:
+		fmt.Fprintln(stdout, "rex-tab-rules: rex.toml is valid; no town-capture rule")
+	default:
+		fmt.Fprintln(stdout, "rex-tab-rules: rex.toml is absent; embedded tab rules apply")
+	}
+	return exitOK
 }
 
 // runListenerDoctor is `gc-runtime-rex listener --doctor [--dry-run|--fix]`,
