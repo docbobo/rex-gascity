@@ -2873,6 +2873,46 @@ func TestMigrateTaggedLabelsKeepsRuleProducedTab(t *testing.T) {
 	}
 }
 
+// TestMigrateTaggedLabelsReportsRuleProducedTabMismatch proves a record that
+// needs no rewrite still reports a stored rule-produced tab that disagrees
+// with the live window's rule-produced label.
+func TestMigrateTaggedLabelsReportsRuleProducedTabMismatch(t *testing.T) {
+	base := migrateBase(t)
+	rec := migrateRecord("acme")
+	rec.SessionLabel = "[city] acme"
+	rec.TabLabel = "crew"
+	rec.PaneLabel = "[worker] (acme--worker)"
+	dir := seedMigrateCity(t, base, "acme", rec)
+	fake := migrateFake("acme")
+	fake.Sessions[0].Label = "[city] acme"
+	fake.Views[rec.SessionID] = rex.SessionView{
+		SessionID: rec.SessionID,
+		Label:     "[city] acme",
+		Windows: []rex.Window{{
+			ID:    rec.WindowID,
+			Label: "ops",
+			Blocks: []rex.Block{{
+				ID:    rec.BlockID,
+				Label: "[worker] (acme--worker)",
+			}},
+		}},
+	}
+	root := writeMigrateRexToml(t, "[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^crew$'\ntab = \"crew\"\n[[tab_rule]]\nmatch.env.GC_TEMPLATE = '^ops$'\ntab = \"ops\"\n")
+	p := New("acme", fake, WithNamespace(NewNamespaceForDirs(dir)), withTabRulesRoot(root))
+	res, err := stepTaggedLabels(context.Background(), p)
+	if err != nil {
+		t.Fatalf("tagged labels: %v", err)
+	}
+	if len(res.Manual) == 0 {
+		t.Errorf("manual = none, want the stored/live rule-produced tab mismatch reported")
+	}
+	for _, call := range fake.LabelCalls {
+		if call.Kind == "window" {
+			t.Errorf("renamed window %s to %q, want neither label touched", call.WindowID, call.Label)
+		}
+	}
+}
+
 // TestMigrateTaggedLabelsConvertsPreTagLabelsNoRuleCanProduce proves the
 // exemption does not stop the migration converting pre-tag labels no city rule
 // or embedded default can produce (REQ-009).

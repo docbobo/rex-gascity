@@ -529,12 +529,12 @@ func TestTabRulesCanProduce(t *testing.T) {
 			want:  true,
 		},
 		{
-			name:  "env placeholder does not cross a newline",
+			name:  "env placeholder crosses a newline",
 			toml:  "[[tab_rule]]\ntab = \"tab-{env.GC_TAB}\"\n",
 			label: "tab-one\ntwo",
 			city:  "acme",
 			sess:  "acme--worker",
-			want:  false,
+			want:  true,
 		},
 		{
 			name:  "city placeholder uses the resolved city",
@@ -590,6 +590,22 @@ func TestTabRulesCanProduce(t *testing.T) {
 			label: "[city] other",
 			city:  "acme",
 			sess:  "mayor",
+			want:  false,
+		},
+		{
+			name:  "clamped literal label is produced",
+			toml:  "[[tab_rule]]\ntab = \"" + strings.Repeat("x", 200) + "\"\n",
+			label: strings.Repeat("x", 127) + "\u2026",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  true,
+		},
+		{
+			name:  "clamped literal rejects a label with another tail",
+			toml:  "[[tab_rule]]\ntab = \"" + strings.Repeat("x", 200) + "\"\n",
+			label: strings.Repeat("x", 127) + "!",
+			city:  "acme",
+			sess:  "acme--worker",
 			want:  false,
 		},
 		{

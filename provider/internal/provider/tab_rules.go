@@ -62,22 +62,39 @@ func (r *tabRules) canProduce(label, city, sessionName string) bool {
 		city = townTabFallback
 	}
 	for _, rule := range r.city {
-		if rule.template.labelPattern(sessionName, city).MatchString(label) {
+		if rule.template.labelMatches(label, sessionName, city) {
 			return true
 		}
 	}
 	for _, rule := range embeddedTabRuleList {
-		if rule.template.labelPattern(sessionName, city).MatchString(label) {
+		if rule.template.labelMatches(label, sessionName, city) {
 			return true
 		}
 	}
 	return false
 }
 
+// labelMatches reports whether the template can render label for this name
+// and city. A template with no {env.<KEY>} placeholder renders one fixed
+// label, which start clamps to Rex's label limit, so compare the clamped
+// render: a literal longer than the limit is recognised as its first 127
+// runes plus the truncation mark. A template with env placeholders matches
+// through the wildcard pattern.
+func (tpl tabTemplate) labelMatches(label, sessionName, city string) bool {
+	for _, part := range tpl.parts {
+		if part.kind == tabPartEnv {
+			return tpl.labelPattern(sessionName, city).MatchString(label)
+		}
+	}
+	rendered := clampRexLabel(tpl.render(sessionName, city, nil))
+	return rendered != "" && rendered == label
+}
+
 // labelPattern converts a tab template into the pattern of labels a rule can
 // render: literal text, {name} and {city} match their exact text, and each
-// allowed {env.<KEY>} is a wildcard that does not cross a newline. Regex
-// metacharacters in the literals are escaped.
+// allowed {env.<KEY>} is a wildcard that may hold any value, including a
+// newline (render copies the env value verbatim). Regex metacharacters in the
+// literals are escaped.
 func (tpl tabTemplate) labelPattern(sessionName, city string) *regexp.Regexp {
 	var sb strings.Builder
 	sb.WriteString("^")
@@ -90,7 +107,7 @@ func (tpl tabTemplate) labelPattern(sessionName, city string) *regexp.Regexp {
 		case tabPartCity:
 			sb.WriteString(regexp.QuoteMeta(city))
 		case tabPartEnv:
-			sb.WriteString(".*")
+			sb.WriteString("(?s:.*)")
 		}
 	}
 	sb.WriteString("$")
@@ -417,14 +434,27 @@ func startTabProcessEnv() map[string]string {
 	return map[string]string{"GC_EXEC_CITY_PATH": os.Getenv("GC_EXEC_CITY_PATH")}
 }
 
-// evaluateStartTab loads the city's tab rules fresh for this start, warns once
-// on a load error, and evaluates them with the projected start env, the start
-// name and the city name (the town tab label, falling back to Gas City).
-func (p *Provider) evaluateStartTab(name SessionName, env map[string]string) startTab {
+// loadStartTabRules loads the city's tab rules fresh for this start and warns
+// once on a load error.
+func (p *Provider) loadStartTabRules(name SessionName, env map[string]string) tabRules {
 	rules, err := startTabRules(startTabProcessEnv(), env)
 	if err != nil {
 		p.warnf("start %s: rex.toml: %v; using embedded tab rules", name, err)
 	}
+	return rules
+}
+
+// evaluateStartTab loads the city's tab rules fresh for this start, warns once
+// on a load error, and evaluates them with the projected start env, the start
+// name and the city name (the town tab label, falling back to Gas City).
+func (p *Provider) evaluateStartTab(name SessionName, env map[string]string) startTab {
+	return p.evaluateStartTabRules(p.loadStartTabRules(name, env), name, env)
+}
+
+// evaluateStartTabRules evaluates an already loaded rule set for one start, so
+// the start can evaluate the final env after restoring warm-launch keys from
+// metadata without a second load or a second load warning.
+func (p *Provider) evaluateStartTabRules(rules tabRules, name SessionName, env map[string]string) startTab {
 	city := p.townTab
 	if city == "" {
 		city = townTabFallback

@@ -481,13 +481,15 @@ func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phas
 			running      bool
 			err          error
 			preTab       *startTab
+			preRules     tabRules
 		)
 		if phase == launchOnly {
 			// Resolve with the same projected env p.start uses. A stale
 			// stored address misses isRunningLive even though config-derived
 			// labels still find the live pane.
 			resolveEnv := startResolveEnv(cfg)
-			tab := p.evaluateStartTab(SessionName(name), resolveEnv)
+			preRules = p.loadStartTabRules(SessionName(name), resolveEnv)
+			tab := p.evaluateStartTabRules(preRules, SessionName(name), resolveEnv)
 			preTab = &tab
 			launchTarget, running, err = p.binder.Resolve(ctx, ResolveRequest{
 				Name: SessionName(name), StartEnv: resolveEnv, StartTab: &tab, Mode: ResolveFresh,
@@ -524,6 +526,7 @@ func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phas
 				for k, v := range cfg.Env {
 					env[k] = v
 				}
+				restored := false
 				for _, key := range []string{"GC_RUNTIME_EPOCH", "GC_CONTINUATION_EPOCH", "GC_INSTANCE_TOKEN"} {
 					if env[key] != "" {
 						continue
@@ -534,9 +537,17 @@ func (p *Provider) startPhase(ctx context.Context, name string, cfg Config, phas
 					}
 					if found && v != "" {
 						env[key] = v
+						restored = true
 					}
 				}
 				cfg.Env = env
+				if restored {
+					// A tab rule can match a restored key (GC_RUNTIME_EPOCH or
+					// GC_CONTINUATION_EPOCH); evaluate the final env, with the
+					// rule set already loaded and warned once.
+					tab := p.evaluateStartTabRules(preRules, SessionName(name), cfg.Env)
+					preTab = &tab
+				}
 				if err := p.stop(ctx, name); err != nil {
 					return err
 				}
@@ -638,9 +649,15 @@ func (p *Provider) start(ctx context.Context, name string, cfg Config, phase sta
 	// A tab started by an older build carries its pre-bracketed-tags label
 	// ("Rig: <rig>", or the bare pin). Joining it instead of creating a
 	// second tab keeps an upgrade from splitting the rig across two tabs.
-	legacyTabs := id.LegacyTabLabels()
-	if tab := legacyRigTabFor(n, cfg.Env); tab != "" {
-		legacyTabs = append(legacyTabs, tab)
+	// Only the default mapping's own tab joins a legacy window: when a city
+	// rule picks another tab, that configured tab wins and the start opens
+	// it instead of adopting a legacy label.
+	var legacyTabs []string
+	if tab.label == id.TabLabel() {
+		legacyTabs = id.LegacyTabLabels()
+		if legacy := legacyRigTabFor(n, cfg.Env); legacy != "" {
+			legacyTabs = append(legacyTabs, legacy)
+		}
 	}
 	return p.launchPane(ctx, launchRequest{
 		name:      n,

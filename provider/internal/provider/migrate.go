@@ -1127,6 +1127,18 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 				rules.canProduce(rec.TabLabel, sessionCity, string(rec.Name))
 			_, canonicalTab, canonicalPane, needs := p.pretagRecordNeeds(rec, &rules, sessionCity)
 			if !needs {
+				// A canonical record can still store a rule-produced tab that
+				// disagrees with the live window's rule-produced label. Leave both
+				// alone and report the mismatch, as the rewrite path below does.
+				if storedTabCanonical {
+					if window, ok := findWindow(view, rec.WindowID); ok &&
+						window.Label != rec.TabLabel &&
+						rules.canProduce(window.Label, sessionCity, string(rec.Name)) {
+						res.Manual = append(res.Manual, fmt.Sprintf(
+							"record %q stores rule-produced tab %q but live tab %s is labelled %q; relabel it by hand",
+							rec.Name, rec.TabLabel, rec.WindowID, window.Label))
+					}
+				}
 				continue
 			}
 			liveOK := true

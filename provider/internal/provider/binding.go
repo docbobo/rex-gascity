@@ -644,16 +644,21 @@ func (b *Binder) resolveLabels(name SessionName, pol scanPolicy) resolvedLabels 
 			primaryTab = pol.startTab.label
 		}
 		lbl.tabs = appendLabel(nil, primaryTab)
-		// A pane started before GCREX-72 can sit in the name-derived rig tab,
-		// which the pre-GC_RIG start env did not record. Keep that candidate
-		// before the env-derived legacy tab.
-		for _, tab := range id.LegacyTabLabels() {
-			lbl.tabs = appendLabel(lbl.tabs, tab)
-		}
-		// A window started by an older build carries "Rig: <rig>", which no
-		// start env recorded.
-		if tab := legacyRigTabFor(name, pol.startEnv); tab != "" {
-			lbl.tabs = appendLabel(lbl.tabs, tab)
+		// The legacy rungs stand for the name-derived default tab. When a city
+		// rule selects another tab, that configured tab wins: the scan must not
+		// adopt a pre-GC_RIG or pre-bracket window in its place.
+		if primaryTab == id.TabLabel() {
+			// A pane started before GCREX-72 can sit in the name-derived rig tab,
+			// which the pre-GC_RIG start env did not record. Keep that candidate
+			// before the env-derived legacy tab.
+			for _, tab := range id.LegacyTabLabels() {
+				lbl.tabs = appendLabel(lbl.tabs, tab)
+			}
+			// A window started by an older build carries "Rig: <rig>", which no
+			// start env recorded.
+			if tab := legacyRigTabFor(name, pol.startEnv); tab != "" {
+				lbl.tabs = appendLabel(lbl.tabs, tab)
+			}
 		}
 		if legacy := id.LegacyPaneLabel(); legacy != lbl.pane {
 			lbl.legacyPanes = []string{legacy}

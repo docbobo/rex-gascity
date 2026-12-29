@@ -524,8 +524,9 @@ and a town-level name opens the city pin tab (`[city] my-city`), or
 
 gc 1.5.1 starts pool and wisp instances under a runtime name that carries no
 `--` (`pi-mc-wisp-ybq1`, `core__control-dispatcher-mc-wisp-6znw`); the rig
-The provider's
-embedded default tab rules (used when the city has no `rex.toml`) reproduce
+arrives out of band in the start config `env` as `GC_RIG`.
+
+The provider's embedded default tab rules (used when the city has no `rex.toml`) reproduce
 the fixed mapping:
 
 - a non-empty `GC_RIG` wins regardless of the name shape: `[rig] <GC_RIG>`,

@@ -212,3 +212,92 @@ func TestStartTownCatchAllPlacedFirst(t *testing.T) {
 		t.Errorf("binding = %+v, %v; want TabLabel %q", b, ok, "[city] HQ")
 	}
 }
+
+// TestStartWarmRelaunchEvaluatesRestoredEpoch proves a warm launch evaluates
+// the tab rules on the final env: a GC_RUNTIME_EPOCH restored from metadata
+// after the projected env is known still matches a rule.
+func TestStartWarmRelaunchEvaluatesRestoredEpoch(t *testing.T) {
+	clearCityPin(t)
+	ctx := context.Background()
+	city := writeCityTabRules(t, "[[tab_rule]]\nmatch.env.GC_RUNTIME_EPOCH = '^7$'\ntab = 'epoch-7'\n")
+	fake := faketest.New()
+	p := New("acme", fake)
+	const name = "my-project--worker-1"
+	cfg := Config{Argv: []string{"sleep", "300"}, WorkDir: t.TempDir(), Env: map[string]string{
+		"GC_RIG":           "my-project",
+		"GC_RUNTIME_EPOCH": "7",
+		"GC_CITY_PATH":     city,
+	}}
+	if err := p.Provision(ctx, name, cfg); err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	if err := p.Launch(ctx, name, cfg); err != nil {
+		t.Fatalf("first Launch: %v", err)
+	}
+	if len(fake.CreatedWindows) != 1 || fake.CreatedWindows[0].Label != "epoch-7" {
+		t.Fatalf("first launch windows = %+v, want tab %q", fake.CreatedWindows, "epoch-7")
+	}
+	// The warm launch omits GC_RUNTIME_EPOCH; the provider restores it
+	// from metadata before launch, so the rule must still match it.
+	warm := Config{Argv: []string{"sleep", "300"}, WorkDir: cfg.WorkDir, Env: map[string]string{
+		"GC_RIG":       "my-project",
+		"GC_CITY_PATH": city,
+	}}
+	if err := p.Launch(ctx, name, warm); err != nil {
+		t.Fatalf("warm Launch: %v", err)
+	}
+	got, ok := mustBinding(t)(p.Binding(name))
+	if !ok || got.TabLabel != "epoch-7" {
+		t.Errorf("binding TabLabel after warm launch = %q, want %q from the restored GC_RUNTIME_EPOCH", got.TabLabel, "epoch-7")
+	}
+}
+
+// TestStartConfiguredTabDoesNotJoinLegacyWindow proves a city rule's tab
+// wins over joining a live pre-bracket legacy window: the start opens the
+// configured tab and records it.
+func TestStartConfiguredTabDoesNotJoinLegacyWindow(t *testing.T) {
+	clearCityPin(t)
+	ctx := context.Background()
+	fake := faketest.New()
+	store := NewMemoryStore()
+	p := New("acme", fake, WithBindingStore(store))
+	const name = "my-project--crew-1"
+	cfg := Config{Argv: []string{"pi"}, Env: map[string]string{"GC_RIG": "my-project", "GC_CITY_PATH": t.TempDir()}}
+	if err := p.StartNew(ctx, name, cfg); err != nil {
+		t.Fatalf("first StartNew: %v", err)
+	}
+	first, ok := mustBinding(t)(p.Binding(name))
+	if !ok {
+		t.Fatalf("Binding(%q) = false after first start", name)
+	}
+	v := fake.View
+	if len(v.Windows) == 0 {
+		t.Fatalf("first start left no live window for %s", first.SessionID)
+	}
+	// An older build labelled the live window with the pre-bracket rig label.
+	v.Windows[0].Label = "Rig: my-project"
+	fake.View = v
+	if err := store.Drop(SessionName(name)); err != nil {
+		t.Fatalf("Drop binding: %v", err)
+	}
+	city := writeCityTabRules(t, "[[tab_rule]]\nmatch.env.GC_TEMPLATE = '/crew$'\ntab = 'crew'\n")
+	env := map[string]string{
+		"GC_RIG":       "my-project",
+		"GC_TEMPLATE":  "my-project/crew",
+		"GC_CITY_PATH": city,
+	}
+	lockCtx := withLockOperation(ctx)
+	if err := p.withNameLock(lockCtx, SessionName(name), func() error {
+		_, err := p.start(lockCtx, name, Config{Argv: []string{"pi"}, Env: env}, weldedStart, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("start with configured tab: %v", err)
+	}
+	if len(fake.CreatedWindows) != 2 || len(fake.CreatedSplits) != 0 {
+		t.Errorf("launches = %d windows, %d splits; want a new tab, not a split into the legacy window", len(fake.CreatedWindows), len(fake.CreatedSplits))
+	}
+	got, ok := mustBinding(t)(p.Binding(name))
+	if !ok || got.TabLabel != "crew" {
+		t.Errorf("binding TabLabel = %q, want %q", got.TabLabel, "crew")
+	}
+}
