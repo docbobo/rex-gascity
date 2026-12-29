@@ -82,3 +82,4 @@ live in the `AGENTS.md` files.
 | [0050](0050-the-listener-document-carries-clients-and-program-status.md) | The listener document carries clients and program status | Proposed |
 | [0051](0051-worktree-reaping-proves-shipped-work-by-content-and-merged-pr-evidence.md) | Worktree reaping proves shipped work by content and merged-PR evidence | Proposed |
 | [0052](0052-split-launch.md) | Let gc queue the first turn after startup dialogs | Proposed |
+| [0053](0053-tab-rules-place-an-agent-s-pane.md) | Tab rules place an agent's pane; the last rule is the town tab | Proposed |

@@ -8,7 +8,9 @@ Domain terms for the Rex runtime provider. Use these words exactly; the
 | Term | Definition | Avoid | Source |
 | --- | --- | --- | --- |
 | **City** | One gc deployment. Maps to one Rex session. | workspace | ADR-0013 |
-| **Rig** | A group of agents in a city. Maps to one Rex tab. | project, group | ADR-0013 |
+| **Rig** | A group of agents in a city. By default its agents share one **Tab**. | project, group | ADR-0013 |
+| **Tab** | A Rex tab holding the panes of one or more agents in a city. | group, window | ADR-0013, ADR-0053 |
+| **Tab rule** | An ordered rule that picks the **Tab** for an agent when its pane is created. | group rule, placement policy | ADR-0053 |
 | **Agent** | One gc worker process. Maps to one Rex pane. | worker, bot | ADR-0013 |
 | **Session name** | gc's name for an agent session; the key the provider records under. | id, handle | `provider/internal/provider/sessionname.go` |
 | **Binding** | The stored record tying a session name to its Rex session, tab and pane. | mapping, link | `provider/internal/provider/binding.go`, ADR-0024 |
@@ -22,7 +24,7 @@ Domain terms for the Rex runtime provider. Use these words exactly; the
 | --- | --- | --- | --- |
 | **Rex label** | The visible name on a Rex session, tab or pane. The provider uses it to find its own objects again. | title, tag | `provider/internal/provider/label.go` |
 | **Kind tag** | The bracketed prefix that marks what a label names, such as `[rig]`. | type marker | ADR-0022 |
-| **Town tab** / **town pin** | The city-wide tab, and the configured label that pins it. A rig tab never matches it. | home tab | `provider/internal/provider/sessionname.go` |
+| **Town tab** | The tab for agents that no **Tab rule** before the last one claims. By default it is labelled with the **City** name and placed first. | home tab, town pin | ADR-0053 |
 
 ## Delivery
 
