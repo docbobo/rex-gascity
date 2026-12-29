@@ -1018,7 +1018,7 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 	if loadErr != nil {
 		res.Warnings = append(res.Warnings, fmt.Sprintf(
 			"rex.toml: %v; using embedded tab rules", loadErr))
-		rules = defaultTabRules()
+		rules = embeddedTabRules()
 	}
 
 	sessions, err := p.client.ListSessions(ctx)
@@ -1064,7 +1064,7 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 		}
 		anyRecordNeeds := false
 		for _, rec := range recs {
-			if _, _, _, needs := p.pretagRecordNeeds(rec, rules, sessionCity); needs {
+			if _, _, _, needs := p.pretagRecordNeeds(rec, &rules, sessionCity); needs {
 				anyRecordNeeds = true
 				break
 			}
@@ -1116,7 +1116,7 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 		for _, rec := range recs {
 			storedTabCanonical := rec.TabLabel != "" &&
 				rules.canProduce(rec.TabLabel, sessionCity, string(rec.Name))
-			_, canonicalTab, canonicalPane, needs := p.pretagRecordNeeds(rec, rules, sessionCity)
+			_, canonicalTab, canonicalPane, needs := p.pretagRecordNeeds(rec, &rules, sessionCity)
 			if !needs {
 				continue
 			}
@@ -1209,7 +1209,7 @@ func stepTaggedLabels(ctx context.Context, p *Provider) (StepResult, error) {
 // loadMigrationTabRules resolves the city root the way start does and loads
 // rex.toml through the one tab-rules loader. A missing file returns the
 // embedded defaults with no error (REQ-006, REQ-007).
-func loadMigrationTabRules() (*tabRules, error) {
+func loadMigrationTabRules() (tabRules, error) {
 	e := env()
 	return loadTabRules(tabRulesCityRoot(
 		map[string]string{"GC_EXEC_CITY_PATH": e.ExecCityPath},

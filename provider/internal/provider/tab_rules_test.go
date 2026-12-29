@@ -603,7 +603,7 @@ func TestTabRulesCanProduce(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			rules := mustLoadTabRules(t, writeTabRules(t, tc.toml))
+			rules := mustLoadTabRules(t, writeCityTabRules(t, tc.toml))
 			if got := rules.canProduce(tc.label, tc.city, tc.sess); got != tc.want {
 				t.Errorf("canProduce(%q, %q, %q) = %v, want %v", tc.label, tc.city, tc.sess, got, tc.want)
 			}

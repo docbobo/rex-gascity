@@ -58,9 +58,8 @@ func TabRulesDoctor(opts TabRulesDoctorOptions) TabRulesDoctorReport {
 		rep.Err = err
 		return rep
 	}
-	cityCount := len(rules.rules) - len(embeddedDefaultTabRules)
-	for i, rule := range rules.rules[:cityCount] {
-		if rule.catchAll {
+	for i, rule := range rules.city {
+		if rule.isCatchAll() {
 			continue
 		}
 		if !rule.hasEnvCondition("GC_RIG") {
@@ -94,10 +93,6 @@ func tabRulesDoctorCityRoot(opts TabRulesDoctorOptions) (string, error) {
 
 // hasEnvCondition reports whether the rule matches on env key.
 func (r tabRule) hasEnvCondition(key string) bool {
-	for _, cond := range r.env {
-		if cond.key == key {
-			return true
-		}
-	}
-	return false
+	_, ok := r.env[key]
+	return ok
 }

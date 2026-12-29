@@ -148,7 +148,7 @@ func TestTabRulesDoctorCLILoadError(t *testing.T) {
 		{
 			name: "bad regex",
 			file: "[[tab_rule]]\nmatch.env.GC_RIG = '('\ntab = \"x\"\n",
-			want: "invalid regexp",
+			want: "error parsing regexp",
 		},
 		{
 			name: "disallowed env key",
@@ -158,7 +158,7 @@ func TestTabRulesDoctorCLILoadError(t *testing.T) {
 		{
 			name: "disallowed placeholder",
 			file: "[[tab_rule]]\ntab = \"{env.GC_INSTANCE_TOKEN}\"\n",
-			want: "never readable",
+			want: "is not allowed",
 		},
 		{
 			name: "rule after catch-all",
@@ -168,7 +168,7 @@ func TestTabRulesDoctorCLILoadError(t *testing.T) {
 		{
 			name: "unknown key",
 			file: "[[tab_rule]]\ntab = \"x\"\nbogus = true\n",
-			want: "unknown key(s): tab_rule.bogus",
+			want: "unknown key",
 		},
 	}
 	for _, tc := range cases {

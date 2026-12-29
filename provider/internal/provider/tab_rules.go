@@ -58,9 +58,16 @@ func (r *tabRules) canProduce(label, city, sessionName string) bool {
 	if r == nil || label == "" {
 		return false
 	}
-	resolvedCity := tabCityName(city)
-	for _, rule := range r.rules {
-		if rule.tab.labelPattern(sessionName, resolvedCity).MatchString(label) {
+	if city == "" {
+		city = townTabFallback
+	}
+	for _, rule := range r.city {
+		if rule.template.labelPattern(sessionName, city).MatchString(label) {
+			return true
+		}
+	}
+	for _, rule := range embeddedTabRuleList {
+		if rule.template.labelPattern(sessionName, city).MatchString(label) {
 			return true
 		}
 	}
@@ -76,13 +83,13 @@ func (tpl tabTemplate) labelPattern(sessionName, city string) *regexp.Regexp {
 	sb.WriteString("^")
 	for _, part := range tpl.parts {
 		switch part.kind {
-		case tabTemplateLiteral:
-			sb.WriteString(regexp.QuoteMeta(part.text))
-		case tabTemplateName:
+		case tabPartLiteral:
+			sb.WriteString(regexp.QuoteMeta(part.literal))
+		case tabPartName:
 			sb.WriteString(regexp.QuoteMeta(sessionName))
-		case tabTemplateCity:
+		case tabPartCity:
 			sb.WriteString(regexp.QuoteMeta(city))
-		case tabTemplateEnv:
+		case tabPartEnv:
 			sb.WriteString(".*")
 		}
 	}

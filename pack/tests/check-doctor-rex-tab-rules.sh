@@ -149,7 +149,7 @@ assert_contains "$work/out" "captures town starts" "warning names town starts"
 
 run_provider 2 "bad regex exits 2" tab-rules --doctor --city "$bad"
 assert_contains "$work/out" "rex-tab-rules: " "load error finding prefix"
-assert_contains "$work/out" "invalid regexp" "load error carries the shared loader text"
+assert_contains "$work/out" "error parsing regexp" "load error carries the shared loader text"
 
 run_provider 2 "rule after catch-all exits 2" tab-rules --doctor --city "$after"
 assert_contains "$work/out" "tab_rule 2: rule after catch-all" "load error names the rule after catch-all"
@@ -180,7 +180,7 @@ run_check 1 "row warning stays 1" "$warn"
 assert_contains "$work/out" "captures town starts" "row warning output"
 
 run_check 2 "row load error stays 2" "$bad"
-assert_contains "$work/out" "invalid regexp" "row error output"
+assert_contains "$work/out" "error parsing regexp" "row error output"
 
 expect_status 1 "row --city passthrough" env GC_EXEC_CITY_PATH= GC_CITY_PATH= sh "$realcheck" --city "$warn"
 assert_contains "$work/out" "captures town starts" "row --city warning output"
@@ -303,7 +303,7 @@ if command -v "$gc_bin" >/dev/null 2>&1; then
     cat "$work/gc-bad.out" >&2
     fail "gc doctor on a bad rex.toml exited 0"
   }
-  grep -Fq "invalid regexp" "$work/gc-bad.out" || {
+  grep -Fq "error parsing regexp" "$work/gc-bad.out" || {
     cat "$work/gc-bad.out" >&2
     fail "gc doctor did not report the shared loader error"
   }

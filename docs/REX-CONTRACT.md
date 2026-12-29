@@ -968,9 +968,11 @@ session and would mint a phantom orphan bead for an alias.
 
 The **durable provider contract is exactly `GC_RIG`, `GC_TEMPLATE`, `GC_ALIAS`,
 `GC_AGENT`** (GCREX-11). The provider reads these four from the start config to
-derive the Rex tab and to record rig-qualified aliases. Every other `GC_*` is
-incidental to the provider: present in the start config, but not part of the
-provider contract.
+evaluate the city's `rex.toml` tab rules (the embedded defaults use `GC_RIG`
+and a `match.env.GC_TEMPLATE` rule reads `GC_TEMPLATE`), to record
+rig-qualified aliases, and to label the pane. Every other `GC_*` is incidental
+to the provider: present in the start config, but not part of the provider
+contract.
 
 Pane labels are display-only and outside the durable contract (GCREX-5qel):
 `start` labels a rig-scoped pane `[<agent>] (<identity>)`, resolving the agent
@@ -1008,8 +1010,8 @@ stay incidental: they only feed this display string.
 
 | Variable | Meaning | When set | Role |
 |---|---|---|---|
-| `GC_RIG` | rig name (`my-project`); empty for town-level sessions | rig-scoped sessions (empty otherwise) | **Durable**: tab label (`[rig] <rig>`; legacy `Rig: <rig>` accepted on read), alias |
-| `GC_TEMPLATE` | qualified template (`my-project/pi`, `my-project/core.control-dispatcher`, `mayor`) | when `Info.Template` is non-empty | **Durable**: alias `Sanitize(GC_TEMPLATE)` |
+| `GC_RIG` | rig name (`my-project`); empty for town-level sessions | rig-scoped sessions (empty otherwise) | **Durable**: default tab rule (`[rig] <GC_RIG>`; legacy `Rig: <rig>` accepted on read), alias |
+| `GC_TEMPLATE` | qualified template (`my-project/pi`, `my-project/core.control-dispatcher`, `mayor`) | when `Info.Template` is non-empty | **Durable**: alias `Sanitize(GC_TEMPLATE)`; a `match.env.GC_TEMPLATE` tab rule reads it |
 | `GC_ALIAS` | public routing/display alias (`mayor`, `my-project/core.control-dispatcher`; empty for an unaliased pool instance) | always (explicit empty clears a stale default) | **Durable**: alias `Sanitize(GC_ALIAS)`; first choice for the pane label |
 | `GC_AGENT` | durable ownership identity (`mayor`, `mc-wisp-ybq1`, `my-project/core.control-dispatcher`) | when the assignee identity is non-empty | **Durable**: alias `Sanitize(GC_AGENT)` when qualified; pane-label fallback |
 | `GC_SESSION_ID` | session/incarnation id (`mc-wisp-ybq1`) | always | incidental |
@@ -1035,6 +1037,22 @@ stay incidental: they only feed this display string.
 | `GC_CONTROLLER_TOKEN` | controller-only token | always; scrubbed to empty at the agent boundary | incidental |
 | `GC_SPAWN_ORIGIN`, `GC_TRIGGER_BEAD_ID`, `GC_TRIGGER_BEAD_STORE_REF`, `GC_TRIGGER_WORK_BEAD_ID`, `GC_TRIGGER_WORK_STORE_REF` | demand-spawn markers (`GC_SPAWN_ORIGIN="demand"`) | demand spawns only | incidental |
 | `GC_PACKER_PACK` | pack that requested the spawn | pack spawns only | incidental |
+
+
+Durable tab labels are the city's `rex.toml` rule result stored on the binding
+at `start` (`Binding.TabLabel`); the embedded defaults are `[rig] <GC_RIG>`
+when `GC_RIG` is non-empty and the town tab `[city] <city>` otherwise. A rule
+edit relabels no live tab: it applies to the next start, and a stored tab label
+is read back as-is (see `docs/rex-provider.md` §Tab rules).
+
+**`unverified`**: the `GC_TEMPLATE` values gc sends for crew and pool
+sessions in a live city. The values recorded in this table come from one
+capture. The provider test `TestStartPayloadTabRuleTemplateValues`
+(`provider/cmd/gc-runtime-rex/startconfig_test.go`) decodes a real start
+payload for the crew shape (`rex-gascity/gc.implementation-worker`) and the
+pool shape (`bd.dog`) and proves the tab rule matches them; what gc puts in
+`GC_TEMPLATE` for crew and pool sessions in a live city beyond that fixture
+remains unverified — the missing source is a second live-city capture.
 
 `GC_WORKFLOW_TRACE` appears only inside the control-dispatcher launch command
 (a `sh -c` prefix), not in the start-config `env` map.
