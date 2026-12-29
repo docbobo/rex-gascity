@@ -483,3 +483,130 @@ func TestStartTabRules(t *testing.T) {
 		}
 	})
 }
+
+// TestTabRulesCanProduce pins the migration exemption predicate: a label is
+// producible when any city rule's or embedded default's tab template matches
+// it, ignoring match conditions and escaping literal regex metacharacters.
+func TestTabRulesCanProduce(t *testing.T) {
+	tests := []struct {
+		name  string
+		toml  string
+		label string
+		city  string
+		sess  string
+		want  bool
+	}{
+		{
+			name:  "literal name and escaped metacharacters",
+			toml:  "[[tab_rule]]\ntab = \"[crew] {name} (main)\"\n",
+			label: "[crew] acme--worker (main)",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  true,
+		},
+		{
+			name:  "regex metacharacters in literal do not match themselves unescaped",
+			toml:  "[[tab_rule]]\ntab = \"[crew] {name} (main)\"\n",
+			label: "[crew] acme--worker main",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  false,
+		},
+		{
+			name:  "env placeholder is a wildcard",
+			toml:  "[[tab_rule]]\ntab = \"tab-{env.GC_TAB}\"\n",
+			label: "tab-anything",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  true,
+		},
+		{
+			name:  "env placeholder matches an empty value",
+			toml:  "[[tab_rule]]\ntab = \"tab-{env.GC_TAB}\"\n",
+			label: "tab-",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  true,
+		},
+		{
+			name:  "env placeholder does not cross a newline",
+			toml:  "[[tab_rule]]\ntab = \"tab-{env.GC_TAB}\"\n",
+			label: "tab-one\ntwo",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  false,
+		},
+		{
+			name:  "city placeholder uses the resolved city",
+			toml:  "[[tab_rule]]\ntab = \"in {city}\"\n",
+			label: "in acme",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  true,
+		},
+		{
+			name:  "city placeholder shares the fallback",
+			toml:  "[[tab_rule]]\ntab = \"in {city}\"\n",
+			label: "in Gas City",
+			city:  "",
+			sess:  "mayor",
+			want:  true,
+		},
+		{
+			name:  "city placeholder rejects another city",
+			toml:  "[[tab_rule]]\ntab = \"in {city}\"\n",
+			label: "in other",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  false,
+		},
+		{
+			name:  "match conditions are ignored",
+			toml:  "[[tab_rule]]\nmatch.env.GC_TEMPLATE = 'never'\ntab = \"crew\"\n",
+			label: "crew",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  true,
+		},
+		{
+			name:  "embedded rig default",
+			toml:  "",
+			label: "[rig] acme",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  true,
+		},
+		{
+			name:  "embedded town default",
+			toml:  "",
+			label: "[city] acme",
+			city:  "acme",
+			sess:  "mayor",
+			want:  true,
+		},
+		{
+			name:  "embedded town default rejects another city",
+			toml:  "",
+			label: "[city] other",
+			city:  "acme",
+			sess:  "mayor",
+			want:  false,
+		},
+		{
+			name:  "empty label is never produced",
+			toml:  "[[tab_rule]]\ntab = \"{env.GC_TAB}\"\n",
+			label: "",
+			city:  "acme",
+			sess:  "acme--worker",
+			want:  false,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := mustLoadTabRules(t, writeTabRules(t, tc.toml))
+			if got := rules.canProduce(tc.label, tc.city, tc.sess); got != tc.want {
+				t.Errorf("canProduce(%q, %q, %q) = %v, want %v", tc.label, tc.city, tc.sess, got, tc.want)
+			}
+		})
+	}
+}

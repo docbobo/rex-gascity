@@ -48,6 +48,48 @@ func (r tabRule) isCatchAll() bool {
 	return len(r.env) == 0 && r.name == nil && r.city == nil
 }
 
+// canProduce reports whether any city rule or embedded default can render
+// label from its tab template. Match conditions are ignored deliberately and
+// conservatively: if any start could have rendered the label under a
+// configured rule, the tagged-labels migration must not rename it (REQ-009,
+// ADR-0053). An empty label is never produced because a rule whose render is
+// empty does not match.
+func (r *tabRules) canProduce(label, city, sessionName string) bool {
+	if r == nil || label == "" {
+		return false
+	}
+	resolvedCity := tabCityName(city)
+	for _, rule := range r.rules {
+		if rule.tab.labelPattern(sessionName, resolvedCity).MatchString(label) {
+			return true
+		}
+	}
+	return false
+}
+
+// labelPattern converts a tab template into the pattern of labels a rule can
+// render: literal text, {name} and {city} match their exact text, and each
+// allowed {env.<KEY>} is a wildcard that does not cross a newline. Regex
+// metacharacters in the literals are escaped.
+func (tpl tabTemplate) labelPattern(sessionName, city string) *regexp.Regexp {
+	var sb strings.Builder
+	sb.WriteString("^")
+	for _, part := range tpl.parts {
+		switch part.kind {
+		case tabTemplateLiteral:
+			sb.WriteString(regexp.QuoteMeta(part.text))
+		case tabTemplateName:
+			sb.WriteString(regexp.QuoteMeta(sessionName))
+		case tabTemplateCity:
+			sb.WriteString(regexp.QuoteMeta(city))
+		case tabTemplateEnv:
+			sb.WriteString(".*")
+		}
+	}
+	sb.WriteString("$")
+	return regexp.MustCompile(sb.String())
+}
+
 func (r tabRule) matches(startEnv map[string]string, sessionName, city string) bool {
 	for key, re := range r.env {
 		if !re.MatchString(startEnv[key]) {
